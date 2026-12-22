@@ -153,6 +153,23 @@ pub fn gnome_version() -> Option<String> {
     }
 }
 
+/// Whether the user turned off animations. Can take a moment.
+pub fn wants_no_animations() -> bool {
+    let ask = || -> Option<bool> {
+        let bus = block_on(Connection::session()).ok()?;
+        let args = ("org.gnome.desktop.interface", "enable-animations");
+        let r = call(&bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read", &args)?;
+        let body = r.body();
+        // The answer is wrapped twice.
+        let mut v = body.deserialize::<Variant>().ok()?;
+        while let Variant::Variant(inner) = v {
+            v = *inner;
+        }
+        if let Variant::Bool(on) = v { Some(!on) } else { None }
+    };
+    ask().unwrap_or(false)
+}
+
 fn major(version: &str) -> u32 {
     version.split('.').next().and_then(|v| v.parse().ok()).unwrap_or(0)
 }

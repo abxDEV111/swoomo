@@ -1,10 +1,10 @@
 //! Places both sound tracks on the timeline, corrects their drift against the
 //! recording clock, and mixes them.
 
-use crate::Span;
+use crate::Movie;
 use std::path::Path;
 use swoomo_audio::{RATE, WavReader, WavWriter};
-use swoomo_project::{Event, Project, Track};
+use swoomo_project::{Event, Track};
 
 /// Samples handled at once.
 const BLOCK: usize = 4800;
@@ -84,7 +84,7 @@ fn line(part: &[(f64, f64)], from: f64, nominal: f64) -> Line {
     Line { from, t0: mt, s0: offsets[offsets.len() / 2], rate }
 }
 
-/// Reads a file from any position that moves forward, between samples too.
+/// Reads a file from any position, between samples too.
 struct Source {
     file: WavReader,
     channels: usize,
@@ -123,6 +123,12 @@ impl Source {
 
     /// Loads the file up to sample `end` and forgets what lies before `begin`.
     fn load(&mut self, begin: i64, end: i64) -> anyhow::Result<()> {
+        let begin = begin.max(0);
+        if begin < self.start || begin > self.start + (self.kept.len() / self.channels) as i64 {
+            self.kept.clear();
+            self.start = begin;
+            self.file.seek(begin as u64)?;
+        }
         let drop = (begin - self.start).clamp(0, (self.kept.len() / self.channels) as i64) as usize;
         self.kept.drain(..drop * self.channels);
         self.start += drop as i64;
@@ -170,45 +176,88 @@ impl Source {
     }
 }
 
-/// Writes the mixed sound of all sections. Returns false when there is none.
-pub fn mix(project: &Project, spans: &[Span], events: &[Event], out: &Path) -> anyhow::Result<bool> {
-    if spans.iter().all(|s| s.section.microphone.is_none() && s.section.system.is_none()) {
-        return Ok(false);
-    }
-    let mut file = WavWriter::create(out, 2, RATE)?;
-    let mut written = 0u64;
-    for (index, span) in spans.iter().enumerate() {
-        let s = &span.section;
-        let mut sources = vec![];
-        for (track, name) in [(Track::Microphone, &s.microphone), (Track::System, &s.system)] {
-            let Some(name) = name else { continue };
-            let readings: Vec<(f64, f64)> = events
-                .iter()
-                .filter_map(|e| match *e {
-                    Event::Clock { t, track: k, section, sample } if k == track && section as usize == index => {
-                        Some(((t - s.start_ns) as f64 / 1e9, sample as f64))
-                    }
-                    _ => None,
-                })
-                .collect();
-            sources.push(Source::open(&project.media(name)?, &readings)?);
+/// The mixed sound of all sections, from any moment on.
+pub struct Mixer {
+    parts: Vec<Part>,
+    /// The next sample, counted from the start of the video.
+    at: u64,
+    block: Vec<[f32; 2]>,
+}
+
+struct Part {
+    from: u64,
+    to: u64,
+    sources: Vec<Source>,
+}
+
+fn sample(t: i64) -> u64 {
+    (i128::from(t.max(0)) * i128::from(RATE) / 1_000_000_000) as u64
+}
+
+impl Mixer {
+    /// None when nothing was recorded but pictures.
+    pub fn open(movie: &Movie, from: i64) -> anyhow::Result<Option<Self>> {
+        let mut parts = vec![];
+        for (index, span) in movie.spans.iter().enumerate() {
+            let s = &span.section;
+            let mut sources = vec![];
+            for (track, name) in [(Track::Microphone, &s.microphone), (Track::System, &s.system)] {
+                let Some(name) = name else { continue };
+                let readings: Vec<(f64, f64)> = movie
+                    .events
+                    .iter()
+                    .filter_map(|e| match *e {
+                        Event::Clock { t, track: k, section, sample } if k == track && section as usize == index => {
+                            Some(((t - s.start_ns) as f64 / 1e9, sample as f64))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                sources.push(Source::open(&movie.project.media(name)?, &readings)?);
+            }
+            // Count from the start of the video, so rounding never adds up.
+            parts.push(Part { from: sample(span.start), to: sample(span.start + span.length), sources });
         }
-        // Count from the start of the video, so rounding never adds up.
-        let end = ((span.start + span.length) as i128 * i128::from(RATE) / 1_000_000_000) as u64;
-        let mut at = 0u64;
-        let mut block = vec![[0f32; 2]; BLOCK];
-        while written < end {
-            let n = BLOCK.min((end - written) as usize);
-            block[..n].fill([0.0; 2]);
-            for s in &mut sources {
-                s.add(at as f64 / f64::from(RATE), &mut block[..n])?;
+        let some = parts.iter().any(|p| !p.sources.is_empty());
+        Ok(some.then(|| Self { parts, at: sample(from), block: vec![] }))
+    }
+
+    /// Fills `out` with stereo samples. Returns how many were written, which
+    /// is less only at the end.
+    pub fn read(&mut self, out: &mut [i16]) -> anyhow::Result<usize> {
+        let mut done = 0;
+        while done + 1 < out.len() {
+            let Some(p) = self.parts.iter_mut().find(|p| self.at < p.to) else { break };
+            let n = BLOCK.min((out.len() - done) / 2).min((p.to - self.at) as usize);
+            self.block.clear();
+            self.block.resize(n, [0.0; 2]);
+            for s in &mut p.sources {
+                s.add((self.at - p.from) as f64 / f64::from(RATE), &mut self.block)?;
             }
             // Two loud tracks together can go over: `as` limits them.
-            let samples: Vec<i16> = block[..n].iter().flatten().map(|v| v.round() as i16).collect();
-            file.write(&samples)?;
-            written += n as u64;
-            at += n as u64;
+            for (o, v) in out[done..].iter_mut().zip(self.block.iter().flatten()) {
+                *o = v.round() as i16;
+            }
+            self.at += n as u64;
+            done += n * 2;
         }
+        Ok(done)
+    }
+}
+
+/// Writes the mixed sound of the part to keep. Returns false when there is none.
+pub fn mix(movie: &Movie, cut: (i64, i64), out: &Path) -> anyhow::Result<bool> {
+    let Some(mut mixer) = Mixer::open(movie, cut.0)? else { return Ok(false) };
+    let mut file = WavWriter::create(out, 2, RATE)?;
+    let mut left = (sample(cut.1) - sample(cut.0)) as usize * 2;
+    let mut block = vec![0; BLOCK * 2];
+    while left > 0 {
+        let n = mixer.read(&mut block[..left.min(BLOCK * 2)])?;
+        if n == 0 {
+            break;
+        }
+        file.write(&block[..n])?;
+        left -= n;
     }
     file.finish()?;
     Ok(true)
@@ -255,6 +304,21 @@ mod tests {
             let l = fit(&r);
             assert_eq!(l.len(), 1, "{bad}: {l:?}");
             assert!((l[0].at(7.0) - 336_000.0).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn sound_can_start_anywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.wav");
+        let mut w = WavWriter::create(&path, 1, RATE).unwrap();
+        w.write(&(0..96_000).map(|n| (n % 30_000) as i16).collect::<Vec<_>>()).unwrap();
+        w.finish().unwrap();
+        let mut s = Source::open(&path, &[]).unwrap();
+        for at in [70_000usize, 100, 40_000, 40_010, 0] {
+            let mut out = vec![[0f32; 2]; 50];
+            s.add(at as f64 / 48_000.0, &mut out).unwrap();
+            assert!((out[40][0] - ((at + 40) % 30_000) as f32).abs() < 1.0, "{at}: {}", out[40][0]);
         }
     }
 

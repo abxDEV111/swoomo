@@ -82,6 +82,24 @@ fn both_codecs_come_back_with_the_right_picture_and_time() {
 }
 
 #[test]
+fn any_frame_can_be_reached_from_any_other() {
+    let dir = tempfile::tempdir().unwrap();
+    for codec in [Codec::H264, Codec::Jpeg] {
+        let path = dir.path().join(format!("{codec:?}.mkv"));
+        // Over 3 s apart, blocks start a new cluster.
+        let written = write(&path, codec, 400, 64, 48);
+        let frames = MkvReader::frames(&path).unwrap();
+        assert!(frames.iter().map(|f| (f.t, f.key)).eq(written.iter().map(|p| (p.t, p.key))));
+        let mut r = MkvReader::open(&path).unwrap();
+        for i in [399, 0, 250, 120, 121, 399, 5] {
+            r.jump(&frames[i]).unwrap();
+            assert_eq!(r.next_packet().unwrap().unwrap(), written[i]);
+            assert_eq!(r.next_packet().unwrap(), written.get(i + 1).cloned());
+        }
+    }
+}
+
+#[test]
 fn colours_are_exact_on_flat_areas() {
     for bgr in [[0, 0, 0], [255, 255, 255], [40, 40, 220], [200, 60, 30], [50, 180, 60]] {
         let data = [bgr[0], bgr[1], bgr[2], 0].repeat(64 * 64);

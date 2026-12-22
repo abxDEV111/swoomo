@@ -27,8 +27,16 @@ scripts/package.sh         # AppImage and .deb in target/package/
 scripts/old-systems.sh     # installs and tests both in old distributions (docker)
 ```
 
-- `scripts/x11-box.sh <command>` runs a program on an invisible 1080p X11 screen, so nothing shows on the desktop. It has its own silent sound server.
+- `scripts/x11-box.sh <command>` runs a program on an invisible 1080p X11 screen, so nothing shows on the desktop. It has its own silent sound server. `SCREENS=2` gives two screens.
+- `scripts/wayland-box.sh <command>` does the same on Wayland with GNOME's window manager. It cannot record: use `swoomo-app --fake`.
+- `scripts/gnome-box.sh <command>` is the closest to a real GNOME desktop on X11: its window manager, drawn by the real graphics card.
+- `scripts/test-bar.sh` uses the recording bar like a person does, on both X11 desktops. Run it after every change to the bar.
 - `scripts/sync-test.sh [seconds]` records flashes and beeps there and measures how far apart they end up in the MP4.
+- `scripts/export-speed.sh [seconds]` measures whole exports with zooms. Let the laptop rest first: it slows down after two minutes of load.
+- `swoomo-app --edit PROJECT` opens the editor. `SWOOMO_STATS=1` prints its pictures a second; `play` also starts playing.
+- `scripts/editor-sync.sh` measures sound against picture in the editor. `cargo run --release -p swoomo-export --example preview-speed -- PROJECT` measures its drawing.
+- `cargo run --release -p swoomo-cursors --example sheet -- out.png` draws every cursor in every style.
+- `swoomo zooms PROJECT` lists the automatic zooms. Their rules are at the top of `crates/motion/src/zooms.rs`.
 - `cargo run --release -p recording-check -- <project>` reports missed frames, gaps and the sound's start.
 
 Spike output goes to `target/spikes/<run>/`. `virtual-input` moves the real pointer: warn the user before running it.

@@ -1,9 +1,11 @@
-//! Chooses an area on a still picture of the screen (R3).
+//! Chooses an area (R3), a window (R2) or a screen (R1) on a still picture of
+//! the screen.
 
 use crate::settings::Area;
-use crate::theme::{ACCENT, BG, LINE, PANEL, TEXT, dim, primary};
+use crate::theme::{ACCENT, BG, DIM, LINE, PANEL, TEXT, dim, primary, strong};
 use eframe::egui::{self, Color32, CursorIcon, Key, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use swoomo_capture::Still;
+use swoomo_capture::x11::{self, Monitor, WindowInfo};
 use swoomo_project::Rect;
 
 /// Smaller than this is a slip of the hand, and too small for a video.
@@ -27,8 +29,33 @@ pub struct Picker {
     area: Rect,
     chosen: bool,
     drag: Option<Drag>,
-    /// Top left corner of the monitor, on X11.
-    origin: Option<Pos2>,
+    /// The monitor, on X11.
+    place: Option<Place>,
+}
+
+/// Which monitor a full-screen window belongs on.
+#[derive(Clone, Copy)]
+pub struct Place {
+    corner: Pos2,
+    index: Option<usize>,
+}
+
+impl Place {
+    /// `scale` is the number of pixels for each point.
+    pub fn of(m: &Monitor, scale: f32) -> Self {
+        Self { corner: pos2(m.area.x as f32, m.area.y as f32) / scale, index: x11::output_index(m.area) }
+    }
+}
+
+/// Covers one monitor. Asking for full screen alone would cover the one with
+/// the pointer.
+fn cover(title: &str, place: Option<Place>) -> egui::ViewportBuilder {
+    let b = egui::ViewportBuilder::default().with_title(title).with_app_id("swoomo").with_decorations(false);
+    match place {
+        Some(Place { corner, index: Some(i) }) => b.with_position(corner).with_monitor(i),
+        Some(p) => b.with_position(p.corner).with_fullscreen(true),
+        None => b.with_fullscreen(true),
+    }
 }
 
 pub enum Answer {
@@ -58,7 +85,7 @@ fn resized(r: Rect, width: u32, height: u32, screen: (u32, u32)) -> Rect {
 }
 
 impl Picker {
-    pub fn new(ctx: &egui::Context, still: &Still, last: Option<Area>, origin: Option<Pos2>) -> Self {
+    pub fn new(ctx: &egui::Context, still: &Still, last: Option<Area>, place: Option<Place>) -> Self {
         let size = [still.width as usize, still.height as usize];
         let image = egui::ColorImage::from_rgba_unmultiplied(size, &still.rgba);
         let screen = (still.width, still.height);
@@ -71,19 +98,12 @@ impl Picker {
             area: fit(last.map_or(half, |a| a.rect), screen),
             chosen: last.is_some(),
             drag: None,
-            origin,
+            place,
         }
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Answer> {
-        let mut b = egui::ViewportBuilder::default()
-            .with_title("Swoomo: choose an area")
-            .with_app_id("swoomo")
-            .with_decorations(false)
-            .with_fullscreen(true);
-        if let Some(p) = self.origin {
-            b = b.with_position(p);
-        }
+        let b = cover("Swoomo: choose an area", self.place);
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("area"), b, |ui, _| {
             let closed = ui.input(|i| i.viewport().close_requested());
             if closed { Some(Answer::Cancel) } else { self.ui(ui) }
@@ -248,6 +268,164 @@ impl Picker {
     }
 }
 
+/// Something on the screen to point at.
+struct Spot {
+    area: x11::Area,
+    name: String,
+    what: Pointed,
+}
+
+#[derive(Clone)]
+pub enum Pointed {
+    Window(WindowInfo),
+    Screen(String),
+    /// Show a list instead.
+    List,
+    Cancel,
+}
+
+/// The screen dims, and what is under the pointer lights up.
+pub struct Pointing {
+    screens: Vec<(Monitor, egui::TextureHandle, Place)>,
+    /// The front one first.
+    spots: Vec<Spot>,
+    lit: Option<usize>,
+    /// Where the pointer was, so that arrow keys win while it rests.
+    last: Option<(usize, Pos2)>,
+    windows: bool,
+}
+
+/// The front spot at a place, in pixels of the desktop.
+fn under(spots: &[Spot], (x, y): (i32, i32)) -> Option<usize> {
+    spots.iter().position(|s| s.area.holds(x, y))
+}
+
+impl Pointing {
+    pub fn windows(ctx: &egui::Context, stills: Vec<(Monitor, Still)>, windows: Vec<WindowInfo>, scale: f32) -> Self {
+        let spots = windows.into_iter().filter_map(|w| Some(Spot { area: w.area?, name: crate::app::app_name(&w), what: Pointed::Window(w) }));
+        Self::new(ctx, stills, spots.collect(), scale, true)
+    }
+
+    pub fn screens(ctx: &egui::Context, stills: Vec<(Monitor, Still)>, scale: f32) -> Self {
+        let spots = stills.iter().map(|(m, _)| Spot { area: m.area, name: m.name.clone(), what: Pointed::Screen(m.name.clone()) }).collect();
+        Self::new(ctx, stills, spots, scale, false)
+    }
+
+    fn new(ctx: &egui::Context, stills: Vec<(Monitor, Still)>, spots: Vec<Spot>, scale: f32, windows: bool) -> Self {
+        let screens = stills
+            .into_iter()
+            .map(|(m, s)| {
+                let image = egui::ColorImage::from_rgba_unmultiplied([s.width as usize, s.height as usize], &s.rgba);
+                let t = ctx.load_texture(format!("still {}", m.name), image, egui::TextureOptions::LINEAR);
+                let place = Place::of(&m, scale);
+                (m, t, place)
+            })
+            .collect();
+        Self { screens, spots, lit: None, last: None, windows }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<Pointed> {
+        let mut answer = None;
+        for i in 0..self.screens.len() {
+            let b = cover("Swoomo: choose what to record", Some(self.screens[i].2));
+            let one = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("point", i)), b, |ui, _| {
+                let closed = ui.input(|i| i.viewport().close_requested());
+                if closed { Some(Pointed::Cancel) } else { self.ui(ui, i) }
+            });
+            answer = answer.or(one);
+        }
+        answer
+    }
+
+    fn ui(&mut self, ui: &mut Ui, screen: usize) -> Option<Pointed> {
+        let room = ui.max_rect();
+        let (m, picture, _) = self.screens[screen].clone();
+        let k = room.width() / m.area.width as f32;
+        let to_view = |x: i32, y: i32| room.min + vec2((x - m.area.x) as f32, (y - m.area.y) as f32) * k;
+        let everything = egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+
+        let r = ui.interact(room, ui.scope_id().with("point"), Sense::click());
+        if let Some(p) = r.hover_pos().filter(|p| self.last != Some((screen, *p)) || r.clicked()) {
+            self.last = Some((screen, p));
+            let at = (p - room.min) / k;
+            self.lit = under(&self.spots, (m.area.x + at.x as i32, m.area.y + at.y as i32));
+        }
+        if self.lit.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        let p = ui.painter();
+        p.rect_filled(room, 0.0, BG);
+        p.image(picture.id(), room, everything, Color32::WHITE);
+        p.rect_filled(room, 0.0, Color32::from_black_alpha(150));
+        if let Some(s) = self.lit.and_then(|i| self.spots.get(i)) {
+            let a = s.area;
+            let lit = egui::Rect::from_min_max(to_view(a.x, a.y), to_view(a.x + a.width as i32, a.y + a.height as i32)).intersect(room);
+            if lit.is_positive() {
+                let part = |v: Pos2| pos2((v.x - room.left()) / room.width(), (v.y - room.top()) / room.height());
+                p.image(picture.id(), lit, egui::Rect::from_min_max(part(lit.min), part(lit.max)), Color32::WHITE);
+                p.rect_stroke(lit, 4.0, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
+                self.label(ui, lit, s);
+            }
+        }
+        let asked = self.tools(ui, room);
+        let (next, back, enter, escape) = ui.input(|i| {
+            let any = |keys: &[Key]| keys.iter().any(|k| i.key_pressed(*k));
+            (any(&[Key::ArrowRight, Key::ArrowDown]), any(&[Key::ArrowLeft, Key::ArrowUp]), any(&[Key::Enter]), any(&[Key::Escape]))
+        });
+        let n = self.spots.len();
+        if n > 0 && (next || back) {
+            self.lit = Some(self.lit.map_or(0, |i| if next { (i + 1) % n } else { (i + n - 1) % n }));
+        }
+        if escape {
+            return Some(Pointed::Cancel);
+        }
+        if asked.is_some() {
+            return asked;
+        }
+        if r.clicked() || enter { self.lit.map(|i| self.spots[i].what.clone()) } else { None }
+    }
+
+    /// Name and size in the middle of what is lit.
+    fn label(&self, ui: &Ui, lit: egui::Rect, s: &Spot) {
+        let p = ui.painter();
+        let name = egui::WidgetText::from(egui::RichText::new(&s.name).font(strong(17.0)).color(TEXT));
+        let name = name.into_galley(ui, Some(egui::TextWrapMode::Truncate), 420.0, egui::TextStyle::Body);
+        let size = p.layout_no_wrap(format!("{} × {}", s.area.width, s.area.height), egui::FontId::proportional(13.0), DIM);
+        let back = egui::Rect::from_center_size(lit.center(), vec2(name.size().x.max(size.size().x) + 44.0, 66.0));
+        p.rect(back, 14.0, PANEL, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        p.galley(pos2(back.center().x - name.size().x / 2.0, back.top() + 12.0), name, TEXT);
+        p.galley(pos2(back.center().x - size.size().x / 2.0, back.bottom() - 14.0 - size.size().y), size, DIM);
+    }
+
+    fn tools(&self, ui: &mut Ui, room: egui::Rect) -> Option<Pointed> {
+        let mut answer = None;
+        let text = match (self.windows, self.spots.is_empty()) {
+            (true, false) => "Click the window you want to record",
+            (true, true) => "There is no open window here",
+            (false, _) => "Click the screen you want to record",
+        };
+        let area = egui::Area::new(ui.scope_id().with("tools")).order(egui::Order::Foreground);
+        area.anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -40.0)).constrain_to(room).show(ui.ctx(), |ui| {
+            let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(16, 9));
+            frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_height(34.0);
+                    ui.label(egui::RichText::new(text).size(14.0));
+                    ui.add_space(8.0);
+                    if self.windows && ui.button("Show a list").clicked() {
+                        answer = Some(Pointed::List);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(Pointed::Cancel);
+                    }
+                });
+            });
+        });
+        answer
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +444,17 @@ mod tests {
         assert_eq!(fit(rect(1900, 1000, 20, 80), SCREEN), rect(1856, 1000, 64, 80));
         assert_eq!(fit(rect(9000, 9000, 9000, 0), SCREEN), rect(0, 1016, 1920, 64));
         assert_eq!(fit(rect(5, 5, 100, 100), (40, 30)), rect(0, 0, 40, 30));
+    }
+
+    #[test]
+    fn r2_the_front_window_is_found_first() {
+        let spot = |name: &str, x, y, width, height| Spot { area: x11::Area { x, y, width, height }, name: name.into(), what: Pointed::Cancel };
+        let all = [spot("front", 100, 100, 200, 200), spot("behind", 50, 50, 1000, 800), spot("other screen", 1920, 0, 500, 500)];
+        assert_eq!(under(&all, (150, 150)), Some(0));
+        assert_eq!(under(&all, (300, 150)), Some(1));
+        assert_eq!(under(&all, (60, 60)), Some(1));
+        assert_eq!(under(&all, (1920, 0)), Some(2));
+        assert_eq!(under(&all, (5, 5)), None);
     }
 
     #[test]

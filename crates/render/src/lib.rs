@@ -1,0 +1,224 @@
+//! Draws one moment of a finished video. What stands where is already decided:
+//! a `Scene` holds plain numbers.
+//!
+//! The graphics card draws when there is a usable one, and the processor draws
+//! the same picture otherwise. Both use the formulas described here, so the
+//! preview and the exported file match on every computer.
+
+mod cpu;
+mod gpu;
+mod taps;
+
+pub use cpu::Cpu;
+pub use gpu::Gpu;
+
+use anyhow::ensure;
+use std::sync::Arc;
+use swoomo_media::Frame;
+
+/// A rectangle with fractions of pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Area {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self { x, y, width, height }
+    }
+
+    /// The same middle, with `by` less on every side.
+    pub fn shrink(self, by: f32) -> Self {
+        let by = by.min(self.width / 2.0 - 0.5).min(self.height / 2.0 - 0.5);
+        Self { x: self.x + by, y: self.y + by, width: self.width - 2.0 * by, height: self.height - 2.0 * by }
+    }
+
+    fn is_valid(&self) -> bool {
+        [self.x, self.y, self.width, self.height].iter().all(|v| v.is_finite()) && self.width > 0.0 && self.height > 0.0
+    }
+}
+
+/// Red, green and blue from 0.0 to 1.0, as they are stored in a picture.
+pub type Rgb = [f32; 3];
+
+/// Everything needed to draw one frame. The canvas has the size of the output,
+/// and all positions are canvas pixels unless they say otherwise.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene {
+    /// From the top left corner to the bottom right one.
+    pub background: [Rgb; 2],
+    /// The framed recording, with its inset.
+    pub card: Area,
+    pub corner: f32,
+    pub inset: f32,
+    pub inset_color: Rgb,
+    pub shadow: Shadow,
+    /// The part of the recording shown on the card, in recording pixels.
+    pub source: Area,
+    /// The part of the canvas that fills the output. Smaller means zoomed in.
+    pub view: Area,
+    pub cursor: Option<CursorAt>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Shadow {
+    /// 0.0 for none, up to 1.0 for black.
+    pub strength: f32,
+    /// How far it fades out.
+    pub blur: f32,
+    /// How far it falls below the card.
+    pub down: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CursorAt {
+    /// Position in the list given to `set_cursors`.
+    pub image: usize,
+    /// Where the tip points.
+    pub x: f32,
+    pub y: f32,
+    /// Canvas pixels for each pixel of the image.
+    pub scale: f32,
+}
+
+/// A pointer image. Colours are not multiplied by alpha.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CursorImage {
+    pub width: u32,
+    pub height: u32,
+    /// The pixel that points.
+    pub hot: (f32, f32),
+    pub rgba: Vec<u8>,
+}
+
+/// The largest picture that can be drawn. Older cards stop at 8192.
+pub const LARGEST: u32 = 8192;
+
+/// What a renderer gives back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Four bytes a pixel, as in `Image`.
+    Bgrx,
+    /// Ready for the video encoder, as in `Yuv`. Needs an even size.
+    Yuv,
+}
+
+impl Format {
+    /// Bytes in a row, and rows.
+    fn layout(self, width: u32, height: u32) -> (u32, u32) {
+        match self {
+            Self::Bgrx => (width * 4, height),
+            Self::Yuv => (width, height / 2 * 3),
+        }
+    }
+
+    fn check(self, width: u32, height: u32, most: u32) -> anyhow::Result<()> {
+        ensure!((1..=most).contains(&width) && (1..=most).contains(&height), "this video size is not possible");
+        ensure!(self == Self::Bgrx || (width.is_multiple_of(2) && height.is_multiple_of(2)), "a video needs an even size");
+        Ok(())
+    }
+}
+
+/// Draws frames in order. Frames come out later than they go in, because a
+/// graphics card works fastest with several on the way.
+pub enum Renderer {
+    Gpu(Box<Gpu>),
+    Cpu(Cpu),
+}
+
+impl Renderer {
+    /// Uses the graphics card if it works.
+    pub fn new(width: u32, height: u32, format: Format, cursors: Arc<Vec<CursorImage>>) -> anyhow::Result<Self> {
+        match Gpu::new(width, height, format, cursors.clone()) {
+            Ok(g) => Ok(Self::Gpu(Box::new(g))),
+            Err(_) => Ok(Self::Cpu(Cpu::new(width, height, format, cursors)?)),
+        }
+    }
+
+    /// What draws, for people.
+    pub fn name(&self) -> String {
+        match self {
+            Self::Gpu(g) => g.name().to_owned(),
+            Self::Cpu(_) => "processor".into(),
+        }
+    }
+
+    /// Starts one frame. `changed` tells whether the recording's picture is
+    /// new since the last call; most are not, and sending it takes time.
+    pub fn draw(&mut self, scene: &Scene, recording: &Frame, changed: bool) -> anyhow::Result<()> {
+        match self {
+            Self::Gpu(g) => g.draw(scene, recording, changed),
+            Self::Cpu(c) => c.draw(scene, recording, changed),
+        }
+    }
+
+    /// Frames started and not taken yet.
+    pub fn waiting(&self) -> usize {
+        match self {
+            Self::Gpu(g) => g.waiting(),
+            Self::Cpu(c) => c.waiting(),
+        }
+    }
+
+    /// Whether `take` should be called before the next `draw`.
+    pub fn is_full(&self) -> bool {
+        match self {
+            Self::Gpu(g) => g.waiting() >= gpu::DEPTH,
+            Self::Cpu(c) => c.waiting() >= 1,
+        }
+    }
+
+    /// Writes the oldest frame into `out`, waiting for it if needed.
+    pub fn take(&mut self, out: &mut Vec<u8>) -> anyhow::Result<()> {
+        match self {
+            Self::Gpu(g) => g.take(out),
+            Self::Cpu(c) => c.take(out),
+        }
+    }
+}
+
+fn check(scene: &Scene, recording: &Frame, cursors: usize) -> anyhow::Result<()> {
+    ensure!(scene.card.is_valid() && scene.source.is_valid() && scene.view.is_valid(), "a part of the scene has no size");
+    recording.check()?;
+    let (width, height) = recording.size();
+    ensure!(width <= LARGEST && height <= LARGEST, "the recording is too large");
+    ensure!(scene.cursor.is_none_or(|c| c.image < cursors && c.scale > 0.0), "unknown cursor image");
+    Ok(())
+}
+
+/// Numbers both ways of drawing share, worked out once per frame.
+struct Plan {
+    /// Output pixels for each canvas pixel.
+    zoom: f32,
+    /// The card without its inset.
+    picture: Area,
+    picture_corner: f32,
+    columns: taps::Taps,
+    rows: taps::Taps,
+}
+
+impl Plan {
+    fn new(s: &Scene, width: u32, height: u32, recording: (u32, u32)) -> Self {
+        let picture = s.card.shrink(s.inset);
+        let zoom = width as f32 / s.view.width;
+        let axis = |out: u32, view: f32, at: f32, size: f32, from: f32, part: f32, whole: u32| {
+            // Recording pixels for each output pixel, and where the first one lands.
+            let step = f64::from(part) / (f64::from(size) * f64::from(zoom));
+            let start = f64::from(from) + (f64::from(view) - f64::from(at)) / f64::from(size) * f64::from(part);
+            // Nothing outside the chosen part may show, not even blended in.
+            let first = (f64::from(from).floor().max(0.0)) as u32;
+            let last = (f64::from(from + part).ceil().min(f64::from(whole))) as u32;
+            taps::Taps::new(out, start, step, first..last.max(first + 1).min(whole))
+        };
+        Self {
+            zoom,
+            picture,
+            picture_corner: (s.corner - s.inset).max(0.0),
+            columns: axis(width, s.view.x, picture.x, picture.width, s.source.x, s.source.width, recording.0),
+            rows: axis(height, s.view.y, picture.y, picture.height, s.source.y, s.source.height, recording.1),
+        }
+    }
+}

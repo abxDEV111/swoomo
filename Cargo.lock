@@ -795,18 +795,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fast_image_resize"
-version = "6.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
-dependencies = [
- "cfg-if",
- "document-features",
- "num-traits",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2861,6 +2849,7 @@ dependencies = [
  "swoomo-audio",
  "swoomo-capture",
  "swoomo-control",
+ "swoomo-cursors",
  "swoomo-export",
  "swoomo-project",
  "swoomo-recorder",
@@ -2879,6 +2868,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "swoomo-cursors"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "serde",
+ "tempfile",
+ "tiny-skia",
+]
+
+[[package]]
 name = "swoomo-desktop"
 version = "0.1.0"
 dependencies = [
@@ -2892,10 +2891,14 @@ dependencies = [
  "swoomo-audio",
  "swoomo-capture",
  "swoomo-control",
+ "swoomo-cursors",
  "swoomo-export",
+ "swoomo-motion",
  "swoomo-project",
+ "swoomo-render",
  "tempfile",
  "tokio",
+ "wayland-client",
  "winit",
  "x11rb 0.14.0",
  "zbus",
@@ -2906,14 +2909,16 @@ name = "swoomo-export"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "fast_image_resize",
  "png",
  "serde_json",
  "swoomo-audio",
  "swoomo-capture",
+ "swoomo-cursors",
  "swoomo-media",
+ "swoomo-motion",
  "swoomo-project",
  "swoomo-recorder",
+ "swoomo-render",
  "tempfile",
 ]
 
@@ -2939,12 +2944,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "swoomo-motion"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "swoomo-project"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+ "swoomo-cursors",
+ "swoomo-motion",
  "tempfile",
 ]
 
@@ -2957,9 +2971,21 @@ dependencies = [
  "rustix 1.1.7",
  "swoomo-audio",
  "swoomo-capture",
+ "swoomo-cursors",
  "swoomo-media",
  "swoomo-project",
  "tempfile",
+]
+
+[[package]]
+name = "swoomo-render"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "pollster 1.0.3",
+ "swoomo-media",
+ "wgpu",
 ]
 
 [[package]]

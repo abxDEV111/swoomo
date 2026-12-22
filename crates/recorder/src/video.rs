@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use swoomo_capture::Frame;
-use swoomo_media::{Codec, H264Encoder, H264Settings, JpegEncoder, MkvWriter, Packet, Picture};
+use swoomo_media::{Codec, H264Encoder, H264Settings, JpegEncoder, MkvWriter, Packet, Picture, TICK_NS};
 
 const QP: i32 = 24;
 const JPEG_QUALITY: i32 = 90;
@@ -104,7 +104,7 @@ impl Video {
             (None, Some(s)) if s.fits(first) => Codecs::H264(Box::new(s.encoder)),
             (None, _) => Codecs::H264(Box::new(Spare::new(first)?.encoder)),
         };
-        Ok(Self { start, width: first.width, height: first.height, codecs, path, file: None, last: -1 })
+        Ok(Self { start, width: first.width, height: first.height, codecs, path, file: None, last: -TICK_NS })
     }
 
     pub fn is_jpeg(&self) -> bool {
@@ -113,7 +113,8 @@ impl Video {
 
     pub fn add(&mut self, f: Frame) -> anyhow::Result<()> {
         // Times must rise, also when the first picture is older than the section.
-        let t = (f.t - self.start).max(0).max(self.last + 1);
+        // The file must show them apart, too.
+        let t = (f.t - self.start).max(0).max(self.last + TICK_NS);
         self.last = t;
         if let Codecs::H264(e) = &mut self.codecs {
             let (data, key) = e.encode(&picture(&f), t)?;

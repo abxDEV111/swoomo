@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use swoomo_capture::x11;
 use swoomo_control::{Who, default_folder, program, running, send};
-use swoomo_project::{Project, Rect};
+use swoomo_cursors::Style;
+use swoomo_export::{Look, Movie, Quality, Settings};
+use swoomo_project::{Edit, Project, Rect};
 
 const HELP: &str = "\
 Swoomo, a screen recorder with smooth zooms
@@ -27,7 +29,14 @@ Swoomo, a screen recorder with smooth zooms
   swoomo record toggle           start with the app's last settings, or stop
   swoomo pause | resume | toggle | stop | discard | status
   swoomo export PROJECT [FILE.mp4]
-                                 save a plain MP4, without zooms (--force: replace)
+                                 save the finished video
+      --size 720|1080|4k|original
+      --fps 24|30|60
+      --quality high|medium|small
+      --cursor pop|comic|mac|dark|light|recorded
+      --plain                    the recording as it is, without zooms and frame
+      --force                    replace the file
+  swoomo zooms PROJECT           list the automatic zooms
   swoomo recover [PATH]          repair recordings after a crash
   swoomo info PROJECT            show what a project contains
 ";
@@ -65,6 +74,7 @@ fn run() -> anyhow::Result<()> {
             return record::record(record_args(args)?);
         }
         "export" => return export(args),
+        "zooms" => return zooms(&path(args)?.context("which project?")?),
         "recover" => return recover(path(args)?),
         "info" => return info(&path(args)?.context("which project?")?),
         _ => {}
@@ -113,23 +123,62 @@ fn path(mut args: lexopt::Parser) -> anyhow::Result<Option<PathBuf>> {
 }
 
 fn export(mut args: lexopt::Parser) -> anyhow::Result<()> {
-    let (mut paths, mut force) = (vec![], false);
+    let (mut paths, mut force, mut plain) = (vec![], false, false);
+    let (mut lines, mut settings, mut cursor) = (None, Settings::default(), None);
     while let Some(a) = args.next()? {
         match a {
             Value(v) if paths.len() < 2 => paths.push(PathBuf::from(v)),
             Long("force") => force = true,
+            Long("plain") => plain = true,
+            Long("size") => {
+                lines = Some(match args.value()?.string()?.as_str() {
+                    "720" => Some(720),
+                    "1080" => Some(1080),
+                    "4k" | "4K" | "2160" => Some(2160),
+                    "original" => None,
+                    other => bail!("unknown size {other:?}. Use 720, 1080, 4k or original"),
+                });
+            }
+            Long("cursor") => {
+                cursor = Some(match args.value()?.string()?.as_str() {
+                    "pop" => Style::Pop,
+                    "comic" => Style::Comic,
+                    "mac" => Style::Mac,
+                    "dark" => Style::Dark,
+                    "light" => Style::Light,
+                    "recorded" => Style::Recorded,
+                    other => bail!("unknown cursor {other:?}. Use pop, comic, mac, dark, light or recorded"),
+                });
+            }
+            Long("fps") => {
+                settings.fps = args.value()?.parse()?;
+                if ![24, 30, 60].contains(&settings.fps) {
+                    bail!("use 24, 30 or 60 frames a second");
+                }
+            }
+            Long("quality") => {
+                settings.quality = match args.value()?.string()?.as_str() {
+                    "high" => Quality::High,
+                    "medium" => Quality::Medium,
+                    "small" => Quality::Small,
+                    other => bail!("unknown quality {other:?}. Use high, medium or small"),
+                };
+            }
             _ => return Err(a.unexpected().into()),
         }
     }
     let mut paths = paths.into_iter();
     let project = Project::open(&paths.next().context("which project?")?)?;
+    let mut edit = if plain { Edit::plain() } else { project.load_edit()? };
+    edit.cursor_style = cursor.unwrap_or(edit.cursor_style);
+    settings.lines = lines.unwrap_or(if plain { None } else { settings.lines });
     // Beside the project, with the same name.
     let out = paths.next().unwrap_or_else(|| project.dir().with_extension("mp4"));
     if out.exists() && !force {
         bail!("{} exists. Add --force to replace it", out.display());
     }
     let show = std::io::stderr().is_terminal();
-    swoomo_export::export(&project, &out, |v| {
+    swoomo_export::export(&project, &edit, &settings, &out, |v| {
         if show {
             eprint!("\r{:3.0}%", v * 100.0);
         }
@@ -140,6 +189,17 @@ fn export(mut args: lexopt::Parser) -> anyhow::Result<()> {
         eprintln!();
     }
     println!("{}", out.display());
+    Ok(())
+}
+
+fn zooms(path: &Path) -> anyhow::Result<()> {
+    let project = Project::open(path)?;
+    let look = Look::new(&Movie::open(&project)?, &Edit { auto_zoom: true, ..project.load_edit()? })?;
+    for z in look.zooms() {
+        let guess = if z.suggested { "  (guessed: no clicks were recorded)" } else { "" };
+        println!("{:7.2} s to {:7.2} s  {:.2}x at {:.0}, {:.0}{guess}", z.start as f64 / 1e9, z.end as f64 / 1e9, z.level, z.x, z.y);
+    }
+    println!("{} zooms", look.zooms().len());
     Ok(())
 }
 

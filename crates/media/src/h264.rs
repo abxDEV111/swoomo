@@ -1,11 +1,11 @@
 //! OpenH264, called directly. FFmpeg's wrapper hides the fast settings and
 //! was slower at four times the CPU.
 
-use crate::{Image, Picture};
+use crate::{Picture, Yuv, yuv as colors};
 use anyhow::{Context, bail, ensure};
 use openh264_sys2::*;
 use std::ptr;
-use yuv::{YuvChromaSubsampling, YuvConversionMode, YuvPlanarImage, YuvPlanarImageMut, YuvRange, YuvStandardMatrix};
+use yuv::YuvPlanarImageMut;
 
 /// The copy built into the program. Loading Cisco's own copy instead, which
 /// their patent licence covers, only needs a change here.
@@ -49,7 +49,7 @@ impl H264Encoder {
             ensure!(api().WelsCreateSVCEncoder(&mut raw) == 0 && !raw.is_null(), "cannot start the H.264 encoder");
             let this = Self {
                 raw,
-                yuv: YuvPlanarImageMut::alloc(w, h, YuvChromaSubsampling::Yuv420),
+                yuv: colors::planes(w, h),
                 padded: vec![],
                 settings: s,
                 private: vec![],
@@ -107,24 +107,31 @@ impl H264Encoder {
             pad(p, w, h, &mut self.padded);
             (&self.padded[..], w * 4)
         };
-        yuv::bgra_to_yuv420(
-            &mut self.yuv,
-            data,
-            stride as u32,
-            YuvRange::Limited,
-            YuvStandardMatrix::Bt709,
-            YuvConversionMode::Balanced,
-        )
-        .map_err(|e| anyhow::anyhow!("colour conversion failed: {e}"))?;
+        colors::to_planes(&Picture { data, stride, width: w as u32, height: h as u32 }, &mut self.yuv)?;
+        let strides = [self.yuv.y_stride, self.yuv.u_stride, self.yuv.v_stride];
+        let planes = [self.yuv.y_plane.borrow(), self.yuv.u_plane.borrow(), self.yuv.v_plane.borrow()].map(<[u8]>::as_ptr);
+        // SAFETY: the planes belong to `self` and have the encoder's size.
+        unsafe { self.encode_planes(planes, strides, t_ns) }
+    }
+
+    /// The same for a picture that is already in the video's format.
+    pub fn encode_yuv(&mut self, p: &Yuv, t_ns: i64) -> anyhow::Result<(Vec<u8>, bool)> {
+        p.check()?;
+        ensure!((p.width, p.height) == (self.yuv.width, self.yuv.height), "the picture size changed");
+        let (light, color) = p.planes();
+        let planes = [light, color, &color[p.width as usize / 2..]].map(<[u8]>::as_ptr);
+        // SAFETY: `check` made sure that every row is there.
+        unsafe { self.encode_planes(planes, [p.width; 3], t_ns) }
+    }
+
+    /// The planes must hold a whole picture of the encoder's size.
+    unsafe fn encode_planes(&mut self, planes: [*const u8; 3], strides: [u32; 3], t_ns: i64) -> anyhow::Result<(Vec<u8>, bool)> {
         let mut src = SSourcePicture { iColorFormat: videoFormatI420, ..Default::default() };
-        (src.iPicWidth, src.iPicHeight, src.uiTimeStamp) = (w as i32, h as i32, t_ns / 1_000_000);
-        src.iStride = [self.yuv.y_stride as i32, self.yuv.u_stride as i32, self.yuv.v_stride as i32, 0];
-        src.pData = [
-            self.yuv.y_plane.borrow_mut().as_mut_ptr(),
-            self.yuv.u_plane.borrow_mut().as_mut_ptr(),
-            self.yuv.v_plane.borrow_mut().as_mut_ptr(),
-            ptr::null_mut(),
-        ];
+        (src.iPicWidth, src.iPicHeight, src.uiTimeStamp) = (self.yuv.width as i32, self.yuv.height as i32, t_ns / 1_000_000);
+        for i in 0..3 {
+            // The encoder only reads them.
+            (src.pData[i], src.iStride[i]) = (planes[i].cast_mut(), strides[i] as i32);
+        }
         let mut info = SFrameBSInfo::default();
         // SAFETY: the planes outlive the call. The output belongs to the
         // encoder until the next call, and is copied before that.
@@ -246,9 +253,10 @@ impl H264Decoder {
         }
     }
 
-    pub fn decode(&mut self, mut data: &[u8], out: &mut Image) -> anyhow::Result<()> {
+    pub fn decode(&mut self, data: &[u8], out: &mut Yuv) -> anyhow::Result<()> {
         self.buf.clear();
         self.buf.append(&mut self.head);
+        let mut data = data;
         while !data.is_empty() {
             let u = unit(&mut data, 4)?;
             self.buf.extend(START);
@@ -262,24 +270,18 @@ impl H264Decoder {
             let f = (**self.raw).DecodeFrameNoDelay.context("broken H.264 decoder")?;
             let r = f(self.raw, self.buf.as_ptr(), self.buf.len() as i32, planes.as_mut_ptr(), &mut info);
             ensure!(r == 0, "cannot decode this frame (error {r})");
-            ensure!(info.iBufferStatus == 1 && !planes[0].is_null(), "the decoder returned no picture");
+            ensure!(info.iBufferStatus == 1 && planes.iter().all(|p| !p.is_null()), "the decoder returned no picture");
             let b = info.UsrData.sSystemBuffer;
             let (w, h) = (b.iWidth as u32, b.iHeight as u32);
+            ensure!(w > 1 && h > 1, "the decoder returned no picture");
             let (ys, cs) = (b.iStride[0] as usize, b.iStride[1] as usize);
-            let half = h.div_ceil(2) as usize;
-            out.resize(w, h);
-            let img = YuvPlanarImage {
-                y_plane: std::slice::from_raw_parts(planes[0], ys * (h as usize - 1) + w as usize),
-                y_stride: ys as u32,
-                u_plane: std::slice::from_raw_parts(planes[1], cs * (half - 1) + w.div_ceil(2) as usize),
-                u_stride: cs as u32,
-                v_plane: std::slice::from_raw_parts(planes[2], cs * (half - 1) + w.div_ceil(2) as usize),
-                v_stride: cs as u32,
-                width: w,
-                height: h,
-            };
-            yuv::yuv420_to_bgra(&img, &mut out.data, w * 4, YuvRange::Limited, YuvStandardMatrix::Bt709)
-                .map_err(|e| anyhow::anyhow!("colour conversion failed: {e}"))
+            let half = (h / 2) as usize;
+            let planes = [
+                std::slice::from_raw_parts(planes[0], ys * (h as usize - 1) + w as usize),
+                std::slice::from_raw_parts(planes[1], cs * (half - 1) + w as usize / 2),
+                std::slice::from_raw_parts(planes[2], cs * (half - 1) + w as usize / 2),
+            ];
+            colors::from_planes(planes, [ys, cs, cs], (w, h), out)
         }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "swoomo-desktop"
-description = "Swoomo's window: the recording bar, area picker and setup page"
+description = "Swoomo's window: the recording bar, area picker, setup page and editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,9 +21,13 @@ serde_json = "1"
 swoomo-audio = { path = "../../crates/audio" }
 swoomo-capture = { path = "../../crates/capture" }
 swoomo-control = { path = "../../crates/control" }
+swoomo-cursors = { path = "../../crates/cursors" }
 swoomo-export = { path = "../../crates/export" }
+swoomo-motion = { path = "../../crates/motion" }
 swoomo-project = { path = "../../crates/project" }
+swoomo-render = { path = "../../crates/render" }
 tokio = { version = "1", features = ["rt"] }
+wayland-client = { version = "0.31", features = ["dlopen", "system"] }
 winit = "0.30"
 x11rb = "0.14"
 zbus = "6"

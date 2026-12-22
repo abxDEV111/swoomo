@@ -18,6 +18,7 @@ signal-hook = "0.3"
 swoomo-audio = { path = "../audio" }
 swoomo-capture = { path = "../capture" }
 swoomo-control = { path = "../control" }
+swoomo-cursors = { path = "../cursors" }
 swoomo-export = { path = "../export" }
 swoomo-project = { path = "../project" }
 swoomo-recorder = { path = "../recorder" }

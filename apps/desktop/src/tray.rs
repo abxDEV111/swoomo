@@ -52,7 +52,7 @@ fn menu(v: &View, recent: &[PathBuf]) -> Vec<Entry> {
         for p in recent {
             let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             // An underscore would mark a keyboard letter in menus.
-            m.push(entry(name.replace('_', "__"), Do::OpenFolder(p.clone())));
+            m.push(entry(name.replace('_', "__"), Do::Edit(p.clone())));
         }
     }
     // Without this app, nothing would show that a recording goes on.
@@ -63,7 +63,7 @@ fn menu(v: &View, recent: &[PathBuf]) -> Vec<Entry> {
 }
 
 /// The newest projects first.
-fn recent() -> Vec<PathBuf> {
+pub fn recent() -> Vec<PathBuf> {
     let Some(dir) = default_folder().ok().and_then(|f| std::fs::read_dir(f).ok()) else { return vec![] };
     let mut all: Vec<_> = dir
         .flatten()

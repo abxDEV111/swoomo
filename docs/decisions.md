@@ -99,7 +99,7 @@ Checked on an invisible X11 screen (`scripts/x11-box.sh`), with real clicks and 
 
 This found one real bug: without PulseAudio's cookie file, sound failed with "Protocol error". New user accounts and containers can lack that file. The app now sends an empty cookie, as PulseAudio's own programs do.
 
-Not tested yet: the shortcut portal (this desktop has none), two monitors, and the finished app on a real Wayland session.
+Not tested yet: the shortcut portal (this desktop has none), and the finished app on a real Wayland session. Two monitors were tested later, with the new bar in Phase 2.
 
 ## Phase 1: packages and old systems
 
@@ -123,6 +123,130 @@ Not tested yet: the shortcut portal (this desktop has none), two monitors, and t
 These are containers, not real old PCs, and the picture there stood still. Frame rates on old systems are unknown.
 
 CentOS 7 needed one fix: its X11 library crashes when a window that cannot be resized is created with plain OpenGL. The app now sets that a moment after the window opens.
+
+## Phase 2: drawing and export speed
+
+**Decision (22 December 2026): the graphics card draws through `wgpu`, and the processor draws the same picture where there is no usable card.** Our own OpenH264 encoder stays. This replaces the "simpler OpenGL path" in the plan: one fallback now covers the preview, the export and the old systems.
+
+Command: `scripts/export-speed.sh`. 1080p60 with a frame, a moving pointer and a camera that moves half of the time. Every recorded picture differs from the last one, which is the hardest case. On mains power, "balanced" profile, with nothing else running. The first two rows are the best runs, on a rested laptop.
+
+| Content | With the card | Without a card |
+| --- | --- | --- |
+| Typing, 1 minute | **Pass**: 50.2 s, 72 fps | 42 fps, measured over 20 s |
+| Scrolling code and a small video, 1 minute | **Pass**: 54.1 s, 67 fps | 33 fps, measured over 20 s |
+| Full-screen video, 20 s | **Too slow**: 57 s, 21 fps | 19 fps |
+| Four real recordings, 97 s together | 80 s | not measured |
+
+- **It only holds for the first minutes.** Three exports of a minute, straight after each other: 55.2 s (scrolling), 64.4 s (typing) and 87.5 s (scrolling again, 41 fps). Under a long load this laptop lowers its clock from 2.1 to about 1.6 GHz at only 55 to 65 °C, so its power limit decides and not the heat. A long export of busy content therefore takes up to 1.5 times its length. Battery power is not measured yet.
+- Full-screen video takes about three times its length. Reading the recording back alone takes 47 of the 48 ms a frame, on one thread.
+- **Pictures stay in the video's own format (YUV) from the recording to the encoder.** Converting to BGRx and back, and copying the larger pictures, took about 14 ms a frame. Without that, typing went from 59 to 77 fps.
+- **The card's own encoder (VAAPI) is not used here.** Alone, with pictures already on the card, it reached 64 fps, so it cannot do better than that. In the whole export it reached 43 fps for typing, against 59 for OpenH264 measured the same way before the change to YUV. After the change, both were at 35 to 44 fps for scrolling code on a warm laptop. Other cards are for Phase 3.
+- Tried and dropped, because they gained nothing: several parts of the video at once, OpenH264's faster settings, and its AVX2 code, which the Rust package leaves out (about 4%).
+
+| Check | Result |
+| --- | --- |
+| Both ways of drawing | **Pass**: 59.6 to 66.0 dB, and 47.6 dB or better after the change to YUV (limit 45). Zoomed, cropped, with inset and with a large pointer |
+| Old systems, without a card | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10: same pictures, 31 fps for scrolling code |
+
+## Phase 2: zooms and the finished video
+
+`crates/motion` turns clicks into zooms, a camera path and a smooth pointer path. `Movie` and `Look` in `crates/export` work out the scene for any moment. The preview asks the same code.
+
+- **The pointer is smoothed by averaging, not with a spring** as planned. A spring always lags behind; an average of the time before and after does not. Around each click the path bends back to the recorded one.
+- Clicks that stop the recording are ignored: any in the last second, and one shortly before it close by, which opened the menu. The owner's recordings show exactly this.
+- Clicks less than 1.2 s apart share one zoom even when they lie far apart, if 1.25× can show both. Otherwise the camera would rush.
+- `project.json` stores whether zooms are on, not the list. The same clicks always give the same zooms. The list comes with editing single zooms in Phase 3.
+- `swoomo export --plain` uses the same drawing code with everything switched off.
+- If the card fails during an export, the export starts again on the processor. `SWOOMO_NO_GPU=1` forces that. The failure itself is not tested yet.
+- Unfinished files are now in the hidden `.cache` folder of the project, so GNOME's file search leaves them alone.
+
+| Check | Result |
+| --- | --- |
+| Pointer at clicks | **Pass**: at most 1.5 px off in the finished 1080p60 file and 1.0 px at 720p30, zoomed and smoothed. 2.0 px without a card (limit 2) |
+| Camera | **Pass**: never outside the canvas, no overshoot, and there when the click lands |
+| Trim | **Pass**: exact to the frame across a pause, with the beep within 10 ms of its flash |
+| Sizes | **Pass**: 720p at 24 fps, 4K at 30 fps and the recording's own size, from a tall window with odd sizes |
+
+Found on the way: the recorder kept two pictures 1 ns apart when the first ones arrived together, but the file stores steps of 0.1 ms, so both had the same time. They are now one step apart. The test failed in 6 of 30 runs before, and in 0 of 40 after.
+
+## Phase 2: cursors
+
+Owner request, 22 December 2026: illustrated cursors that follow the real pointer, for example a caret over text and arrows at a window's edge, and one set in the manner of a Mac. This is C3, moved here from Phase 3.
+
+- A recording holds only pictures of the pointer. `crates/cursors` compares them with the cursor themes on the computer and learns 23 shapes. The recorder does this when a recording ends and saves `cursors/shapes.json`. Older recordings are looked up when they are opened.
+- The pointers built into every X server are in no theme. Their outlines come from the X.Org font `cursor`, whose licence reads "These glyphs are unencumbered".
+- Five styles are drawn as vectors, sharp at any zoom: Pop (the default), Comic, Mac-like, Dark and Light. All are our own drawings. "Original" shows the recorded pictures.
+- A pointer that no theme knows, such as a brush in a drawing app, stays as it was recorded.
+- A shape that lasts under 0.1 s is left out (C6), so crossing an edge does not flicker. Illustrated pointers dip a little with each click.
+
+| Check | Result |
+| --- | --- |
+| Shapes in the owner's four recordings | **Pass**: all 98 pictures were recognised, on X11 and Wayland |
+| Arrow, resize arrows and caret in a new recording | **Pass**: each shows while the real pointer has that shape |
+
+Only the themes on this laptop were tried. Themes of other desktops need a look in Phase 3.
+
+## Phase 2: the editor
+
+`swoomo-app --edit PROJECT` is a process of its own. It opens when a recording ends and from the tray. The bar minimises itself then. The small card still shows when something went wrong, and for recovered recordings.
+
+- **The window draws with the same code as the export**, on the window's own graphics device, so nothing is copied back. Without a card the processor draws, at most 960 pixels wide.
+- **Sound sets the pace.** The sound server says which sample is heard, and the picture for that moment is asked for early enough. The editor measures how early that must be.
+- **The recording is now scaled in two steps**, across and then down: 18 reads a pixel instead of 81. The card starts at its lowest speed and takes seconds to speed up, so playing began at about 40 pictures a second before.
+- **Jumps show the nearest full picture at once**, and the exact one when it is read. Only every 2 seconds is a picture stored whole.
+
+| Check | Result |
+| --- | --- |
+| Window and export | **Pass**: the same bytes, in a test on this card |
+| Drawing speed at 1280×720 | 121 to 123 pictures a second, without a window (limit 50). It was 48 to 50 before the two steps |
+| After a jump | First picture in 16 ms, exact one in 240 to 400 ms (median), 1 s at worst |
+| New settings | At most 1 ms, and about 25 ms to redraw the pointers |
+| Sound clock | **Pass**: 0.6 ms from the sound that really came out |
+| Sound and picture in the window | 38.5 ms (median, limit 40), but 88.5 ms at worst. Measured without a card, at 27 pictures a second, with a recorder beside it. **To be measured on a real screen** |
+| Trim | **Pass**: both ends dragged with a mouse, and the exported file has that length |
+| Killing the editor | **Pass**: after `kill -9`, the last change was in `project.json`. Changes are saved 0.3 s after the last one |
+| Estimate | 1.2 MB guessed, 1.14 MB written, for one 5 s video |
+| Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10, without a card: the editor opens, plays and the export works. 11 to 22 pictures a second, while the recorder films it and all four run at once |
+| AppImage | **Pass**: the editor goes on when the bar that opened it is closed |
+| Players | **Pass**: Chrome, Firefox 162 and VLC on this laptop, with sound in both browsers. **A phone is still to be tried** |
+
+Export speed after the change to two steps is not known yet: a browser tab kept two processor cores busy during the measurement (59 fps for typing, 42 for scrolling). The processor-only way, whose code did not change, was slower than before too.
+
+## Phase 2: the recording bar
+
+Owner request, 22 December 2026: pressing the bar anywhere must not move it, it belongs at the bottom of the screen, and its design should be much better. The owner chose a slim row with names, pointing at a window before pressing Record, and solid dark. Also a choice of countdowns, recent recordings, live levels, and the shortcut on the Record button.
+
+- **The bar's window never changes while it is in use.** Lists, settings and messages get a window of their own above it, or below it when there is no room above. The bar is 898 by 52 points, wider than the 800 in the plan, because of the names.
+- **Only the six dots move it.** Its place is remembered, and a double click on the dots brings it back. It always stays in the free part of a screen, and while another screen is recorded, out of that one.
+- **The bar follows the pointer itself** instead of leaving that to the desktop. The desktop never tells an app that the button went up, so every second pull did nothing, and with a graphics card the bar trailed 8 to 13 pixels behind. A small thread now moves the window without waiting for new pictures. Only desktops that show a small floating window on Wayland still do the moving.
+- **A quick pull also counts when pictures are slow.** Without a graphics card, the press and the first movement can arrive together, with the pointer already off the dots. 11 of 40 such pulls failed before, 0 of 60 after.
+- **Any click elsewhere closes a list.** GNOME leaves the keyboard with the list after a click on an empty desktop, so on X11 the bar listens for mouse buttons while a list is open. Never for keys.
+- **GNOME on Wayland puts every new window in the top left corner.** There, the bar's window covers the whole screen, see-through, and takes clicks only on the bar. The limits: it cannot stay above other windows, and the dots cannot take it to another screen. Desktops with the layer shell (KDE, Sway, Hyprland) show a small floating window until Phase 3.
+- **Levels come from the sound server's own peak mode**, about 12 a second, and both meters share one new picture. Without a graphics card the bar has no soft shadow.
+- **The meters listen until the recorder does.** They used to stop first. With the silent test speaker, up to 1.4 s of sound was then missing at the start of a recording.
+- The text is in Inter (SIL Open Font License). The licence is in both packages.
+
+Checked on invisible desktops with real clicks and keys, and a picture after each step: `scripts/x11-box.sh` (also with two screens: `SCREENS=2`), `scripts/wayland-box.sh` with GNOME's window manager, and `scripts/gnome-box.sh`, which is GNOME's window manager on X11 with this laptop's graphics card. `scripts/test-bar.sh` repeats the main ones in a minute.
+
+| Check | Result |
+| --- | --- |
+| Pull the bar at 48 places beside the dots | **Pass**: it never moved |
+| Pull the dots like a hand, six times in a row | **Pass**: 0 pixels off each time. It moves 66 times a second and is 9 pixels behind in the middle of a pull at about 1100 pixels a second |
+| Pull past an edge, across two screens, and while recording | **Pass**: it stays on the screens, and out of the recorded one |
+| Place | **Pass**: bottom middle to the pixel, above a 48-pixel dock, on one and two screens, at normal and double size, and on GNOME's Wayland |
+| Remembered place | **Pass**: the same after a restart, and home again after a double click or when that screen is gone |
+| Opening lists and settings | **Pass**: the bar's window kept its place and size, and no panel left the screen |
+| Pointing at a window | **Pass**: 1002×667 pixels lit, 1002×667 recorded. With two screens, each is covered by its own window |
+| Old settings file | **Pass**: every value kept |
+| Choose, record, pause, stop | **Pass** with the mouse, with the shortcut alone and with the keyboard alone |
+| Readable | **Pass**: contrast 5.3 to 1 or better (limit 4.5), buttons 36 px high (limit 32) |
+| Sound from the first moment | **Pass**: both tracks begin with the video, while the bar's meters were listening |
+| Clicks beside the bar, on Wayland | **Pass**: they reach the window behind |
+| Cost, without a graphics card, 30 s each | **Pass**: 12.6% and 13.0% of one core with moving levels (old bar 15.9% and 16.1%), 1.6% in silence (old bar 16.0%) |
+| Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10, without a card or see-through windows |
+| GNOME's window manager on X11, with the graphics card | **Pass** after one more fix: a list that became smaller stayed 111 pixels too high. The open bar takes 3.3% of one core with moving levels and 1.0% in silence |
+
+Not tested: a real Wayland session, KDE, and how the bar feels on the owner's own screen.
 
 ## Phase 0 checks
 

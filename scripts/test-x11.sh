@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
-# Runs the X11 tests on an invisible desktop. They move its pointer, not yours.
+# Runs the X11 and playback tests on invisible desktops, at the same time. They
+# move the pointer there, not yours, and the sound servers are silent. Each
+# sound test has its own desktop: in one they would hear each other.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo test --no-run -q -p swoomo-capture --test x11
-scripts/x11-box.sh cargo test -q -p swoomo-capture --test x11 -- --ignored --nocapture
+cargo test --no-run -q -p swoomo-audio --test play
+run() { scripts/x11-box.sh cargo test -q -p "$1" --test "$2" -- --ignored --nocapture "${@:3}"; }
+run swoomo-capture x11 & tests=$!
+run swoomo-audio play the_clock & tests="$tests $!"
+run swoomo-audio play meters & tests="$tests $!"
+failed=0
+for t in $tests; do wait "$t" || failed=1; done
+exit $failed

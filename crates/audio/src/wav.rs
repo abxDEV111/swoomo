@@ -110,6 +110,12 @@ impl WavReader {
         Ok(Self { file, channels, rate, samples: (len - HEADER) / (u64::from(channels) * 2) })
     }
 
+    /// Goes to a sample, counted per channel. Past the end, nothing is read.
+    pub fn seek(&mut self, sample: u64) -> anyhow::Result<()> {
+        self.file.seek(SeekFrom::Start(HEADER + sample * u64::from(self.channels) * 2))?;
+        Ok(())
+    }
+
     /// Fills `out` with interleaved samples. Returns how many were read.
     pub fn read(&mut self, out: &mut [i16]) -> anyhow::Result<usize> {
         let mut n = 0;
@@ -146,6 +152,9 @@ mod tests {
             let mut out = vec![0; 1800];
             assert_eq!(r.read(&mut out).unwrap(), 1800);
             assert_eq!(out, samples[..1800]);
+            r.seek(890).unwrap();
+            assert_eq!(r.read(&mut out[..20]).unwrap(), 20);
+            assert_eq!(out[..20], samples[1780..1800]);
             assert_eq!(std::fs::read(&path).unwrap()[40..44], bytes.to_le_bytes());
         };
         check(0);

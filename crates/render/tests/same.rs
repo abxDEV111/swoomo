@@ -1,0 +1,228 @@
+//! Both ways of drawing must give the same picture. Without a graphics card,
+//! only the processor is tested.
+
+use std::sync::Arc;
+use swoomo_media::{Frame, Image, Yuv, bgrx_to_yuv};
+use swoomo_render::{Area, Cpu, CursorAt, CursorImage, Format, Gpu, Scene, Shadow};
+
+const W: u32 = 640;
+const H: u32 = 360;
+
+/// Fine lines and hard edges, which are the hardest to scale the same way.
+fn recording(w: u32, h: u32) -> Image {
+    let data = (0..h)
+        .flat_map(|y| {
+            (0..w).flat_map(move |x| {
+                let line = if (x / 3 + y / 5) % 2 == 0 { 230 } else { 20 };
+                [line, (x * 255 / w) as u8, if x % 7 == 0 { 255 } else { (y * 255 / h) as u8 }, 0]
+            })
+        })
+        .collect();
+    Image { data, width: w, height: h }
+}
+
+fn cursors() -> Arc<Vec<CursorImage>> {
+    let rgba = (0..24 * 24).flat_map(|i| { let (x, y) = (i % 24, i / 24); [255, 200, (x * 10) as u8, if x <= y { 255 } else if x == y + 1 { 120 } else { 0 }] }).collect();
+    Arc::new(vec![CursorImage { width: 24, height: 24, hot: (2.0, 1.0), rgba }])
+}
+
+fn scene() -> Scene {
+    Scene {
+        background: [[0.95, 0.45, 0.3], [0.3, 0.2, 0.7]],
+        card: Area::new(40.0, 22.5, 560.0, 315.0),
+        corner: 14.0,
+        inset: 0.0,
+        inset_color: [0.1, 0.1, 0.12],
+        shadow: Shadow { strength: 0.5, blur: 24.0, down: 8.0 },
+        source: Area::new(0.0, 0.0, 800.0, 450.0),
+        view: Area::new(0.0, 0.0, W as f32, H as f32),
+        cursor: Some(CursorAt { image: 0, x: 300.3, y: 170.8, scale: 1.0 }),
+    }
+}
+
+fn zoomed(x: f32, y: f32, by: f32) -> Area {
+    Area::new(x, y, W as f32 / by, H as f32 / by)
+}
+
+fn cpu(s: &Scene, r: &Image) -> Image {
+    let mut out = Image { data: vec![], width: W, height: H };
+    let mut c = Cpu::new(W, H, Format::Bgrx, cursors()).unwrap();
+    c.draw(s, &Frame::Bgrx(r.clone()), true).unwrap();
+    c.take(&mut out.data).unwrap();
+    out
+}
+
+fn to_yuv(i: &Image) -> Yuv {
+    let mut data = vec![0; Yuv::len(i.width, i.height)];
+    let (light, color) = data.split_at_mut((i.width * i.height) as usize);
+    bgrx_to_yuv(&i.as_picture(), light, color, &mut vec![]).unwrap();
+    Yuv { data, width: i.width, height: i.height }
+}
+
+fn to_image(y: &Yuv) -> Image {
+    let mut out = Image::default();
+    y.to_image(&mut out).unwrap();
+    out
+}
+
+/// How alike two pictures are. 45 dB and more cannot be told apart.
+fn psnr(a: &Image, b: &Image) -> (f64, u8) {
+    let (mut sum, mut worst, mut n) = (0f64, 0, 0f64);
+    for (a, b) in a.data.as_chunks::<4>().0.iter().zip(b.data.as_chunks::<4>().0) {
+        for i in 0..3 {
+            let d = a[i].abs_diff(b[i]);
+            worst = worst.max(d);
+            sum += f64::from(d) * f64::from(d);
+            n += 1.0;
+        }
+    }
+    (if sum == 0.0 { 99.0 } else { 10.0 * (255.0 * 255.0 * n / sum).log10() }, worst)
+}
+
+fn at(i: &Image, x: u32, y: u32) -> [u8; 3] {
+    let p = ((y * i.width + x) * 4) as usize;
+    [i.data[p + 2], i.data[p + 1], i.data[p]]
+}
+
+#[test]
+fn both_ways_of_drawing_match() {
+    let r = recording(800, 450);
+    let mut cases = vec![("framed", scene())];
+    for (name, view) in [("zoomed", zoomed(200.0, 80.0, 2.0)), ("corner", zoomed(0.0, 0.0, 3.3)), ("between", zoomed(101.37, 55.21, 1.137))] {
+        cases.push((name, Scene { view, ..scene() }));
+    }
+    cases.push(("inset", Scene { inset: 12.5, view: zoomed(10.0, 5.0, 1.5), ..scene() }));
+    cases.push(("part", Scene { source: Area::new(100.0, 60.0, 320.0, 180.0), ..scene() }));
+    cases.push(("big cursor", Scene { cursor: Some(CursorAt { image: 0, x: 600.0, y: 340.0, scale: 3.7 }), ..scene() }));
+    cases.push(("full", Scene { card: Area::new(0.0, 0.0, W as f32, H as f32), corner: 0.0, shadow: Shadow::default(), cursor: None, ..scene() }));
+    let mut gpu = match Gpu::new(W, H, Format::Bgrx, cursors()) {
+        Ok(g) => g,
+        Err(e) => return println!("no graphics card here: {e:#}"),
+    };
+    println!("{}", gpu.name());
+    for (name, s) in cases {
+        let mut out = Image { data: vec![], width: W, height: H };
+        gpu.draw(&s, &Frame::Bgrx(r.clone()), true).unwrap();
+        gpu.take(&mut out.data).unwrap();
+        let (db, worst) = psnr(&out, &cpu(&s, &r));
+        println!("{name}: {db:.1} dB, largest difference {worst} of 255");
+        assert!(db >= 45.0 && worst <= 6, "{name}: {db:.1} dB, {worst}");
+    }
+}
+
+#[test]
+fn both_ways_match_in_the_format_of_videos() {
+    let r = Frame::Yuv(to_yuv(&recording(800, 450)));
+    let (s, close) = (scene(), Scene { view: zoomed(200.0, 80.0, 2.0), ..scene() });
+    let draw = |draw: &mut dyn FnMut(&Scene, bool) -> Vec<u8>| [draw(&s, true), draw(&close, false)].map(|data| Yuv { data, width: W, height: H });
+    let mut c = Cpu::new(W, H, Format::Yuv, cursors()).unwrap();
+    let on_cpu = draw(&mut |s, changed| {
+        let mut out = vec![];
+        c.draw(s, &r, changed).unwrap();
+        c.take(&mut out).unwrap();
+        out
+    });
+    // The colours survive: the same scene drawn without the video's format.
+    let plain = cpu(&s, &to_image(&to_yuv(&recording(800, 450))));
+    assert_eq!(on_cpu[0].data, to_yuv(&plain).data);
+    let mut g = match Gpu::new(W, H, Format::Yuv, cursors()) {
+        Ok(g) => g,
+        Err(e) => return println!("no graphics card here: {e:#}"),
+    };
+    let on_gpu = draw(&mut |s, changed| {
+        let mut out = vec![];
+        g.draw(s, &r, changed).unwrap();
+        g.take(&mut out).unwrap();
+        out
+    });
+    for (a, b) in on_gpu.iter().zip(&on_cpu) {
+        let (db, worst) = psnr(&to_image(a), &to_image(b));
+        let most = a.data.iter().zip(&b.data).map(|(a, b)| a.abs_diff(*b)).max();
+        println!("{db:.1} dB, largest difference {worst} of 255, {most:?} in the file");
+        assert!(db >= 45.0 && most <= Some(3), "{db:.1} dB, {most:?}");
+    }
+}
+
+#[test]
+fn a_recording_in_full_size_is_copied_exactly() {
+    let r = recording(W, H);
+    let whole = Area::new(0.0, 0.0, W as f32, H as f32);
+    let s = Scene { card: whole, source: whole, corner: 0.0, shadow: Shadow::default(), cursor: None, ..scene() };
+    assert_eq!(psnr(&cpu(&s, &r), &r).1, 0);
+    // An area at its own size, from the middle of a larger screen.
+    let r = recording(800, 450);
+    let out = cpu(&Scene { source: Area::new(100.0, 50.0, W as f32, H as f32), ..s }, &r);
+    assert_eq!((at(&out, 0, 0), at(&out, 639, 359)), (at(&r, 100, 50), at(&r, 739, 409)));
+}
+
+#[test]
+fn nothing_outside_the_chosen_area_shows() {
+    // Black, with white all around the chosen part.
+    let mut r = Image { data: vec![255; 800 * 450 * 4], width: 800, height: 450 };
+    for y in 60..240 {
+        for x in 100..420 {
+            r.data[(y * 800 + x) * 4..][..4].fill(0);
+        }
+    }
+    let whole = Area::new(0.0, 0.0, W as f32, H as f32);
+    let s = Scene { card: whole, source: Area::new(100.0, 60.0, 320.0, 180.0), corner: 0.0, shadow: Shadow::default(), cursor: None, ..scene() };
+    assert!(cpu(&s, &r).data.as_chunks::<4>().0.iter().all(|p| p[..3] == [0; 3]));
+}
+
+#[test]
+fn impossible_scenes_are_refused() {
+    let r = Frame::Bgrx(recording(800, 450));
+    let mut c = Cpu::new(W, H, Format::Bgrx, cursors()).unwrap();
+    let bad = [
+        Scene { view: Area::new(0.0, 0.0, 0.0, 10.0), ..scene() },
+        Scene { card: Area::new(f32::NAN, 0.0, 10.0, 10.0), ..scene() },
+        Scene { cursor: Some(CursorAt { image: 5, x: 0.0, y: 0.0, scale: 1.0 }), ..scene() },
+    ];
+    for s in bad {
+        assert!(c.draw(&s, &r, true).is_err());
+    }
+    assert!(c.draw(&scene(), &Frame::Bgrx(Image { data: vec![], width: 800, height: 450 }), true).is_err());
+    assert!(c.draw(&scene(), &Frame::Yuv(Yuv { data: vec![0; 10], width: 800, height: 450 }), true).is_err());
+    assert!(Cpu::new(0, 10, Format::Bgrx, cursors()).is_err());
+    assert!(Cpu::new(21, 10, Format::Yuv, cursors()).is_err());
+}
+
+/// The editor's window draws straight into a picture on its own card. That
+/// must look like an exported frame.
+#[test]
+fn the_window_shows_what_is_exported() {
+    let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
+    d.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+    let instance = wgpu::Instance::new(d);
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return println!("no graphics card") };
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        return println!("no graphics card");
+    }
+    let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() })).unwrap();
+    let mut g = Gpu::with(device.clone(), queue.clone(), "test".into(), W, H, Format::Bgrx, Arc::default()).unwrap();
+    // As when another cursor style is chosen.
+    g.set_cursors(cursors());
+    let (frame, s) = (Frame::Yuv(to_yuv(&recording(800, 450))), scene());
+    let screen = g.screen();
+    g.show(&s, &frame, true, &screen.create_view(&Default::default())).unwrap();
+    let mut exported = Image { data: vec![], width: W, height: H };
+    g.draw(&s, &frame, false).unwrap();
+    g.take(&mut exported.data).unwrap();
+
+    let row = (W * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let usage = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * H), usage, mapped_at_creation: false });
+    let mut work = device.create_command_encoder(&Default::default());
+    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+    work.copy_texture_to_buffer(screen.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout }, screen.size());
+    queue.submit([work.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let mapped = buffer.slice(..).get_mapped_range().unwrap();
+    // Red comes first on the screen, blue in the file.
+    let shown = mapped.chunks_exact(row as usize).flat_map(|r| r[..W as usize * 4].as_chunks::<4>().0).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+    let (db, worst) = psnr(&exported, &Image { data: shown, width: W, height: H });
+    println!("the window and the export match at {db:.1} dB, at most {worst} apart");
+    assert!(worst == 0, "{db}");
+}

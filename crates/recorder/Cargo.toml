@@ -12,6 +12,7 @@ png = "0.18"
 rustix.workspace = true
 swoomo-audio = { path = "../audio" }
 swoomo-capture = { path = "../capture" }
+swoomo-cursors = { path = "../cursors" }
 swoomo-media = { path = "../media" }
 swoomo-project = { path = "../project" }
 

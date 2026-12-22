@@ -1,0 +1,442 @@
+//! Drawing on the graphics card. The formulas are in scene.wgsl and
+//! colors.wgsl.
+
+use crate::{CursorImage, Format, LARGEST, Plan, Scene, check, taps};
+use anyhow::{Context, bail, ensure};
+use std::collections::VecDeque;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{Receiver, channel};
+use swoomo_media::Frame;
+use wgpu::TextureFormat::{R8Unorm, R32Float, Rgba8Unorm, Rgba16Float};
+
+/// Frames on the way at once.
+pub const DEPTH: usize = 3;
+
+/// The same as `Frame` in scene.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Numbers {
+    from: [f32; 4],
+    to: [f32; 4],
+    inset_color: [f32; 4],
+    card: [f32; 4],
+    picture: [f32; 4],
+    view: [f32; 4],
+    cursor: [f32; 4],
+    corners: [f32; 4],
+    shadow: [f32; 4],
+    counts: [i32; 4],
+}
+
+/// A finished frame on its way back to the processor.
+struct Reading {
+    buffer: wgpu::Buffer,
+    ready: Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
+
+/// The first thing that went wrong on the card.
+type Failure = Arc<Mutex<Option<String>>>;
+
+pub struct Gpu {
+    name: String,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    width: u32,
+    height: u32,
+    format: Format,
+    pipeline: wgpu::RenderPipeline,
+    /// For the screen, where red comes first.
+    to_screen: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    frame: wgpu::Buffer,
+    columns: wgpu::Texture,
+    rows: wgpu::Texture,
+    recording: Option<wgpu::Texture>,
+    across: wgpu::RenderPipeline,
+    /// The recording in the output's width, with how it was made: the columns
+    /// and the rows that are ready.
+    scaled: Option<(wgpu::Texture, taps::Taps, Range<u32>)>,
+    /// The recording's picture in the video's format, on its way there.
+    coded: Option<wgpu::Texture>,
+    from_yuv: wgpu::RenderPipeline,
+    to_yuv: wgpu::RenderPipeline,
+    cursors: Arc<Vec<CursorImage>>,
+    /// Sent to the card when first used.
+    pointers: Vec<Option<wgpu::TextureView>>,
+    nothing: wgpu::TextureView,
+    target: wgpu::Texture,
+    /// The finished frame in the video's format.
+    packed: Option<wgpu::Texture>,
+    reading: VecDeque<Reading>,
+    spare: Vec<wgpu::Buffer>,
+    failure: Failure,
+}
+
+fn texture(d: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    d.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    })
+}
+
+const INPUT: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING.union(wgpu::TextureUsages::COPY_DST);
+
+const OUTPUT: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::COPY_SRC).union(wgpu::TextureUsages::TEXTURE_BINDING);
+
+/// One triangle over the whole output.
+fn pass(work: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, to: &wgpu::TextureView) {
+    pass_rows(work, pipeline, group, to, None);
+}
+
+/// The same for some rows only: the width, the first row and their number.
+fn pass_rows(work: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, to: &wgpu::TextureView, part: Option<(u32, u32, u32)>) {
+    let mut pass = work.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: to,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+        })],
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    if let Some((width, first, count)) = part {
+        pass.set_scissor_rect(0, first, width, count);
+    }
+    pass.draw(0..3, 0..1);
+}
+
+impl Gpu {
+    /// Fails without a real graphics card: imitating one is slower than
+    /// drawing on the processor directly.
+    pub fn new(width: u32, height: u32, format: Format, cursors: Arc<Vec<CursorImage>>) -> anyhow::Result<Self> {
+        let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
+        d.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        let instance = wgpu::Instance::new(d);
+        // The strong card of a laptop with two takes longer to wake up, but an
+        // export runs for a while.
+        let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
+        let adapter = pollster::block_on(instance.request_adapter(&options)).context("no graphics card found")?;
+        let info = adapter.get_info();
+        if info.device_type == wgpu::DeviceType::Cpu {
+            bail!("no graphics card, only {}", info.name);
+        }
+        let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }))?;
+        // Without this, any trouble with the card would end the program.
+        let failure: Failure = Arc::default();
+        let f = failure.clone();
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            f.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| e.to_string());
+        }));
+        let mut this = Self::with(device, queue, format!("{} ({:?})", info.name, info.backend), width, height, format, cursors)?;
+        this.failure = failure;
+        this.check()?;
+        Ok(this)
+    }
+
+    /// Uses a device that already exists. Its owner looks after its errors.
+    pub fn with(device: wgpu::Device, queue: wgpu::Queue, name: String, width: u32, height: u32, format: Format, cursors: Arc<Vec<CursorImage>>) -> anyhow::Result<Self> {
+        let most = device.limits().max_texture_dimension_2d.min(LARGEST);
+        format.check(width, height, most)?;
+        ensure!(format.layout(width, height).1 <= most, "this graphics card cannot make videos this large");
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let picture = |binding| {
+            entry(binding, wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            })
+        };
+        let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[entry(0, uniform), picture(1), picture(2), picture(3), picture(4)],
+        });
+        let pipeline = |module: &wgpu::ShaderModule, entry: &str, layout: Option<&wgpu::BindGroupLayout>, format: wgpu::TextureFormat| {
+            let layout = layout.map(|l| {
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { bind_group_layouts: &[Some(l)], ..Default::default() })
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: layout.as_ref(),
+                vertex: wgpu::VertexState { module, entry_point: Some("whole"), compilation_options: Default::default(), buffers: &[] },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(format.into())],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let scene = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
+        let colors = device.create_shader_module(wgpu::include_wgsl!("colors.wgsl"));
+        let frame = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: size_of::<Numbers>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let table = |n| texture(&device, (n, taps::MOST as u32 + 1), R32Float, INPUT);
+        let nothing = texture(&device, (1, 1), Rgba8Unorm, INPUT).create_view(&Default::default());
+        let packed = (format == Format::Yuv).then(|| texture(&device, format.layout(width, height), R8Unorm, OUTPUT));
+        Ok(Self {
+            name,
+            width,
+            height,
+            format,
+            pipeline: pipeline(&scene, "save", Some(&layout), Rgba8Unorm),
+            to_screen: pipeline(&scene, "show", Some(&layout), Rgba8Unorm),
+            from_yuv: pipeline(&colors, "from_yuv", None, Rgba8Unorm),
+            to_yuv: pipeline(&colors, "to_yuv", None, R8Unorm),
+            across: pipeline(&scene, "across", Some(&layout), Rgba16Float),
+            scaled: None,
+            coded: None,
+            packed,
+            columns: table(width),
+            rows: table(height),
+            recording: None,
+            pointers: cursors.iter().map(|_| None).collect(),
+            cursors,
+            nothing,
+            target: texture(&device, (width, height), Rgba8Unorm, OUTPUT),
+            layout,
+            frame,
+            reading: VecDeque::new(),
+            spare: vec![],
+            failure: Failure::default(),
+            device,
+            queue,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn check(&self) -> anyhow::Result<()> {
+        match &*self.failure.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some(why) => bail!("the graphics card reported: {why}"),
+            None => Ok(()),
+        }
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.reading.len()
+    }
+
+    /// `height` may leave out rows at the end.
+    fn send(&self, to: &wgpu::Texture, height: u32, bytes: &[u8]) {
+        let row = to.width() * to.format().block_copy_size(None).unwrap_or(4);
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+        self.queue.write_texture(to.as_image_copy(), bytes, layout, wgpu::Extent3d { height, ..to.size() });
+    }
+
+    /// Sends the recording's picture, and has the card convert it if needed.
+    fn send_recording(&mut self, frame: &Frame, work: &mut wgpu::CommandEncoder) {
+        let make = |old: Option<wgpu::Texture>, size: (u32, u32), format, usage| {
+            old.filter(|t| (t.width(), t.height()) == size).unwrap_or_else(|| texture(&self.device, size, format, usage))
+        };
+        let to = make(self.recording.take(), frame.size(), Rgba8Unorm, INPUT | wgpu::TextureUsages::RENDER_ATTACHMENT);
+        match frame {
+            Frame::Bgrx(p) => self.send(&to, p.height, &p.data),
+            Frame::Yuv(p) => {
+                let coded = make(self.coded.take(), Format::Yuv.layout(p.width, p.height), R8Unorm, INPUT);
+                self.send(&coded, coded.height(), &p.data);
+                pass(work, &self.from_yuv, &self.only(&self.from_yuv, &coded), &to.create_view(&Default::default()));
+                self.coded = Some(coded);
+            }
+        }
+        self.recording = Some(to);
+    }
+
+    /// The inputs of a step that reads one picture.
+    fn only(&self, pipeline: &wgpu::RenderPipeline, from: &wgpu::Texture) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&from.create_view(&Default::default())) }],
+        })
+    }
+
+    /// First the starting pixels, then one row for each weight.
+    fn send_taps(&self, to: &wgpu::Texture, t: &taps::Taps) {
+        let n = t.first.len();
+        let mut table: Vec<f32> = t.first.iter().map(|f| *f as f32).collect();
+        table.resize(n * (t.count + 1), 0.0);
+        for (x, w) in t.weights.chunks_exact(t.count).enumerate() {
+            for (i, w) in w.iter().enumerate() {
+                table[(i + 1) * n + x] = *w;
+            }
+        }
+        self.send(to, t.count as u32 + 1, bytemuck::cast_slice(&table));
+    }
+
+    /// Replaces the pointer images.
+    pub fn set_cursors(&mut self, cursors: Arc<Vec<CursorImage>>) {
+        self.pointers = cursors.iter().map(|_| None).collect();
+        self.cursors = cursors;
+    }
+
+    /// A picture that `show` can draw into, and a window can display.
+    pub fn screen(&self) -> wgpu::Texture {
+        texture(&self.device, (self.width, self.height), Rgba8Unorm, OUTPUT)
+    }
+
+    /// Draws for the screen. Nothing travels back from the card.
+    pub fn show(&mut self, s: &Scene, recording: &Frame, changed: bool, to: &wgpu::TextureView) -> anyhow::Result<()> {
+        let mut work = self.device.create_command_encoder(&Default::default());
+        let group = self.prepare(s, recording, changed, &mut work)?;
+        pass(&mut work, &self.to_screen, &group, to);
+        self.queue.submit([work.finish()]);
+        self.check()
+    }
+
+    /// Sends everything the scene needs to the card.
+    fn prepare(&mut self, s: &Scene, recording: &Frame, changed: bool, work: &mut wgpu::CommandEncoder) -> anyhow::Result<wgpu::BindGroup> {
+        check(s, recording, self.cursors.len())?;
+        let plan = Plan::new(s, self.width, self.height, recording.size());
+        self.send_taps(&self.rows, &plan.rows);
+        if changed || self.recording.as_ref().is_none_or(|t| (t.width(), t.height()) != recording.size()) {
+            self.send_recording(recording, work);
+            // Its texture stays for reuse, but nothing in it counts any more.
+            self.scaled.iter_mut().for_each(|s| s.2 = 0..0);
+        }
+        let mut cursor = [0.0; 4];
+        if let Some(c) = s.cursor {
+            let image = &self.cursors[c.image];
+            if self.pointers[c.image].is_none() {
+                let t = texture(&self.device, (image.width, image.height), Rgba8Unorm, INPUT);
+                self.send(&t, image.height, &image.rgba);
+                self.pointers[c.image] = Some(t.create_view(&Default::default()));
+            }
+            cursor = [c.x - image.hot.0 * c.scale, c.y - image.hot.1 * c.scale, c.scale, 1.0];
+        }
+        let color = |c: crate::Rgb| [c[0], c[1], c[2], 1.0];
+        let area = |a: crate::Area| [a.x, a.y, a.width, a.height];
+        let numbers = Numbers {
+            from: color(s.background[0]),
+            to: color(s.background[1]),
+            inset_color: color(s.inset_color),
+            card: area(s.card),
+            picture: area(plan.picture),
+            view: area(s.view),
+            cursor,
+            corners: [s.corner, plan.picture_corner, plan.zoom, 0.0],
+            shadow: [s.shadow.strength, s.shadow.blur.max(0.01), s.shadow.down, 0.0],
+            counts: [plan.columns.count as i32, plan.rows.count as i32, 0, 0],
+        };
+        self.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&numbers));
+
+        let from = self.recording.as_ref().context("no picture")?;
+        let used = plan.rows.used();
+        let ready = self.scaled.take().filter(|(t, ..)| t.height() == from.height());
+        let ready = match ready {
+            Some((t, columns, rows)) if columns == plan.columns && rows.start <= used.start && used.end <= rows.end => (t, columns, rows),
+            old => {
+                self.send_taps(&self.columns, &plan.columns);
+                let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+                let to = old.map_or_else(|| texture(&self.device, (self.width, from.height()), Rgba16Float, usage), |o| o.0);
+                let group = self.group(from, &self.nothing);
+                pass_rows(work, &self.across, &group, &to.create_view(&Default::default()), Some((self.width, used.start, used.end - used.start)));
+                (to, plan.columns, used)
+            }
+        };
+        let pointer = s.cursor.and_then(|c| self.pointers[c.image].as_ref()).unwrap_or(&self.nothing);
+        let group = self.group(&ready.0, pointer);
+        self.scaled = Some(ready);
+        Ok(group)
+    }
+
+    fn group(&self, recording: &wgpu::Texture, pointer: &wgpu::TextureView) -> wgpu::BindGroup {
+        let views = [recording, &self.columns, &self.rows].map(|t| t.create_view(&Default::default()));
+        let bind = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.frame.as_entire_binding() },
+                bind(1, &views[0]),
+                bind(2, &views[1]),
+                bind(3, &views[2]),
+                bind(4, pointer),
+            ],
+        })
+    }
+
+    pub fn draw(&mut self, s: &Scene, recording: &Frame, changed: bool) -> anyhow::Result<()> {
+        ensure!(self.reading.len() < DEPTH, "too many frames on the way");
+        let mut work = self.device.create_command_encoder(&Default::default());
+        let group = self.prepare(s, recording, changed, &mut work)?;
+        pass(&mut work, &self.pipeline, &group, &self.target.create_view(&Default::default()));
+        let done = match &self.packed {
+            Some(packed) => {
+                pass(&mut work, &self.to_yuv, &self.only(&self.to_yuv, &self.target), &packed.create_view(&Default::default()));
+                packed
+            }
+            None => &self.target,
+        };
+        let (row, rows) = self.format.layout(self.width, self.height);
+        // Rows in a buffer start at multiples of this.
+        let row = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.spare.pop().unwrap_or_else(|| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(row) * u64::from(rows),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        });
+        work.copy_texture_to_buffer(
+            done.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+            },
+            done.size(),
+        );
+        self.queue.submit([work.finish()]);
+        let (tx, ready) = channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| drop(tx.send(r)));
+        self.reading.push_back(Reading { buffer, ready });
+        self.check()
+    }
+
+    pub fn take(&mut self, out: &mut Vec<u8>) -> anyhow::Result<()> {
+        let r = self.reading.pop_front().context("no frame was drawn")?;
+        loop {
+            match r.ready.try_recv() {
+                Ok(done) => break done.context("the graphics card lost a frame")?,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    let wait = wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(10)) };
+                    self.device.poll(wait).context("the graphics card does not answer")?;
+                }
+                Err(e) => bail!("the graphics card lost a frame: {e}"),
+            }
+        }
+        let row = self.format.layout(self.width, self.height).0 as usize;
+        {
+            let mapped = r.buffer.slice(..).get_mapped_range().context("cannot read a frame back")?;
+            out.clear();
+            for line in mapped.chunks_exact(row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize)) {
+                out.extend_from_slice(&line[..row]);
+            }
+        }
+        r.buffer.unmap();
+        self.spare.push(r.buffer);
+        Ok(())
+    }
+}

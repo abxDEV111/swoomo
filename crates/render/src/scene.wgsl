@@ -1,0 +1,101 @@
+// One triangle covers the output, and this works out each pixel. The same
+// formulas are in cpu.rs. Change both together: a test compares them.
+
+struct Frame {
+    first_color: vec4f,   // background, top left
+    last_color: vec4f,    // background, bottom right
+    inset_color: vec4f,
+    card: vec4f,          // x, y, width, height
+    picture: vec4f,
+    view: vec4f,
+    cursor: vec4f,        // x and y of the image's corner, scale, 1 to draw it
+    corners: vec4f,       // card, picture, zoom, unused
+    shadow: vec4f,        // strength, blur, down, unused
+    counts: vec4i,        // weights per column and row, unused
+}
+
+@group(0) @binding(0) var<uniform> f: Frame;
+@group(0) @binding(1) var recording: texture_2d<f32>;
+@group(0) @binding(2) var columns: texture_2d<f32>;
+@group(0) @binding(3) var rows: texture_2d<f32>;
+@group(0) @binding(4) var pointer: texture_2d<f32>;
+
+@vertex fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+// Distance to the edge of a rounded rectangle. Negative inside.
+fn edge(p: vec2f, r: vec4f, corner: f32) -> f32 {
+    let half = r.zw * 0.5;
+    let q = abs(p - r.xy - half) - half + corner;
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - corner;
+}
+
+// The recording is scaled across first, and down while drawing. That takes far
+// fewer steps than both at once. Results go below 0 and above 1 in between.
+@fragment fn across(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let p = vec2i(at.xy);
+    let x = i32(textureLoad(columns, vec2i(p.x, 0), 0).r);
+    var sum = vec3f(0.0);
+    for (var i = 0; i < f.counts.x; i++) {
+        sum += textureLoad(recording, vec2i(x + i, p.y), 0).rgb * textureLoad(columns, vec2i(p.x, i + 1), 0).r;
+    }
+    return vec4f(sum, 1.0);
+}
+
+// Here, `recording` is what `across` made. Its bytes are blue, green, red.
+fn sharp(at: vec2i) -> vec3f {
+    let y = i32(textureLoad(rows, vec2i(at.y, 0), 0).r);
+    var sum = vec3f(0.0);
+    for (var j = 0; j < f.counts.y; j++) {
+        sum += textureLoad(recording, vec2i(at.x, y + j), 0).bgr * textureLoad(rows, vec2i(at.y, j + 1), 0).r;
+    }
+    return clamp(sum, vec3f(0.0), vec3f(1.0));
+}
+
+fn dot_of(p: vec2i, size: vec2i) -> vec4f {
+    if any(p < vec2i(0)) || any(p >= size) { return vec4f(0.0); }
+    let c = textureLoad(pointer, p, 0);
+    return vec4f(c.rgb * c.a, c.a);
+}
+
+fn paint(at: vec4f) -> vec4f {
+    let zoom = f.corners.z;
+    let p = f.view.xy + at.xy / zoom;
+    let canvas = f.view.zw * zoom;
+    var c = mix(f.first_color.rgb, f.last_color.rgb, clamp(dot(p / canvas, vec2f(0.5)), 0.0, 1.0));
+
+    if f.shadow.x > 0.0 {
+        let d = edge(p - vec2f(0.0, f.shadow.z), f.card, f.corners.x);
+        let s = clamp(0.5 - d / (2.0 * f.shadow.y), 0.0, 1.0);
+        c *= 1.0 - f.shadow.x * s * s * (3.0 - 2.0 * s);
+    }
+    let card = clamp(0.5 - edge(p, f.card, f.corners.x) * zoom, 0.0, 1.0);
+    c = mix(c, f.inset_color.rgb, card);
+    let picture = clamp(0.5 - edge(p, f.picture, f.corners.y) * zoom, 0.0, 1.0);
+    if picture > 0.0 {
+        c = mix(c, sharp(vec2i(at.xy)), picture);
+    }
+    if f.cursor.w > 0.0 {
+        let q = (p - f.cursor.xy) / f.cursor.z - 0.5;
+        let size = vec2i(textureDimensions(pointer));
+        if all(q > vec2f(-1.0)) && all(q < vec2f(size)) {
+            let i = vec2i(floor(q));
+            let part = q - floor(q);
+            let s = mix(mix(dot_of(i, size), dot_of(i + vec2i(1, 0), size), part.x),
+                        mix(dot_of(i + vec2i(0, 1), size), dot_of(i + vec2i(1, 1), size), part.x), part.y);
+            c = c * (1.0 - s.a) + s.rgb;
+        }
+    }
+    return vec4f(c, 1.0);
+}
+
+// For the screen.
+@fragment fn show(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    return paint(at);
+}
+
+// Blue first, as in the recording's pictures.
+@fragment fn save(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    return paint(at).bgra;
+}

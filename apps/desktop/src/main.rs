@@ -1,13 +1,18 @@
 //! Swoomo's window. The recording itself runs in another process, `swoomo`.
 
 mod app;
+mod bar;
 mod desktop;
+mod editor;
 mod engine;
+mod panels;
 mod picker;
+mod recent;
 mod settings;
 mod shortcuts;
 mod theme;
 mod tray;
+mod wayland;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -19,6 +24,7 @@ const HELP: &str = "\
 Swoomo, a screen recorder with smooth zooms
 
   swoomo-app             open the recording bar
+  swoomo-app --edit DIR  edit a recording
   swoomo-app --record    start recording at once, with the last settings
 
 For recording from a terminal, see `swoomo --help`.
@@ -31,6 +37,8 @@ struct Args {
     fake: bool,
     /// Opens a finished recording. Used when the app restarts itself.
     done: Option<PathBuf>,
+    /// Opens the editor instead of the bar.
+    edit: Option<PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
@@ -41,6 +49,7 @@ fn args() -> Result<Args, String> {
             Some("--record") => a.record = true,
             Some("--fake") => a.fake = true,
             Some("--done") => a.done = Some(all.next().ok_or("--done needs a project")?.into()),
+            Some("--edit") => a.edit = Some(all.next().ok_or("--edit needs a recording\n")?.into()),
             Some("--version") => {
                 println!("swoomo-app {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -59,6 +68,9 @@ fn main() -> std::process::ExitCode {
             return 2.into();
         }
     };
+    if let Some(p) = a.edit {
+        return start(|gl| edit(&p, gl));
+    }
     let server = match Server::listen(Who::App) {
         Ok(s) => s,
         Err(e) => {
@@ -72,8 +84,16 @@ fn main() -> std::process::ExitCode {
             };
         }
     };
+    start(|gl| run(a, server, gl))
+}
+
+/// Opens a window with the graphics card, or else with plain OpenGL.
+fn start(run: impl FnOnce(bool) -> eframe::Result) -> std::process::ExitCode {
     let gl = std::env::var(RENDERER).is_ok_and(|v| v == "gl");
-    let Err(e) = run(a, server, gl) else { return 0.into() };
+    if gl {
+        ignore_stale_glx_error();
+    }
+    let Err(e) = run(gl) else { return 0.into() };
     if gl {
         eprintln!("swoomo-app: cannot open a window: {e}");
         return 1.into();
@@ -86,23 +106,59 @@ fn main() -> std::process::ExitCode {
     1.into()
 }
 
-fn run(a: Args, server: Server, gl: bool) -> eframe::Result {
-    if gl {
-        ignore_stale_glx_error();
+/// Without a graphics card, plain OpenGL is about ten times faster.
+fn needs_card(cc: &eframe::CreationContext) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if cc.wgpu_render_state.as_ref().is_some_and(|g| g.adapter.get_info().device_type == eframe::wgpu::DeviceType::Cpu) {
+        return Err("no graphics card".into());
     }
+    Ok(())
+}
+
+fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
+    let name = project.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let options = eframe::NativeOptions {
         renderer: if gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         viewport: egui::ViewportBuilder::default()
-            .with_title("Swoomo")
+            .with_title(format!("{name} - Swoomo"))
             .with_app_id("swoomo")
             .with_icon(app::window_icon())
-            .with_inner_size(app::BAR)
-            .with_decorations(false)
-            .with_transparent(true)
-            // Creating a fixed-size window with plain OpenGL crashes the X11
-            // library of CentOS 7. `App` fixes the size a moment later.
-            .with_resizable(gl)
-            .with_always_on_top(),
+            .with_inner_size(editor::SIZE)
+            .with_min_inner_size(editor::LEAST_SIZE),
+        centered: true,
+        persist_window: false,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "swoomo",
+        options,
+        Box::new(move |cc| {
+            needs_card(cc)?;
+            Ok(Box::new(editor::Editor::new(cc, project)?))
+        }),
+    )
+}
+
+fn run(a: Args, server: Server, gl: bool) -> eframe::Result {
+    let x11 = engine::on_x11();
+    let cover = !x11 && wayland::can_cover();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Swoomo")
+        .with_app_id("swoomo")
+        .with_icon(app::window_icon())
+        .with_inner_size(bar::window(bar::SIZE).0)
+        .with_decorations(false)
+        .with_transparent(true)
+        // Creating a fixed-size window with plain OpenGL crashes the X11
+        // library of CentOS 7. `App` fixes the size a moment later.
+        .with_resizable(cover || (x11 && gl))
+        .with_maximized(cover)
+        .with_always_on_top();
+    if let Some(p) = app::first_place() {
+        viewport = viewport.with_position(p);
+    }
+    let options = eframe::NativeOptions {
+        renderer: if gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
+        viewport,
         persist_window: false,
         ..Default::default()
     };
@@ -111,10 +167,7 @@ fn run(a: Args, server: Server, gl: bool) -> eframe::Result {
         "swoomo",
         options,
         Box::new(move |cc| {
-            // Without a graphics card, plain OpenGL is about ten times faster.
-            if cc.wgpu_render_state.as_ref().is_some_and(|g| g.adapter.get_info().device_type == eframe::wgpu::DeviceType::Cpu) {
-                return Err("no graphics card".into());
-            }
+            needs_card(cc)?;
             Ok(Box::new(app::App::new(cc, server, start)))
         }),
     )

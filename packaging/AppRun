@@ -9,6 +9,6 @@ for f in /usr/lib/x86_64-linux-gnu/libxcb.so.1 /usr/lib64/libxcb.so.1 /usr/lib/l
   break
 done
 case "${1:-}" in
-  "" | --record | --done) exec "$here/swoomo-app" "$@" ;;
+  "" | --record | --done | --edit) exec "$here/swoomo-app" "$@" ;;
   *) exec "$here/swoomo" "$@" ;;
 esac

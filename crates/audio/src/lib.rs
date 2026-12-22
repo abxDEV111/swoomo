@@ -1,4 +1,5 @@
-//! Records the microphone (R6) and desktop sound (R7).
+//! Records the microphone (R6) and desktop sound (R7), and plays the editor's
+//! preview.
 //!
 //! Speaks the PulseAudio protocol directly, so no sound library is needed.
 //! PipeWire systems offer the same protocol through `pipewire-pulse`.
@@ -12,7 +13,7 @@ mod wav;
 pub use wav::{WavReader, WavWriter, repair_wav};
 
 use anyhow::{Context, anyhow};
-use pulseaudio::{Client, RecordStream, protocol};
+use pulseaudio::{AsPlaybackSource, Client, PlaybackStream, RecordStream, protocol};
 use std::ffi::{CStr, CString};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -80,13 +81,9 @@ impl Audio {
             .collect())
     }
 
-    /// Starts recording. `write` gets each block of samples on the sound
-    /// thread, so it must return quickly.
-    ///
-    /// Speakers that were asleep take up to two seconds to deliver the first
-    /// block, so start this before the countdown ends.
-    pub fn record(&self, input: &Input, mut write: impl FnMut(&[i16]) + Send + 'static) -> anyhow::Result<Stream> {
-        let (name, channels) = match input {
+    /// The server's name for a sound source, and how many channels to record.
+    fn source(&self, input: &Input) -> anyhow::Result<(CString, u8)> {
+        Ok(match input {
             Input::Microphone(Some(id)) => (CString::new(id.as_str())?, 1),
             Input::Microphone(None) => (protocol::DEFAULT_SOURCE.to_owned(), 1),
             Input::System => {
@@ -96,7 +93,49 @@ impl Audio {
                 let sink = pollster::block_on(self.client.sink_info_by_name(sink))?;
                 (sink.monitor_source_name.context("the sound output cannot be recorded")?, 2)
             }
+        })
+    }
+
+    /// Follows how loud a sound is, for a level meter. About 12 times a second,
+    /// `heard` gets the loudest sample since the last time, from 0.0 to 1.0.
+    /// The server finds it, so hardly anything is sent.
+    pub fn listen(&self, input: &Input, mut heard: impl FnMut(f32) + Send + 'static) -> anyhow::Result<Listening> {
+        // Two of the server's 25 peaks a second make one of ours.
+        let mut first = None;
+        let sink = move |bytes: &[u8]| {
+            for b in bytes.as_chunks::<2>().0 {
+                let peak = i16::from_le_bytes(*b).unsigned_abs();
+                match first.take() {
+                    Some(f) => heard(f32::from(peak.max(f)) / 32768.0),
+                    None => first = Some(peak),
+                }
+            }
         };
+        let params = protocol::RecordStreamParams {
+            sample_spec: protocol::SampleSpec { format: protocol::SampleFormat::S16Le, channels: 1, sample_rate: 25 },
+            channel_map: protocol::ChannelMap::mono(),
+            source_name: Some(self.source(input)?.0),
+            buffer_attr: protocol::stream::BufferAttr { fragment_size: 4, ..Default::default() },
+            flags: protocol::stream::StreamFlags {
+                peak_detect: true,
+                adjust_latency: true,
+                // Silent speakers may fall asleep.
+                no_inhibit_auto_suspend: *input == Input::System,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let stream = pollster::block_on(self.client.create_record_stream(params, sink)).context("cannot listen to this sound source")?;
+        Ok(Listening(stream))
+    }
+
+    /// Starts recording. `write` gets each block of samples on the sound
+    /// thread, so it must return quickly.
+    ///
+    /// Speakers that were asleep take up to two seconds to deliver the first
+    /// block, so start this before the countdown ends.
+    pub fn record(&self, input: &Input, mut write: impl FnMut(&[i16]) + Send + 'static) -> anyhow::Result<Stream> {
+        let (name, channels) = self.source(input)?;
         let map = if channels == 1 { protocol::ChannelMap::mono() } else { protocol::ChannelMap::stereo() };
         let frame = channels as u32 * 2;
         let shared = Arc::new(Shared::default());
@@ -124,6 +163,52 @@ impl Audio {
         };
         let stream = pollster::block_on(self.client.create_record_stream(params, sink)).context("cannot record this sound source")?;
         Ok(Stream { stream, shared, frame, channels })
+    }
+
+    /// Plays stereo sound. `fill` writes the next samples on the sound thread
+    /// and returns how many. The sound ends when it returns 0.
+    pub fn play(&self, mut fill: impl FnMut(&mut [i16]) -> usize + Send + 'static) -> anyhow::Result<Playing> {
+        let mut block: Vec<i16> = vec![];
+        let source = move |bytes: &mut [u8]| {
+            // Whole stereo samples only, and not too many at once: other
+            // answers from the server wait meanwhile.
+            block.resize((bytes.len() / 4 * 2).min(RATE as usize / 25 * 2), 0);
+            let n = fill(&mut block);
+            for (b, v) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(&block[..n]) {
+                *b = v.to_le_bytes();
+            }
+            n * 2
+        };
+        let bytes = |ms: u32| RATE / 1000 * ms * 4;
+        let params = protocol::PlaybackStreamParams {
+            sample_spec: protocol::SampleSpec { format: protocol::SampleFormat::S16Le, channels: 2, sample_rate: RATE },
+            channel_map: protocol::ChannelMap::stereo(),
+            sink_name: Some(protocol::DEFAULT_SINK.to_owned()),
+            buffer_attr: protocol::stream::BufferAttr { target_length: bytes(120), pre_buffering: bytes(60), minimum_request_length: bytes(20), ..Default::default() },
+            flags: protocol::stream::StreamFlags { adjust_latency: true, ..Default::default() },
+            ..Default::default()
+        };
+        let stream = pollster::block_on(self.client.create_playback_stream(params, source.as_playback_source())).context("cannot play sound")?;
+        Ok(Playing(stream))
+    }
+}
+
+/// A level meter's ear. Dropping it stops listening.
+pub struct Listening(#[expect(dead_code, reason = "only its end matters")] RecordStream);
+
+/// Sound on its way to the speakers. Dropping it stops the sound at once.
+pub struct Playing(PlaybackStream);
+
+impl Playing {
+    /// Which sample leaves the speakers now. None while they wake up, or when
+    /// the answer came too late to be exact.
+    pub fn clock(&self) -> anyhow::Result<Option<ClockReading>> {
+        let before = now_ns();
+        let info = pollster::block_on(self.0.timing_info())?;
+        let trip = now_ns() - before;
+        let heard = info.read_offset / 4 - info.sink_usec as i64 * i64::from(RATE) / 1_000_000;
+        let known = info.playing && trip <= MAX_ROUND_TRIP_NS && heard > 0;
+        Ok(known.then(|| ClockReading { t: before + trip / 2, sample: heard as u64 }))
     }
 }
 
@@ -169,7 +254,8 @@ impl Stream {
     }
 }
 
-fn now_ns() -> i64 {
+/// `CLOCK_MONOTONIC`, as in every recording.
+pub fn now_ns() -> i64 {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     t.tv_sec * 1_000_000_000 + t.tv_nsec
 }

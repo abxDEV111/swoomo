@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/desktop", "crates/project", "crates/audio", "crates/media", "crates/capture", "crates/recorder", "crates/export", "crates/control", "crates/cli", "crates/input-helper", "spikes/common", "spikes/test-target", "spikes/x11-capture", "spikes/virtual-input", "spikes/portal-capture", "spikes/input-reader", "spikes/native-ui", "spikes/recording-check", "spikes/sync-check"]
+members = ["apps/desktop", "crates/project", "crates/audio", "crates/media", "crates/capture", "crates/recorder", "crates/export", "crates/render", "crates/motion", "crates/cursors", "crates/control", "crates/cli", "crates/input-helper", "spikes/common", "spikes/test-target", "spikes/x11-capture", "spikes/virtual-input", "spikes/portal-capture", "spikes/input-reader", "spikes/native-ui", "spikes/recording-check", "spikes/sync-check"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,9 +13,13 @@ anyhow = "1"
 rustix = { version = "1", features = ["time", "fs", "mm"] }
 spike-common = { path = "spikes/common" }
 
+# Enough to name the line of a crash. Full debugging data made the test builds
+# take 24 GB.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 # Unoptimised, the sound crate cannot keep up with the microphone.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false

@@ -258,3 +258,57 @@ fn r2_window_is_followed_until_it_closes() {
     assert!(run.thread.is_finished(), "closing the window must end the recording");
     assert_eq!(run.finish(), End::SourceGone);
 }
+
+#[test]
+#[ignore = "needs scripts/test-x11.sh"]
+fn r2_windows_say_where_they_are() {
+    let _alone = alone();
+    let d = Desk::new();
+    let behind = d.window("behind", 200, 150, 320, 240, 0x3040c0);
+    let front = d.window("front", 260, 200, 500, 300, 0xff0000);
+    d.conn.change_property8(PropMode::REPLACE, front, AtomEnum::WM_CLASS, AtomEnum::STRING, b"nav\0Test-app\0").unwrap();
+    d.conn.sync().unwrap();
+    let all = x11::windows().unwrap();
+    let at = |id| all.iter().position(|w| w.id == id).expect("listed");
+    assert!(at(front) < at(behind), "the front window comes first");
+    assert_eq!(all[at(front)].app, "Test-app");
+    // The marked place is exactly what a recording shows.
+    for id in [behind, front] {
+        let run = start(Target::Window(id));
+        let events = run.events();
+        let f = last_frame(&events);
+        let a = all[at(id)].area.expect("it is on the screen");
+        assert_eq!((a.width, a.height), (f.width, f.height));
+        run.finish();
+    }
+    // A minimised window has no place, and a closed one is gone.
+    let iconify = d.conn.intern_atom(false, b"WM_CHANGE_STATE").unwrap().reply().unwrap().atom;
+    let mask = EventMask::SUBSTRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_REDIRECT;
+    d.conn.send_event(false, d.root, mask, ClientMessageEvent::new(32, front, iconify, [3u32, 0, 0, 0, 0])).unwrap();
+    d.conn.destroy_window(behind).unwrap();
+    d.conn.sync().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let all = x11::windows().unwrap();
+    assert!(all.iter().all(|w| w.id != behind));
+    assert_eq!(all.iter().find(|w| w.id == front).expect("still open").area, None);
+
+    // A dock takes its part of the screen, and is no window to record.
+    let whole = x11::monitors().unwrap()[0].clone();
+    assert_eq!(whole.work, whole.area);
+    let dock = d.conn.generate_id().unwrap();
+    let (w, h) = (whole.area.width as u16, whole.area.height as i16);
+    d.conn.create_window(COPY_DEPTH_FROM_PARENT, dock, d.root, 0, h - 50, w, 50, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+    let atom = |n: &str| d.conn.intern_atom(false, n.as_bytes()).unwrap().reply().unwrap().atom;
+    d.conn.change_property32(PropMode::REPLACE, dock, atom("_NET_WM_WINDOW_TYPE"), AtomEnum::ATOM, &[atom("_NET_WM_WINDOW_TYPE_DOCK")]).unwrap();
+    d.conn.change_property32(PropMode::REPLACE, dock, atom("_NET_WM_STRUT"), AtomEnum::CARDINAL, &[0, 0, 0, 50]).unwrap();
+    d.conn.change_property8(PropMode::REPLACE, dock, AtomEnum::WM_NAME, AtomEnum::STRING, b"dock").unwrap();
+    d.conn.map_window(dock).unwrap();
+    d.conn.sync().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(x11::monitors().unwrap()[0].work.height, whole.area.height - 50);
+    assert!(x11::windows().unwrap().iter().all(|w| w.title != "dock"));
+    for w in [front, dock] {
+        d.conn.destroy_window(w).unwrap();
+    }
+    d.conn.sync().unwrap();
+}

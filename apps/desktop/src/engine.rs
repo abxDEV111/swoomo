@@ -14,19 +14,18 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use swoomo_capture::x11::Monitor;
+use swoomo_capture::x11::{self, Monitor};
 use swoomo_control::{Server, Who, default_folder, private_folder, program, read_report, running, send, write_report};
 use swoomo_project::Project;
 
-const COUNTDOWN: Duration = Duration::from_secs(3);
 /// Until a minimised window has left the picture, with the desktop's animation.
 const VANISH: Duration = Duration::from_millis(450);
 
 /// What the window, tray, shortcuts and notifications can ask for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Do {
-    /// Starts with the current settings. The number is an X11 window.
-    Record { window: Option<u32>, ask: bool },
+    /// Starts with the current settings. `ask` shows Wayland's picker.
+    Record { ask: bool },
     /// Starts, or stops what is running.
     Toggle,
     TogglePause,
@@ -36,6 +35,8 @@ pub enum Do {
     Cancel,
     SaveMp4,
     OpenFolder(PathBuf),
+    /// Opens the editor for this recording.
+    Edit(PathBuf),
     Delete,
     Recover(PathBuf),
     IgnoreUnfinished,
@@ -88,6 +89,10 @@ pub struct View {
     pub unfinished: Vec<PathBuf>,
     /// The timer would be in the picture, so the window is minimised.
     pub hidden: bool,
+    /// The free part of another screen, for the timer.
+    pub aside: Option<x11::Area>,
+    /// The whole countdown, in seconds.
+    pub countdown: u32,
 }
 
 pub type Shared<T> = Arc<Mutex<T>>;
@@ -100,12 +105,19 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Handle {
     pub view: Shared<View>,
     pub settings: Shared<Settings>,
+    /// The X11 window to record. Not a setting: windows come and go.
+    pub window: Shared<Option<u32>>,
     pub send: Sender<Do>,
 }
 
 impl Handle {
     pub fn ask(&self, d: Do) {
         let _ = self.send.send(d);
+    }
+
+    /// Shows what went wrong above the bar.
+    pub fn fail(&self, why: &str) {
+        lock(&self.view).error = Some(sentence(why));
     }
 }
 
@@ -123,11 +135,11 @@ struct Engine {
     project: PathBuf,
     /// When the recording begins.
     begin_at: Option<Instant>,
-    /// A place on a screen that is not recorded, in screen pixels.
-    aside: Option<(i32, i32)>,
     export: Option<Export>,
     tray: Option<Tray>,
     notifier: Option<Notifier>,
+    /// Minimised, because the editor has opened.
+    away: bool,
     quit: bool,
 }
 
@@ -141,7 +153,7 @@ pub struct Start {
 
 pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
     let (tx, rx) = channel();
-    let me = Handle { view: Shared::default(), settings: Arc::new(Mutex::new(Settings::load())), send: tx };
+    let me = Handle { view: Shared::default(), settings: Arc::new(Mutex::new(Settings::load())), window: Shared::default(), send: tx };
     serve(server, me.clone());
     let mut e = Engine {
         ctx: ctx.clone(),
@@ -150,10 +162,10 @@ pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
         child: None,
         project: PathBuf::new(),
         begin_at: None,
-        aside: None,
         export: None,
         tray: None,
         notifier: None,
+        away: false,
         quit: false,
     };
     let spawned = std::thread::Builder::new().name("engine".into()).spawn(move || {
@@ -174,7 +186,7 @@ pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
         e.run(&rx);
     });
     if let Err(e) = spawned {
-        lock(&me.view).error = Some(format!("Swoomo cannot start: {e}"));
+        me.fail(&format!("Swoomo cannot start: {e}"));
     }
     me
 }
@@ -247,15 +259,15 @@ fn in_picture(source: Source, monitors: usize) -> bool {
     source != Source::Window && monitors < 2
 }
 
-/// The top left of a screen that is not being recorded, slightly inside.
-fn aside(all: &[Monitor], recorded: Option<&str>) -> Option<(i32, i32)> {
+/// The free part of a screen that is not being recorded.
+fn aside(all: &[Monitor], recorded: Option<&str>) -> Option<x11::Area> {
     let main = all.iter().find(|m| m.primary).or(all.first())?;
     let recorded = all.iter().find(|m| Some(m.name.as_str()) == recorded).unwrap_or(main);
-    all.iter().find(|m| m.name != recorded.name).map(|m| (m.area.x + 40, m.area.y + 60))
+    all.iter().find(|m| m.name != recorded.name).map(|m| m.work)
 }
 
 pub fn on_x11() -> bool {
-    swoomo_capture::x11::monitors().is_ok()
+    x11::monitors().is_ok()
 }
 
 impl Engine {
@@ -296,17 +308,16 @@ impl Engine {
     fn handle(&mut self, d: Do) {
         let stage = self.view().stage.clone();
         let result = match (d, &stage) {
-            (Do::Record { window, ask }, Stage::Ready | Stage::Done(_)) => self.open(window, ask),
+            (Do::Record { ask }, Stage::Ready | Stage::Done(_)) => self.open(ask),
             (Do::Toggle, Stage::Ready | Stage::Done(_)) => {
-                let s = lock(&self.me.settings).clone();
-                // Which window to record cannot be remembered: they come and go.
-                if s.source == Source::Window && on_x11() && !self.fake {
+                let window = lock(&self.me.settings).source == Source::Window;
+                if window && lock(&self.me.window).is_none() && on_x11() && !self.fake {
                     self.show();
                     self.view().error = Some("Choose a window, then press Record.".into());
                     self.stage(Stage::Ready);
                     Ok(())
                 } else {
-                    self.open(None, false)
+                    self.open(false)
                 }
             }
             (Do::Toggle | Do::Stop, Stage::Recording { .. }) => self.stop("stop"),
@@ -337,6 +348,7 @@ impl Engine {
                 Ok(())
             }
             (Do::OpenFolder(p), _) => crate::desktop::open(&p),
+            (Do::Edit(p), _) => crate::editor::open(&p),
             (Do::Show, _) => {
                 self.show();
                 Ok(())
@@ -359,21 +371,21 @@ impl Engine {
     }
 
     fn fail(&mut self, why: &str) {
-        self.view().error = Some(sentence(why));
+        self.me.fail(why);
         self.show();
         self.tell();
     }
 
     /// Starts the recorder and lets it open the devices.
-    fn open(&mut self, window: Option<u32>, ask: bool) -> anyhow::Result<()> {
+    fn open(&mut self, ask: bool) -> anyhow::Result<()> {
         if running(Who::Recorder) {
             bail!("Swoomo is already recording.");
         }
         let s = lock(&self.me.settings).clone();
-        let monitors = swoomo_capture::x11::monitors();
-        self.aside = monitors.as_ref().ok().filter(|_| s.source != Source::Window).and_then(|m| aside(m, s.monitor.as_deref()));
+        let monitors = x11::monitors();
+        let aside = monitors.as_ref().ok().filter(|_| s.source != Source::Window).and_then(|m| aside(m, s.monitor.as_deref()));
         let monitors = monitors.map(|m| m.len());
-        let args = arguments(&s, window, ask, monitors.is_ok(), self.fake, name_by_time())?;
+        let args = arguments(&s, *lock(&self.me.window), ask, monitors.is_ok(), self.fake, name_by_time())?;
         let log = std::fs::File::create(private_folder()?.join("recorder.log"))?;
         // A recorder that cannot even start must not leave the last report behind.
         write_report(None)?;
@@ -392,7 +404,7 @@ impl Engine {
         };
         self.child = Some(child);
         self.begin_at = None;
-        *self.view() = View { stage: Stage::Opening, hidden: in_picture(s.source, monitors.unwrap_or(1)), ..View::default() };
+        *self.view() = View { stage: Stage::Opening, hidden: in_picture(s.source, monitors.unwrap_or(1)), aside, countdown: s.countdown, ..View::default() };
         self.tell();
         Ok(())
     }
@@ -444,12 +456,12 @@ impl Engine {
             v.seconds = s["seconds"].as_f64().unwrap_or(0.0);
             v.microphone = s["microphone"].as_f64().map(|l| l as f32);
             v.system = s["system"].as_f64().map(|l| l as f32);
-            v.warnings = s["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).map(str::to_owned).collect();
+            v.warnings = s["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).map(short).collect();
         }
         let state = s["state"].as_str().unwrap_or_default();
         match (stage, state) {
             (Stage::Opening, "ready") => {
-                let wait = if lock(&self.me.settings).countdown { COUNTDOWN } else { Duration::ZERO };
+                let wait = Duration::from_secs(self.view().countdown.into());
                 self.begin_at = Some(Instant::now() + wait);
                 self.stage(Stage::Countdown(wait.as_secs_f32()));
             }
@@ -489,11 +501,8 @@ impl Engine {
                 std::thread::sleep(VANISH);
             }
         }
-        if let Some((x, y)) = self.aside.take() {
-            let scale = self.ctx.input_for(ViewportId::ROOT, |i| i.viewport().native_pixels_per_point).unwrap_or(1.0);
-            let to = egui::pos2(x as f32 / scale, y as f32 / scale);
-            self.ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::OuterPosition(to));
-            self.ctx.request_repaint();
+        if self.view().aside.is_some() {
+            // The window has moved to the other screen by itself.
             std::thread::sleep(Duration::from_millis(150));
         }
         match send(Who::Recorder, "begin") {
@@ -542,8 +551,23 @@ impl Engine {
                 self.stage(Stage::Ready);
                 self.fail(&note.unwrap_or_else(|| "Nothing was recorded.".into()));
             }
+            _ if note.is_none() => self.edit(r.project, r.seconds),
             _ => self.done(r.project, r.seconds, note),
         }
+    }
+
+    /// Everything went well: the editor takes over, and the bar makes room.
+    fn edit(&mut self, project: PathBuf, seconds: f64) {
+        if let Err(e) = crate::editor::open(&project) {
+            return self.done(project, seconds, Some(format!("{e:#}")));
+        }
+        self.view().hidden = false;
+        self.stage(Stage::Ready);
+        self.away = true;
+        for c in [ViewportCommand::Visible(true), ViewportCommand::Minimized(true)] {
+            self.ctx.send_viewport_cmd_to(ViewportId::ROOT, c);
+        }
+        self.ctx.request_repaint();
     }
 
     fn done(&mut self, project: PathBuf, seconds: f64, note: Option<String>) {
@@ -556,11 +580,18 @@ impl Engine {
                 let _ = Command::new(me).arg("--done").arg(&project).exec();
             }
         }
-        self.stage(Stage::Done(Done { project, seconds, note, mp4: Mp4::None }));
+        self.stage(Stage::Done(Done { project, seconds, note: note.map(|n| sentence(&n)), mp4: Mp4::None }));
         self.show();
     }
 
-    fn show(&self) {
+    fn show(&mut self) {
+        if std::mem::take(&mut self.away) && !on_x11() && matches!(self.view().stage, Stage::Ready) {
+            // As in `done`: only a new window can appear.
+            use std::os::unix::process::CommandExt;
+            if let Ok(me) = std::env::current_exe() {
+                let _ = Command::new(me).exec();
+            }
+        }
         for c in [ViewportCommand::Visible(true), ViewportCommand::Minimized(false), ViewportCommand::Focus] {
             self.ctx.send_viewport_cmd_to(ViewportId::ROOT, c);
         }
@@ -582,11 +613,12 @@ impl Engine {
             return Ok(());
         }
         let project = Project::open(&d.project)?;
+        let edit = project.load_edit()?;
         let out = free_name(&d.project);
         let (progress, cancel, (tx, result)) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)), channel());
         let (p, c) = (progress.clone(), cancel.clone());
         std::thread::Builder::new().name("export".into()).spawn(move || {
-            let r = swoomo_export::export(&project, &out, |v| {
+            let r = swoomo_export::export(&project, &edit, &swoomo_export::Settings::default(), &out, |v| {
                 p.store((v * 1000.0) as u32, Relaxed);
                 !c.load(Relaxed)
             });
@@ -626,24 +658,39 @@ impl Drop for Engine {
     }
 }
 
-/// Error messages are written to follow other words, so they start small.
+/// Error messages are written to follow other words, so they start small. The
+/// numbers of the system's errors help nobody, and "~" is easier to read than
+/// the path of the home folder.
 fn sentence(s: &str) -> String {
     let mut c = s.chars();
     let mut out: String = c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect();
+    while let Some(a) = out.find(" (os error ") {
+        let end = out[a..].find(')').map_or(out.len(), |n| a + n + 1);
+        out.replace_range(a..end, "");
+    }
+    if let Some(home) = std::env::var("HOME").ok().filter(|h| h.len() > 1) {
+        out = out.replace(&home, "~");
+    }
     if !out.ends_with(['.', '!', '?', ')']) {
         out.push('.');
     }
     out
 }
 
+/// What happened and why, but not what lies behind that: there is room for one
+/// line.
+fn short(s: &str) -> String {
+    sentence(s.match_indices(": ").nth(1).map_or(s, |(n, _)| &s[..n]))
+}
+
 /// Removes a recording for good. Refuses anything that is not a project.
-fn delete(project: &Path) -> anyhow::Result<()> {
+pub fn delete(project: &Path) -> anyhow::Result<()> {
     Project::open(project)?;
     std::fs::remove_dir_all(project).with_context(|| format!("cannot delete {}", project.display()))
 }
 
 /// Beside the project, without replacing an earlier video.
-fn free_name(project: &Path) -> PathBuf {
+pub fn free_name(project: &Path) -> PathBuf {
     let first = project.with_extension("mp4");
     let stem = project.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let others = (2..).map(|n| project.with_file_name(format!("{stem} ({n}).mp4")));
@@ -696,12 +743,13 @@ mod tests {
         assert!(!in_picture(Source::Window, 1));
         let screen = |name: &str, x, primary| Monitor {
             name: name.into(),
-            area: swoomo_capture::x11::Area { x, y: 0, width: 1920, height: 1080 },
+            area: x11::Area { x, y: 0, width: 1920, height: 1080 },
+            work: x11::Area { x, y: 0, width: 1920, height: 1040 },
             primary,
         };
         let two = [screen("A", 0, true), screen("B", 1920, false)];
-        assert_eq!(aside(&two, None), Some((1960, 60)));
-        assert_eq!(aside(&two, Some("B")), Some((40, 60)));
+        assert_eq!(aside(&two, None), Some(two[1].work));
+        assert_eq!(aside(&two, Some("B")), Some(two[0].work));
         assert_eq!(aside(&two[..1], None), None);
     }
 
@@ -709,7 +757,12 @@ mod tests {
     fn errors_read_as_sentences() {
         assert_eq!(sentence("cannot reach the sound server"), "Cannot reach the sound server.");
         assert_eq!(sentence("Choose a window first."), "Choose a window first.");
-        assert_eq!(sentence("éteint (os error 13)"), "Éteint (os error 13)");
+        assert_eq!(sentence("éteint (os error 13)"), "Éteint.");
+        assert_eq!(sentence("no (os error 2): why"), "No: why.");
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(sentence(&format!("cannot open {home}/a.b")), "Cannot open ~/a.b.");
+        assert_eq!(short("recording without microphone: no sound server found: refused (os error 111)"), "Recording without microphone: no sound server found.");
+        assert_eq!(short("only 900 MB of disk space left"), "Only 900 MB of disk space left.");
     }
 
     #[test]

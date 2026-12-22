@@ -1,84 +1,151 @@
-//! The floating bar, and the panels that open below it.
+//! The recording bar's window: where it is, what its buttons do, and the
+//! windows for choosing on the screen. What opens above it is in `panels`.
 
-use crate::desktop::{Check, Level, checks};
-use crate::engine::{self, Do, Done, Handle, Mp4, Shared, Stage, Start, View, lock, on_x11};
-use crate::picker::{Answer, Picker};
-use crate::settings::Source;
-use crate::shortcuts::{Shortcuts, Way, gnome};
-use crate::theme::{self, ACCENT, BG, DIM, GREEN, Icon, LINE, PANEL, RAISED, RED, TEXT, YELLOW, choice, dim, heading, icon, icon_button, meter, primary, sound_tile, tile};
-use crate::tray::clock;
-use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2};
+use crate::bar::{self, Bar, Now, Out, Panel, Press};
+use crate::desktop::{Check, checks, wants_no_animations};
+use crate::engine::{self, Do, Handle, Shared, Stage, Start, View, lock, on_x11};
+use crate::panels::{Page, Pop};
+use crate::picker::{Answer, Picker, Place, Pointed, Pointing};
+use crate::recent::{self, Old};
+use crate::settings::{Settings, Source};
+use crate::shortcuts::{Shortcuts, Way};
+use crate::theme::{self, ACCENT, TEXT, YELLOW};
+use crate::wayland::Region;
+use eframe::egui::{self, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
-use swoomo_audio::{Audio, Device, Input, Stream};
+use swoomo_audio::{Audio, Device, Input, Listening};
 use swoomo_capture::portal::{Choice, Kind, NotChosen, Portal};
-use swoomo_capture::x11::{self, Monitor, Target, WindowInfo, X11};
+use swoomo_capture::x11::{self, Area, Monitor, Outline, Target, WindowInfo, X11};
 use swoomo_capture::{Still, still};
-use swoomo_control::{Server, config_folder, default_folder, lasting_command};
+use swoomo_control::{Server, config_folder};
 
-pub const BAR: Vec2 = vec2(660.0, 66.0);
-const TIMER: f32 = 330.0;
 /// Until the bar has left the screen, before a still is taken.
 const VANISH: Duration = Duration::from_millis(200);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Panel {
-    Source,
-    Microphone,
-    Setup,
-}
+/// How long the pointer rests on a button before its name shows.
+const REST: Duration = Duration::from_millis(350);
 
 /// Which shortcut is waiting for new keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Rebind {
+pub enum Rebind {
     Toggle,
     Pause,
 }
 
+/// What the user points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Aim {
+    Area,
+    Window,
+    Screen,
+}
+
+type Seen = (Vec<(Monitor, Still)>, Vec<WindowInfo>);
+
+/// The bar is invisible until the stills arrive.
+struct Waiting {
+    since: Instant,
+    aim: Aim,
+    got: Option<Receiver<anyhow::Result<Seen>>>,
+}
+
 pub struct App {
-    me: Handle,
-    x11: bool,
-    panel: Option<Panel>,
-    monitors: Vec<Monitor>,
-    windows: Vec<WindowInfo>,
+    pub me: Handle,
+    pub x11: bool,
+    /// Something draws see-through windows.
+    pub composited: bool,
+    pub panel: Option<Panel>,
+    /// The middle of the button that opened it, in the bar's window.
+    pub panel_x: f32,
+    pub page: Page,
+    pub pop: Option<Pop>,
+    pub monitors: Vec<Monitor>,
+    monitors_at: Instant,
+    pub windows: Vec<WindowInfo>,
     windows_at: Option<Instant>,
-    window: Option<WindowInfo>,
-    /// This window, which is left out of the list.
-    own: Option<u32>,
+    pub window: Option<WindowInfo>,
+    /// What takes clicks in the window, on X11 and on Wayland.
+    outline: Option<Outline>,
+    region: Option<Region>,
+    /// The parts that take clicks now, in pixels, or in points on Wayland.
+    shape: Option<Vec<Area>>,
     /// Wayland: show the desktop's picker next time.
-    ask: bool,
-    microphones: Shared<Vec<Device>>,
-    meter: Option<Meter>,
-    level: f32,
+    pub ask: bool,
+    pub microphones: Shared<Vec<Device>>,
+    microphone: Option<Ear>,
+    system: Option<Ear>,
     too_loud: Option<Instant>,
-    /// The bar is invisible until this still arrives.
-    still: Option<(Instant, Option<Receiver<anyhow::Result<Still>>>)>,
+    waiting: Option<Waiting>,
+    /// The button that the keyboard was on before choosing.
+    focus: Option<egui::Id>,
     picker: Option<Picker>,
-    checks: Shared<Option<Vec<Check>>>,
-    shortcuts: Option<Shortcuts>,
-    rebind: Option<Rebind>,
+    pointing: Option<Pointing>,
+    pub checks: Shared<Option<Vec<Check>>>,
+    pub recent: Shared<Option<Vec<Old>>>,
+    pub shortcuts: Option<Shortcuts>,
+    pub rebind: Option<Rebind>,
     /// Deleting takes a second click.
-    sure: bool,
-    size: Vec2,
-    placed: bool,
+    pub sure: bool,
+    /// Size and place that the window was last given, in points.
+    sent: Option<(Vec2, Option<Pos2>)>,
+    sent_at: Instant,
+    /// The window's corner when the pointer was last looked up.
+    corner: Option<Pos2>,
+    /// The user pulls the handle: the way from the pointer to the bar's bottom
+    /// middle, in the units of `screens`.
+    pulled: Option<Vec2>,
+    /// Where the user put the small bar on a screen that is not recorded.
+    beside: Option<(i32, i32)>,
+    /// The desktop moves the bar, and hides from it that the button went up.
+    let_go: bool,
+    /// How many pixels a point had when the margins were last told.
+    margins: f32,
+    hint: Option<(&'static str, Instant)>,
+    /// Something to say for a few seconds.
+    note: Option<(&'static str, Instant)>,
 }
 
-/// Listens to the microphone while the bar is open, for the level only.
-struct Meter {
-    id: Option<String>,
-    stream: Shared<Option<Stream>>,
+/// Listens to one sound while the bar is open, for the level only.
+struct Ear {
+    input: Input,
+    /// Empty until the sound server answers. Listens as long as it is here.
+    _stream: Shared<Option<Listening>>,
+    level: Shared<(f32, Option<Instant>)>,
 }
 
-impl Meter {
-    fn start(id: Option<String>, ctx: egui::Context) -> Self {
-        let stream = Shared::default();
-        let (s, i): (Shared<Option<Stream>>, _) = (std::sync::Arc::clone(&stream), id.clone());
+impl Ear {
+    fn start(input: Input, ctx: egui::Context) -> Self {
+        let (stream, level) = (Shared::default(), Shared::<(f32, Option<Instant>)>::default());
+        let (owner, l, i) = (Arc::downgrade(&stream), level.clone(), input.clone());
         std::thread::spawn(move || {
-            let opened = Audio::connect().and_then(|a| a.record(&Input::Microphone(i), |_| {}));
-            *lock(&s) = opened.ok();
-            ctx.request_repaint();
+            let heard = move |peak: f32| {
+                let mut l = lock(&l);
+                // Falls slowly, so short sounds can be seen.
+                let now = peak.max(l.0 * 0.75);
+                // A quiet room costs no new pictures, and two meters share them.
+                if bar::step(now) != bar::step(l.0) {
+                    ctx.request_repaint_after_for(Duration::from_millis(40), ViewportId::ROOT);
+                }
+                *l = (now, Some(Instant::now()));
+            };
+            let opened = Audio::connect().and_then(|a| a.listen(&i, heard)).ok();
+            if let Some(s) = owner.upgrade() {
+                *lock(&s) = opened;
+            }
         });
-        Self { id, stream }
+        Self { input, _stream: stream, level }
+    }
+
+    /// The level now, or `None` when it should not listen.
+    fn hear(ear: &mut Option<Self>, want: Option<Input>, ctx: &egui::Context) -> Option<f32> {
+        if ear.as_ref().map(|e| &e.input) != want.as_ref() {
+            *ear = want.map(|i| Self::start(i, ctx.clone()));
+        }
+        let e = ear.as_ref()?;
+        // Devices that are asleep or gone say nothing more.
+        let (level, at) = *lock(&e.level);
+        Some(if at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) { level } else { 0.0 })
     }
 }
 
@@ -96,6 +163,14 @@ pub fn window_icon() -> egui::IconData {
     egui::IconData { rgba, width: N, height: N }
 }
 
+/// Without a graphics card, the soft shadow is half of the work.
+fn draws_slowly(cc: &eframe::CreationContext) -> bool {
+    use eframe::glow::{HasContext, RENDERER};
+    // SAFETY: eframe's own context, which is current while the app is made.
+    let name = cc.gl.as_ref().map(|gl| unsafe { gl.get_parameter_string(RENDERER) }.to_lowercase());
+    name.is_some_and(|n| ["llvmpipe", "softpipe", "software", "swr"].iter().any(|s| n.contains(s)))
+}
+
 fn own_window(cc: &eframe::CreationContext) -> Option<u32> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match cc.window_handle().ok()?.as_raw() {
@@ -105,42 +180,141 @@ fn own_window(cc: &eframe::CreationContext) -> Option<u32> {
     }
 }
 
+/// The bar's bottom middle, in screen pixels. `half` and `height` are the bar's
+/// own, and `gap` is what it keeps from a dock or the screen's edge.
+fn spot(all: &[Monitor], saved: Option<(i32, i32)>, aside: Option<Area>, (half, height, gap): (i32, i32, i32)) -> Option<(i32, i32)> {
+    let bottom_middle = |a: Area| (a.x + a.width as i32 / 2, a.y + a.height as i32 - gap);
+    if let Some(a) = aside {
+        return Some(bottom_middle(a));
+    }
+    let main = all.iter().find(|m| m.primary).or(all.first())?;
+    // The bar's middle decides which screen it is on.
+    let home = saved.and_then(|s| all.iter().find(|m| m.area.holds(s.0, s.1 - height / 2)).map(|m| (m.work, s)));
+    let Some((a, (x, y))) = home else { return Some(bottom_middle(main.work)) };
+    let (left, right) = (a.x + half, a.x + a.width as i32 - half);
+    Some((if left < right { x.clamp(left, right) } else { a.x + a.width as i32 / 2 }, y.clamp(a.y + height, a.y + a.height as i32)))
+}
+
+/// The same place, or the nearest one with the bar's middle on a screen.
+fn nearest(all: &[Monitor], (x, y): (i32, i32), height: i32) -> Option<(i32, i32)> {
+    let y = y - height / 2;
+    let on = |a: Area| (x.clamp(a.x, a.x + a.width as i32 - 1), y.clamp(a.y, a.y + a.height as i32 - 1));
+    let near = all.iter().map(|m| on(m.area)).min_by_key(|p| i64::from(p.0 - x).pow(2) + i64::from(p.1 - y).pow(2))?;
+    Some((near.0, near.1 + height / 2))
+}
+
+/// The same for a bar that is pulled, with its bottom middle `d` away from the
+/// pointer.
+fn held(all: &[Monitor], own: (i32, i32, i32), d: Vec2, pointer: Pos2) -> Option<(i32, i32)> {
+    let p = pointer + d;
+    spot(all, nearest(all, (p.x.round() as i32, p.y.round() as i32), own.1), None, own)
+}
+
+/// The corner of the window for this place of the bar, in points. `k` is the
+/// number of pixels in one.
+fn corner(small: bool, k: f32, (x, y): (i32, i32)) -> Pos2 {
+    let (size, r) = bar::window(bar::size(small));
+    pos2(x as f32 / k - size.x / 2.0, y as f32 / k - r.bottom())
+}
+
+/// Where the bar's window goes at the start, before its scale is known.
+pub fn first_place() -> Option<Pos2> {
+    let own = ((bar::SIZE.x / 2.0) as i32, bar::HEIGHT as i32, bar::MARGIN as i32);
+    Some(corner(false, 1.0, spot(&x11::monitors().ok()?, Settings::load().bar_at, None, own)?))
+}
+
+/// Round corners without a compositor: the rows of pixels that stay.
+fn rows(r: Rect, round: f32) -> Vec<Area> {
+    let (x, y, w, h) = (r.left().round() as i32, r.top().round() as i32, r.width().round() as u32, r.height().round() as u32);
+    let n = round as u32;
+    let mut out = vec![Area { x, y: y + n as i32, width: w, height: h.saturating_sub(2 * n) }];
+    for i in 0..n {
+        let d = round - i as f32 - 0.5;
+        let inset = (round - (round * round - d * d).max(0.0).sqrt()).round() as u32;
+        let width = w.saturating_sub(2 * inset);
+        out.extend([y + i as i32, y + (h - 1 - i) as i32].map(|y| Area { x: x + inset as i32, y, width, height: 1 }));
+    }
+    out
+}
+
+/// "org.gnome.Nautilus" and "Google-chrome" as people would write them.
+pub fn app_name(w: &WindowInfo) -> String {
+    let last = w.app.rsplit('.').next().unwrap_or_default().replace(['-', '_'], " ");
+    let mut c = last.trim().chars();
+    match c.next() {
+        Some(first) => first.to_uppercase().chain(c).collect(),
+        None => w.title.clone(),
+    }
+}
+
+fn is_small(s: &Stage) -> bool {
+    !matches!(s, Stage::Ready | Stage::Done(_))
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext, server: Server, start: Start) -> Self {
         theme::style(&cc.egui_ctx);
+        // The bar would outgrow its window.
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let ctx = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            if wants_no_animations() {
+                ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            }
+        });
+        let composited = !on_x11() || x11::has_compositor();
+        theme::shadows(&cc.egui_ctx, composited && !draws_slowly(cc));
         let me = engine::start(&cc.egui_ctx, server, start);
         let first = !lock(&me.settings).setup_seen;
+        let x11 = on_x11();
         let mut app = Self {
             me,
-            x11: on_x11(),
+            x11,
+            composited,
             panel: None,
+            panel_x: bar::window(bar::SIZE).1.center().x,
+            page: Page::default(),
+            pop: None,
             monitors: x11::monitors().unwrap_or_default(),
+            monitors_at: Instant::now(),
             windows: vec![],
             windows_at: None,
             window: None,
-            own: own_window(cc),
+            outline: own_window(cc).filter(|_| x11).and_then(|w| Outline::new(w).ok()),
+            region: if x11 { None } else { Region::new(cc) },
+            shape: None,
             ask: false,
             microphones: Shared::default(),
-            meter: None,
-            level: 0.0,
+            microphone: None,
+            system: None,
             too_loud: None,
-            still: None,
+            waiting: None,
+            focus: None,
             picker: None,
+            pointing: None,
             checks: Shared::default(),
+            recent: Shared::default(),
             shortcuts: None,
             rebind: None,
             sure: false,
-            size: Vec2::ZERO,
-            placed: false,
+            sent: None,
+            sent_at: Instant::now(),
+            corner: None,
+            pulled: None,
+            beside: None,
+            let_go: false,
+            margins: 0.0,
+            hint: None,
+            note: None,
         };
         app.restart_shortcuts();
         if first {
-            app.open(Panel::Setup, &cc.egui_ctx);
+            app.open(Panel::Settings, &cc.egui_ctx);
         }
         app
     }
 
-    fn restart_shortcuts(&mut self) {
+    pub fn restart_shortcuts(&mut self) {
         // Frees the old keys first.
         self.shortcuts = None;
         let (t, p) = {
@@ -150,22 +324,22 @@ impl App {
         self.shortcuts = Some(Shortcuts::start(&self.me, &t, &p));
     }
 
-    fn change(&self, f: impl FnOnce(&mut crate::settings::Settings)) {
+    pub fn change(&self, f: impl FnOnce(&mut Settings)) {
         let mut s = lock(&self.me.settings);
         f(&mut s);
         if let Err(e) = s.save() {
-            lock(&self.me.view).error = Some(format!("Your settings could not be saved: {e:#}"));
+            self.me.fail(&format!("your settings could not be saved: {e:#}"));
         }
     }
 
-    fn open(&mut self, p: Panel, ctx: &egui::Context) {
+    pub fn open(&mut self, p: Panel, ctx: &egui::Context) {
         self.panel = Some(p);
+        self.outline.as_ref().inspect(|o| drop(o.hear_presses(true)));
         match p {
-            Panel::Source => {
-                self.windows_at = None;
-                self.monitors = x11::monitors().unwrap_or_default();
-            }
-            Panel::Microphone => {
+            Panel::Source => self.windows_at = None,
+            Panel::Countdown => {}
+            Panel::Recent => self.recent = recent::load(ctx),
+            Panel::Microphones => {
                 let (list, ctx) = (self.microphones.clone(), ctx.clone());
                 std::thread::spawn(move || {
                     let found = Audio::connect().and_then(|a| a.microphones());
@@ -173,7 +347,7 @@ impl App {
                     ctx.request_repaint();
                 });
             }
-            Panel::Setup => {
+            Panel::Settings => {
                 let (list, ctx) = (self.checks.clone(), ctx.clone());
                 *lock(&list) = None;
                 std::thread::spawn(move || {
@@ -185,8 +359,13 @@ impl App {
         }
     }
 
-    fn toggle(&mut self, p: Panel, ctx: &egui::Context) {
-        if self.panel == Some(p) { self.panel = None } else { self.open(p, ctx) }
+    pub fn close(&mut self) {
+        if self.panel.take().is_some() {
+            self.outline.as_ref().inspect(|o| drop(o.hear_presses(false)));
+        }
+        if self.rebind.take().is_some() {
+            self.restart_shortcuts();
+        }
     }
 }
 
@@ -202,697 +381,556 @@ fn tray_host() -> bool {
 }
 
 impl eframe::App for App {
-    /// See-through, so the bar can have round corners.
+    /// See-through, for round corners and shadows.
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
     }
 
+    /// X11 says nothing when the bar moves under a resting pointer. The wrong
+    /// button would light up then, and even take the next click.
+    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+        if raw.viewport_id != ViewportId::ROOT {
+            return;
+        }
+        if std::mem::take(&mut self.let_go) {
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+            raw.events.push(egui::Event::PointerButton { pos: Pos2::ZERO, button, pressed: false, modifiers });
+            raw.events.push(egui::Event::PointerGone);
+        }
+        let corner = raw.viewport().outer_rect.map(|r| r.min);
+        if self.pulled.is_some() || self.corner == corner {
+            return;
+        }
+        self.corner = corner;
+        let k = raw.viewport().native_pixels_per_point.unwrap_or(1.0);
+        if let Some((x, y)) = self.outline.as_ref().and_then(Outline::pointer) {
+            let on = self.shape.iter().flatten().any(|a| a.holds(x, y));
+            raw.events.push(if on { egui::Event::PointerMoved(pos2(x as f32, y as f32) / k) } else { egui::Event::PointerGone });
+        }
+    }
+
     /// Also runs while the window is minimised.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        let stage = lock(&self.me.view).stage.clone();
+        let v = lock(&self.me.view).clone();
         let away = ctx.input(|i| i.viewport().minimized == Some(true));
-        if away || !matches!(stage, Stage::Ready) || self.panel == Some(Panel::Setup) {
-            self.meter = None;
+        // The meters go on until the recorder listens itself. When nobody does,
+        // some speakers return to long blocks, and up to 2 s would be missing.
+        if !matches!(v.stage, Stage::Opening) && (away || !matches!(v.stage, Stage::Ready)) {
+            (self.microphone, self.system) = (None, None);
         }
         // Closing the window must not end a recording.
-        let busy = matches!(stage, Stage::Recording { .. } | Stage::Saving);
+        let busy = matches!(v.stage, Stage::Recording { .. } | Stage::Saving);
         if ctx.input(|i| i.viewport().close_requested()) && busy {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
+        self.pull(ctx, &v);
+        self.fit(ctx, &v);
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.place(&ctx);
-        if self.choosing_area(&ctx) {
+        if self.choosing(&ctx) {
+            self.shape(&ctx, &[]);
             return;
+        }
+        if let Some(id) = self.focus.take() {
+            ctx.memory_mut(|m| m.request_focus(id));
         }
         let v = lock(&self.me.view).clone();
         if !matches!(v.stage, Stage::Done(_) | Stage::Recording { .. }) {
             self.sure = false;
         }
-        let small = matches!(v.stage, Stage::Recording { .. } | Stage::Saving);
-        let width = if small { TIMER } else { BAR.x };
-        let used = egui::Area::new(egui::Id::unique("bar")).fixed_pos(Pos2::ZERO).constrain(false).show(&ctx, |ui| {
-            let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(15.0).inner_margin(8.0);
-            let used = frame.show(ui, |ui| {
-                ui.set_width(width - 18.0);
-                let top = Rect::from_min_size(ui.max_rect().min, vec2(width - 18.0, 48.0));
-                // Below everything else, so buttons get their clicks first.
-                if ui.interact(top, ui.scope_id().with("move"), Sense::drag()).drag_started() {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-                ui.vertical(|ui| self.content(ui, &v));
-            });
-            used.response.rect.size()
-        });
-        self.resize(&ctx, vec2(width, used.inner.y.ceil()));
+        let small = is_small(&v.stage);
+        let r = self.place(&ctx, small);
+        let out = if small { self.small(ui, r, &v) } else { self.big(ui, r) };
+        let hint = self.hint(ui, r, &out, &v);
+        if let Some((p, at)) = out.press {
+            self.pressed(p, at, &ctx, &v);
+        }
+        let above = self.above(&ctx, &v, r);
+        let mut parts = vec![(r, 16.0)];
+        parts.extend(hint.map(|h| (h, 8.0)));
+        parts.extend(above.map(|a| (a, 14.0)));
+        self.shape(&ctx, &parts);
     }
 }
 
 impl App {
-    /// The window is always as large as its content.
-    fn resize(&mut self, ctx: &egui::Context, size: Vec2) {
-        if (size - self.size).abs().max_elem() > 0.5 {
-            self.size = size;
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-            ctx.request_repaint();
+    fn scale(ctx: &egui::Context) -> f32 {
+        ctx.input_for(ViewportId::ROOT, |i| i.viewport().native_pixels_per_point).unwrap_or(1.0)
+    }
+
+    /// The whole window, if it covers the screen. Only on Wayland, and only if
+    /// the desktop has agreed.
+    pub fn cover(&self, ctx: &egui::Context) -> Option<Rect> {
+        let (room, own) = (ctx.viewport_rect(), bar::window(bar::SIZE).0);
+        (self.region.is_some() && room.width() >= own.x && room.height() > 3.0 * own.y).then_some(room)
+    }
+
+    /// The screens that the bar can be on, in pixels: all, or only the one that
+    /// is not recorded. A window that covers the screen is one itself, in points.
+    fn screens(&self, ctx: &egui::Context, aside: Option<Area>) -> Vec<Monitor> {
+        if let Some(a) = aside {
+            return vec![Monitor { name: String::new(), area: a, work: a, primary: true }];
+        }
+        let Some(room) = self.cover(ctx) else { return self.monitors.clone() };
+        let area = Area { x: 0, y: 0, width: room.width() as u32, height: room.height() as u32 };
+        vec![Monitor { name: String::new(), area, work: area, primary: true }]
+    }
+
+    /// Half of the bar's width, its height and its distance to a dock, in the
+    /// units of `screens`.
+    fn own(&self, ctx: &egui::Context, small: bool) -> (f32, (i32, i32, i32)) {
+        let k = if self.cover(ctx).is_some() { 1.0 } else { Self::scale(ctx) };
+        let (size, px) = (bar::size(small), |v: f32| (v * k).round() as i32);
+        (k, (px(size.x / 2.0), px(size.y), px(bar::MARGIN)))
+    }
+
+    /// Where the bar is in its window.
+    fn place(&self, ctx: &egui::Context, small: bool) -> Rect {
+        let size = bar::size(small);
+        let window = bar::window(size).1;
+        if self.cover(ctx).is_none() {
+            return window;
+        }
+        let saved = lock(&self.me.settings).bar_at;
+        spot(&self.screens(ctx, None), saved, None, self.own(ctx, small).1)
+            .map_or(window, |(x, y)| Rect::from_min_size(pos2(x as f32 - size.x / 2.0, y as f32 - size.y), size))
+    }
+
+    /// The bar follows the pointer for as long as the button is down.
+    fn pull(&mut self, ctx: &egui::Context, v: &View) {
+        let small = is_small(&v.stage);
+        let aside = v.aside.filter(|_| small);
+        if aside.is_none() {
+            self.beside = None;
+        }
+        let Some(d) = self.pulled else { return };
+        let hand = match &self.outline {
+            Some(o) => o.pointer_on_screen().map(|(x, y)| pos2(x as f32, y as f32)),
+            None => ctx.input(|i| i.pointer.latest_pos()),
+        };
+        let at = hand.and_then(|p| held(&self.screens(ctx, aside), self.own(ctx, small).1, d, p));
+        match (at, aside) {
+            (None, _) => {}
+            (at, Some(_)) => self.beside = at,
+            (at, None) => lock(&self.me.settings).bar_at = at,
+        }
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            // The window goes to its last place in any case.
+            (self.pulled, self.sent) = (None, self.sent.map(|s| (s.0, None)));
+            if aside.is_none() {
+                self.change(|_| {});
+            }
         }
     }
 
-    /// Top middle of the main screen. Wayland desktops place windows themselves.
-    fn place(&mut self, ctx: &egui::Context) {
-        if self.placed || !self.x11 {
+    /// Gives the window its size and place. Wayland desktops place windows
+    /// themselves.
+    fn fit(&mut self, ctx: &egui::Context, v: &View) {
+        if self.cover(ctx).is_some() {
+            self.sent = None;
             return;
         }
-        self.placed = true;
-        ctx.send_viewport_cmd(ViewportCommand::Resizable(false));
-        let Some(m) = self.monitors.iter().find(|m| m.primary).or(self.monitors.first()) else { return };
-        let scale = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0);
-        let (x, y) = (m.area.x as f32 + (m.area.width as f32 - BAR.x * scale) / 2.0, m.area.y as f32 + m.area.height as f32 * 0.14);
-        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(x / scale, y / scale)));
-    }
-
-    fn content(&mut self, ui: &mut Ui, v: &View) {
-        match &v.stage {
-            Stage::Ready => self.bar(ui, v),
-            Stage::Opening | Stage::Countdown(_) => self.starting(ui, v),
-            Stage::Recording { paused } => self.timer(ui, v, *paused),
-            Stage::Saving => {
-                ui.horizontal_centered(|ui| {
-                    ui.set_height(48.0);
-                    ui.add_space(8.0);
-                    ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
-                    ui.label("Saving…");
-                });
+        // The window follows the pointer already.
+        if self.pulled.is_some() {
+            return;
+        }
+        // Screens can come and go while nothing else happens.
+        ctx.request_repaint_after(Duration::from_secs(2));
+        if self.x11 && self.monitors_at.elapsed() > Duration::from_secs(2) {
+            self.monitors_at = Instant::now();
+            if let Ok(m) = x11::monitors() {
+                self.monitors = m;
             }
-            Stage::Done(d) => self.done(ui, d),
         }
-        if let Some(e) = &v.error
-            && message(ui, RED, e)
-        {
-            lock(&self.me.view).error = None;
+        let k = Self::scale(ctx);
+        if let Some(o) = self.outline.as_ref().filter(|_| self.composited && self.margins != k) {
+            let px = |v: f32| (v * k).round() as u32;
+            drop(o.margins(px(bar::MARGIN), px(bar::TOP), px(bar::MARGIN)));
+            self.margins = k;
         }
+        let size = bar::window(bar::size(is_small(&v.stage))).0;
+        let want = (size, self.target(ctx, v));
+        let far = |a: Option<Pos2>, b: Option<Pos2>| match (a, b) {
+            (Some(a), Some(b)) => (a - b).abs().max_elem() > 0.6,
+            (a, b) => a != b,
+        };
+        if self.sent.is_some_and(|s| s.0 == want.0 && !far(s.1, want.1)) {
+            // Until the desktop has moved the window.
+            if self.sent_at.elapsed() < Duration::from_millis(400) {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            return;
+        }
+        if self.sent.is_none() {
+            ctx.send_viewport_cmd(ViewportCommand::Resizable(false));
+        }
+        if self.sent.is_none_or(|s| s.0 != size) {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        }
+        if let Some(p) = want.1 {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(p));
+        }
+        (self.sent, self.sent_at) = (Some(want), Instant::now());
+        ctx.request_repaint();
     }
 
-    fn bar(&mut self, ui: &mut Ui, v: &View) {
+    /// The window's top left corner, in points.
+    fn target(&self, ctx: &egui::Context, v: &View) -> Option<Pos2> {
+        if !self.x11 {
+            return None;
+        }
+        let small = is_small(&v.stage);
+        let (k, own) = self.own(ctx, small);
+        let saved = lock(&self.me.settings).bar_at;
+        let at = self.beside.or_else(|| spot(&self.monitors, saved, v.aside.filter(|_| small), own))?;
+        Some(corner(small, k, at))
+    }
+
+    /// Lets clicks through beside the bar. Without see-through windows, the
+    /// rest is cut away.
+    fn shape(&mut self, ctx: &egui::Context, parts: &[(Rect, f32)]) {
+        let k = if self.region.is_some() { 1.0 } else { Self::scale(ctx) };
+        let parts: Vec<Area> = parts.iter().flat_map(|(r, round)| rows(*r * k, if self.composited { 0.0 } else { round * k })).collect();
+        if self.shape.as_ref() == Some(&parts) {
+            return;
+        }
+        match (&self.outline, &self.region) {
+            (Some(o), _) => drop(o.set(&parts, !self.composited)),
+            (_, Some(r)) => r.set(&parts),
+            _ if parts.is_empty() || self.shape.as_ref().is_some_and(Vec::is_empty) => {
+                ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(parts.is_empty()));
+            }
+            _ => {}
+        }
+        self.shape = Some(parts);
+    }
+
+    fn big(&mut self, ui: &mut Ui, r: Rect) -> Out {
         let ctx = ui.ctx().clone();
         let s = lock(&self.me.settings).clone();
-        self.listen(&ctx, s.microphone, &s.microphone_id);
+        // Nothing listens before the user has seen the welcome page.
+        let on = s.setup_seen && matches!(lock(&self.me.view).stage, Stage::Ready);
+        let microphone = Ear::hear(&mut self.microphone, (on && s.microphone).then(|| Input::Microphone(s.microphone_id.clone())), &ctx);
+        let system = Ear::hear(&mut self.system, (on && s.system).then_some(Input::System), &ctx);
+        if microphone.is_some_and(|l| l >= 0.99) {
+            self.too_loud = Some(Instant::now());
+        }
         if s.source == Source::Window && self.x11 {
             self.look_for_windows(&ctx);
         }
-        ui.horizontal(|ui| {
-            ui.set_height(48.0);
-            ui.spacing_mut().item_spacing.x = 3.0;
-            let (r, _) = ui.allocate_exact_size(vec2(34.0, 48.0), Sense::hover());
-            ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(3.5, ACCENT));
-            for (kind, i, name) in [(Source::Screen, Icon::Screen, "Screen"), (Source::Window, Icon::Window, "Window"), (Source::Area, Icon::Area, "Area")] {
-                if tile(ui, i, name, s.source == kind, 62.0).clicked() {
-                    self.choose(kind, s.source, &ctx);
-                }
-            }
-            line(ui);
-            let level = self.level;
-            if sound_tile(ui, Icon::Microphone, "Mic", s.microphone, Some(level)).on_hover_text("Record your microphone").clicked() {
-                self.change(|s| s.microphone = !s.microphone);
-            }
-            if small_button(ui, "Choose a microphone") {
-                self.toggle(Panel::Microphone, &ctx);
-            }
-            if sound_tile(ui, Icon::Speaker, "Desktop", s.system, None).on_hover_text("Record what your computer plays").clicked() {
-                self.change(|s| s.system = !s.system);
-            }
-            line(ui);
-            if icon_button(ui, Icon::Gear, "Setup and shortcuts").clicked() {
-                self.toggle(Panel::Setup, &ctx);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Close, "Quit").clicked() {
-                    self.me.ask(Do::Quit);
-                }
-                ui.add_space(4.0);
-                if primary(ui, "Record").clicked() {
-                    self.record(&s, &ctx);
-                }
-            });
-        });
-        if !v.unfinished.is_empty() {
-            self.offer_recovery(ui, v);
+        let picked = match s.source {
+            Source::Window => self.window.as_ref().map(app_name),
+            Source::Area => s.area.map(|a| format!("{}×{}", a.rect.width, a.rect.height)),
+            Source::Screen if self.monitors.len() > 1 => self.monitors.iter().find(|m| s.monitor.as_ref().map_or(m.primary, |n| *n == m.name)).map(|m| m.name.clone()),
+            Source::Screen => None,
+        };
+        let keys = self.shortcut_works().then_some(s.toggle_key.as_str());
+        let b = Bar {
+            source: s.source,
+            picked: picked.as_deref(),
+            microphone: s.microphone.then(|| microphone.unwrap_or(0.0)),
+            system: s.system.then(|| system.unwrap_or(0.0)),
+            countdown: s.countdown,
+            open: self.panel,
+            keys,
+        };
+        bar::bar(ui, r, &b)
+    }
+
+    fn small(&mut self, ui: &mut Ui, r: Rect, v: &View) -> Out {
+        let how = self.how_to_stop(v.hidden);
+        let now = match v.stage {
+            Stage::Countdown(left) => Now::Countdown(left, v.countdown as f32, &how),
+            Stage::Recording { paused } => Now::Recording { seconds: v.seconds, paused, microphone: v.microphone, system: v.system, sure: self.sure },
+            Stage::Saving => Now::Saving,
+            _ => Now::Opening(if self.x11 { "Opening the screen and sound…" } else { "Your desktop may ask what to share." }),
+        };
+        bar::small(ui, r, &now)
+    }
+
+    fn shortcut_works(&self) -> bool {
+        self.shortcuts.as_ref().is_some_and(|s| matches!(s.way, Way::Working | Way::InGnome))
+    }
+
+    fn how_to_stop(&self, hidden: bool) -> String {
+        match (hidden, self.shortcut_works()) {
+            (false, _) => "Press Stop when you are done.".into(),
+            (true, true) => format!("This bar hides. Stop with {}.", lock(&self.me.settings).toggle_key),
+            (true, false) => "This bar hides. To stop, open Swoomo.".into(),
         }
-        if self.too_loud.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
-            hint(ui, YELLOW, "Your microphone is too loud and will sound distorted. Lower it in your sound settings.");
+    }
+
+    /// The name of the button under the pointer, or something to know.
+    fn hint(&mut self, ui: &mut Ui, r: Rect, out: &Out, v: &View) -> Option<Rect> {
+        let recent = |t: &Instant| t.elapsed() < Duration::from_secs(4);
+        if let Some(w) = v.warnings.first().filter(|_| matches!(v.stage, Stage::Recording { .. })) {
+            return Some(bar::pill(ui, r, r.center().x, w, YELLOW));
         }
-        match self.panel {
-            Some(Panel::Source) => section(ui, |ui| self.sources(ui, s.source)),
-            Some(Panel::Microphone) => section(ui, |ui| self.pick_microphone(ui, &s.microphone_id)),
-            Some(Panel::Setup) => section(ui, |ui| self.setup(ui)),
-            None => self.summary(ui, &s),
+        let to_know = match (&self.note, &self.too_loud) {
+            (Some((n, t)), _) if recent(t) => Some((*n, TEXT, r.left() + 200.0)),
+            (_, Some(t)) if recent(t) && self.panel.is_none() => Some(("Too loud. Turn your microphone down in the sound settings.", YELLOW, r.left() + 400.0)),
+            _ => None,
+        };
+        if let Some((text, color, x)) = to_know {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+            return Some(bar::pill(ui, r, x, text, color));
+        }
+        let Some((text, at)) = out.hint.filter(|_| self.panel.is_none()) else {
+            self.hint = None;
+            return None;
+        };
+        let since = match self.hint {
+            Some((t, since)) if t == text => since,
+            _ => self.hint.insert((text, Instant::now())).1,
+        };
+        if since.elapsed() < REST {
+            ui.ctx().request_repaint_after(REST - since.elapsed());
+            return None;
+        }
+        Some(bar::pill(ui, r, at.center().x, text, TEXT))
+    }
+
+    fn pressed(&mut self, p: Press, at: Rect, ctx: &egui::Context, v: &View) {
+        // Anything but the open panel's own button closes it.
+        if !matches!(p, Press::Open(_)) {
+            self.close();
+        }
+        self.panel_x = at.center().x;
+        match p {
+            Press::Source(kind) => self.choose(kind, ctx),
+            Press::Microphone => self.change(|s| s.microphone = !s.microphone),
+            Press::System => self.change(|s| s.system = !s.system),
+            Press::Open(p) if self.panel == Some(p) => self.close(),
+            Press::Open(p) => {
+                self.close();
+                self.open(p, ctx);
+            }
+            Press::Record => self.record(ctx),
+            Press::Quit => self.me.ask(Do::Quit),
+            Press::Move if self.outline.is_some() || self.cover(ctx).is_some() => {
+                let small = is_small(&v.stage);
+                let Some(from) = ctx.input(|i| i.pointer.press_origin()) else { return };
+                let (k, own) = self.own(ctx, small);
+                let d = (self.place(ctx, small).center_bottom() - from) * k;
+                self.pulled = Some(d);
+                if let Some(o) = &self.outline {
+                    let all = self.screens(ctx, v.aside.filter(|_| small));
+                    o.follow(move |x, y| {
+                        let c = corner(small, k, held(&all, own, d, pos2(x as f32, y as f32))?) * k;
+                        Some((c.x.round() as i32, c.y.round() as i32))
+                    });
+                }
+                ctx.request_repaint();
+            }
+            Press::Move => {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                self.let_go = true;
+                ctx.request_repaint();
+            }
+            Press::Home => {
+                self.change(|s| s.bar_at = None);
+                (self.sent, self.beside) = (self.sent.map(|s| (s.0, None)), None);
+                ctx.request_repaint();
+            }
+            Press::Pause => self.me.ask(Do::TogglePause),
+            Press::Stop => self.me.ask(Do::Stop),
+            Press::Cancel => self.me.ask(Do::Cancel),
+            Press::Delete => self.sure = matches!(v.stage, Stage::Recording { .. }),
+            Press::DeleteForGood => {
+                self.sure = false;
+                self.me.ask(Do::Discard);
+            }
+            Press::Keep => self.sure = false,
         }
     }
 
     /// Keeps the list fresh, and forgets the chosen window once it is closed.
-    fn look_for_windows(&mut self, ctx: &egui::Context) {
+    pub fn look_for_windows(&mut self, ctx: &egui::Context) {
         let every = Duration::from_secs(1);
         ctx.request_repaint_after(every);
         if self.windows_at.is_some_and(|t| t.elapsed() < every) {
             return;
         }
         self.windows_at = Some(Instant::now());
-        self.windows = x11::windows().unwrap_or_default();
-        self.windows.retain(|w| Some(w.id) != self.own);
-        self.window = self.window.take().and_then(|c| self.windows.iter().find(|w| w.id == c.id).cloned());
+        self.windows = other_windows();
+        if let Some(c) = self.window.take() {
+            self.pick(self.windows.iter().find(|w| w.id == c.id).cloned());
+        }
     }
 
-    fn choose(&mut self, kind: Source, before: Source, ctx: &egui::Context) {
-        self.change(|s| s.source = kind);
-        let has_area = lock(&self.me.settings).area.is_some();
+    pub fn pick(&mut self, w: Option<WindowInfo>) {
+        *lock(&self.me.window) = w.as_ref().map(|w| w.id);
+        self.window = w;
+    }
+
+    /// The first click takes what was picked last. The next one picks again.
+    fn choose(&mut self, kind: Source, ctx: &egui::Context) {
+        let (before, area) = {
+            let s = lock(&self.me.settings);
+            (s.source, s.area)
+        };
+        let again = before == kind;
         match kind {
-            Source::Area if before == kind || !has_area => {
-                self.panel = None;
-                self.start_area(ctx);
-            }
-            Source::Area => self.panel = None,
-            // One screen on X11 leaves nothing to choose.
-            Source::Screen if self.x11 && self.monitors.len() < 2 => self.panel = None,
-            _ if before == kind => self.toggle(Panel::Source, ctx),
-            _ => self.open(Panel::Source, ctx),
+            Source::Area if again || area.is_none() => return self.aim(Aim::Area, ctx),
+            Source::Window if self.x11 && (again || self.window.is_none()) => return self.aim(Aim::Window, ctx),
+            Source::Screen if self.x11 && self.monitors.len() > 1 => return self.aim(Aim::Screen, ctx),
+            Source::Window if !self.x11 => self.note = Some(("Your desktop asks which window when you press Record.", Instant::now())),
+            Source::Screen if !self.x11 && again => self.open(Panel::Source, ctx),
+            _ => {}
         }
+        self.change(|s| s.source = kind);
     }
 
-    fn record(&mut self, s: &crate::settings::Settings, ctx: &egui::Context) {
+    fn record(&mut self, ctx: &egui::Context) {
         lock(&self.me.view).error = None;
-        let window = self.window.as_ref().map(|w| w.id);
-        if s.source == Source::Area && s.area.is_none() {
-            return self.start_area(ctx);
-        }
-        if s.source == Source::Window && self.x11 && window.is_none() {
-            return self.open(Panel::Source, ctx);
-        }
-        self.panel = None;
-        // Frees the microphone before the recorder opens it.
-        self.meter = None;
-        self.me.ask(Do::Record { window, ask: std::mem::take(&mut self.ask) });
-    }
-
-    fn listen(&mut self, ctx: &egui::Context, on: bool, id: &Option<String>) {
-        if !on || self.panel == Some(Panel::Setup) {
-            self.meter = None;
-            self.level = 0.0;
-            return;
-        }
-        if self.meter.as_ref().is_none_or(|m| m.id != *id) {
-            self.meter = Some(Meter::start(id.clone(), ctx.clone()));
-        }
-        let now = self.meter.as_ref().and_then(|m| lock(&m.stream).as_ref().map(Stream::level)).unwrap_or(0.0);
-        if now >= 0.99 {
-            self.too_loud = Some(Instant::now());
-        }
-        // Falls slowly, so short sounds can be seen.
-        self.level = now.max(self.level * 0.8);
-        ctx.request_repaint_after(Duration::from_millis(60));
-    }
-
-    fn summary(&mut self, ui: &mut Ui, s: &crate::settings::Settings) {
-        let text = match s.source {
-            Source::Screen => return,
-            Source::Window => match &self.window {
-                Some(w) => format!("Window: {}", w.title),
-                None => return,
-            },
-            Source::Area => match s.area {
-                Some(a) => format!("Area: {} × {} at {}, {}", a.rect.width, a.rect.height, a.rect.x, a.rect.y),
-                None => return,
-            },
-        };
-        section(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Change").clicked() {
-                        let ctx = ui.ctx().clone();
-                        if s.source == Source::Area { self.start_area(&ctx) } else { self.open(Panel::Source, &ctx) }
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(text).truncate());
-                    });
-                });
-            });
-        });
-    }
-
-    fn sources(&mut self, ui: &mut Ui, source: Source) {
-        match (source, self.x11) {
-            (Source::Window, true) => {
-                heading(ui, "WHICH WINDOW?");
-                if self.windows.is_empty() {
-                    ui.label(dim("There is no open window to record."));
-                }
-                egui::ScrollArea::vertical().max_height(250.0).auto_shrink([false, true]).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for w in self.windows.clone() {
-                        let on = self.window.as_ref().is_some_and(|c| c.id == w.id);
-                        let title = if w.title.is_empty() { "Window without a name" } else { &w.title };
-                        if choice(ui, title, on).clicked() {
-                            self.window = Some(w);
-                            self.panel = None;
-                        }
-                    }
-                });
-            }
-            (Source::Window, false) => {
-                ui.label(dim("Your desktop asks which window to record when you press Record."));
-            }
-            (_, true) => {
-                heading(ui, "WHICH SCREEN?");
-                let now = lock(&self.me.settings).monitor.clone();
-                for m in self.monitors.clone() {
-                    let on = now.as_ref().map_or(m.primary, |n| *n == m.name);
-                    let text = format!("{}   {} × {}{}", m.name, m.area.width, m.area.height, if m.primary { "   (main)" } else { "" });
-                    if choice(ui, &text, on).clicked() {
-                        self.change(|s| s.monitor = Some(m.name));
-                        self.panel = None;
-                    }
-                }
-            }
-            (_, false) => {
-                ui.checkbox(&mut self.ask, "Choose the screen again");
-                ui.label(dim("Your desktop remembers the screen you shared last."));
-            }
-        }
-    }
-
-    fn pick_microphone(&mut self, ui: &mut Ui, now: &Option<String>) {
-        heading(ui, "WHICH MICROPHONE?");
-        let list = lock(&self.microphones).clone();
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let mut picked = None;
-        let main = list.iter().find(|d| d.is_default).map_or(String::new(), |d| format!(" ({})", d.name));
-        if choice(ui, &format!("The desktop's default{main}"), now.is_none()).clicked() {
-            picked = Some(None);
-        }
-        for d in &list {
-            if choice(ui, &d.name, now.as_ref() == Some(&d.id)).clicked() {
-                picked = Some(Some(d.id.clone()));
-            }
-        }
-        if let Some(id) = picked {
-            self.change(|s| (s.microphone, s.microphone_id) = (true, id));
-            self.panel = None;
-        }
-    }
-
-    fn setup(&mut self, ui: &mut Ui) {
-        let first = !lock(&self.me.settings).setup_seen;
-        if first {
-            ui.label(RichText::new("Welcome to Swoomo").size(17.0).strong());
-            ui.label(dim("This is what works on your desktop."));
-            ui.add_space(4.0);
-        }
-        heading(ui, "YOUR DESKTOP");
-        match lock(&self.checks).clone() {
-            None => drop(ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0).color(ACCENT));
-                ui.label(dim("Checking…"));
-            })),
-            Some(all) => all.iter().for_each(|c| show_check(ui, c)),
-        }
-        ui.add_space(6.0);
-        heading(ui, "SHORTCUTS");
-        self.edit_shortcuts(ui);
-        ui.add_space(6.0);
-        heading(ui, "RECORDING");
-        let mut countdown = lock(&self.me.settings).countdown;
-        if ui.checkbox(&mut countdown, "Count down 3 seconds before recording").changed() {
-            self.change(|s| s.countdown = countdown);
-        }
-        ui.label(dim("While you record a screen or an area, the bar hides, so it is not in your video."));
-        if let Ok(f) = default_folder() {
-            ui.horizontal(|ui| {
-                ui.label(dim(format!("Recordings are saved in {}", f.display())));
-                if f.is_dir() && ui.small_button("Open").clicked() {
-                    self.me.ask(Do::OpenFolder(f));
-                }
-            });
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if primary(ui, if first { "Start" } else { "Done" }).clicked() {
-                self.panel = None;
-                self.rebind = None;
-                self.change(|s| s.setup_seen = true);
-                if self.shortcuts.is_none() {
-                    self.restart_shortcuts();
-                }
-            }
-        });
-    }
-
-    fn edit_shortcuts(&mut self, ui: &mut Ui) {
-        let (t, p) = {
+        let (source, area) = {
             let s = lock(&self.me.settings);
-            (s.toggle_key.clone(), s.pause_key.clone())
+            (s.source, s.area)
         };
-        for (which, name, keys) in [(Rebind::Toggle, "Start or stop", &t), (Rebind::Pause, "Pause or resume", &p)] {
-            ui.horizontal(|ui| {
-                column(ui, name, vec2(130.0, 26.0));
-                let waiting = self.rebind == Some(which);
-                let text = if waiting { RichText::new("Press the new keys…").color(ACCENT) } else { RichText::new(keys).monospace() };
-                if ui.button(text).on_hover_text("Click to change").clicked() {
-                    self.rebind = if waiting { None } else { Some(which) };
-                    // Reserved keys would not reach this window.
-                    self.shortcuts = None;
-                }
-            });
+        match source {
+            Source::Area if area.is_none() => return self.aim(Aim::Area, ctx),
+            Source::Window if self.x11 && self.window.is_none() => return self.aim(Aim::Window, ctx),
+            _ => {}
         }
-        if let Some(which) = self.rebind {
-            let pressed = ui.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
-                    _ => None,
-                })
-            });
-            if let Some((key, m)) = pressed {
-                self.rebind = None;
-                let mut keys = String::new();
-                for (on, name) in [(m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")] {
-                    if on {
-                        keys += name;
-                    }
-                }
-                keys += key.name();
-                if key != Key::Escape {
-                    match crate::shortcuts::Keys::parse(&keys) {
-                        Ok(k) => self.change(|s| *(if which == Rebind::Toggle { &mut s.toggle_key } else { &mut s.pause_key }) = k.to_string()),
-                        Err(e) => lock(&self.me.view).error = Some(format!("{keys} cannot be a shortcut: {e:#}.")),
-                    }
-                }
-                self.restart_shortcuts();
-                if gnome::added() && !self.x11 {
-                    self.add_to_gnome();
-                }
-            }
-            return;
-        }
-        if self.shortcuts.is_none() {
-            self.restart_shortcuts();
-        }
-        match self.shortcuts.as_ref().map(|s| s.way.clone()) {
-            Some(Way::Working) | None => drop(ui.label(dim("They work in every app while Swoomo is open."))),
-            Some(Way::InGnome) => drop(ui.horizontal(|ui| {
-                ui.label(dim("They are in GNOME's keyboard settings."));
-                if ui.small_button("Remove them").clicked() {
-                    self.report(gnome::remove());
-                    self.restart_shortcuts();
-                }
-            })),
-            Some(Way::AddToGnome) => {
-                ui.label(dim("On Wayland, only GNOME itself can offer shortcuts. Swoomo can add these two to GNOME's keyboard settings. Your own shortcuts stay as they are."));
-                if ui.button("Add them to GNOME").clicked() {
-                    self.add_to_gnome();
-                    self.restart_shortcuts();
-                }
-            }
-            Some(Way::ByHand) => {
-                let command = format!("\"{}\" record toggle", lasting_command().display());
-                ui.label(dim("This desktop gives apps no shortcuts. In its keyboard settings, you can add one that runs this command:"));
-                ui.horizontal(|ui| {
-                    if ui.small_button("Copy").clicked() {
-                        ui.ctx().copy_text(command.clone());
-                    }
-                    ui.add(egui::Label::new(RichText::new(&command).monospace().size(11.0).color(DIM)).truncate());
-                });
-            }
-            Some(Way::Failed(why)) => drop(ui.label(RichText::new(why).color(YELLOW))),
-        }
+        self.me.ask(Do::Record { ask: std::mem::take(&mut self.ask) });
     }
 
-    fn add_to_gnome(&self) {
-        let (t, p) = {
-            let s = lock(&self.me.settings);
-            (s.toggle_key.clone(), s.pause_key.clone())
-        };
-        self.report(gnome::add(&t, &p));
-    }
-
-    fn report(&self, r: anyhow::Result<()>) {
-        if let Err(e) = r {
-            lock(&self.me.view).error = Some(format!("{e:#}"));
-        }
-    }
-
-    fn offer_recovery(&mut self, ui: &mut Ui, v: &View) {
-        section(ui, |ui| {
-            for p in v.unfinished.iter().take(3) {
-                ui.horizontal(|ui| {
-                    let name = p.file_stem().unwrap_or_default().to_string_lossy();
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Not now").clicked() {
-                            self.me.ask(Do::IgnoreUnfinished);
-                        }
-                        if ui.button(RichText::new("Recover").color(ACCENT)).clicked() {
-                            self.me.ask(Do::Recover(p.clone()));
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(format!("“{name}” was interrupted.")).truncate());
-                        });
-                    });
-                });
-            }
-        });
-    }
-
-    fn starting(&mut self, ui: &mut Ui, v: &View) {
-        ui.horizontal(|ui| {
-            ui.set_height(48.0);
-            ui.add_space(8.0);
-            match v.stage {
-                Stage::Countdown(left) => {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 20.0, ACCENT);
-                    let n = (left.ceil() as u32).max(1).to_string();
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, n, FontId::proportional(24.0), BG);
-                    ui.vertical(|ui| {
-                        ui.add_space(3.0);
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(RichText::new("Get ready").strong());
-                        ui.label(dim(self.how_to_stop(v.hidden)));
-                    });
-                }
-                _ => {
-                    ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
-                    ui.label(if self.x11 { "Opening the screen and sound…" } else { "Waiting for your desktop. It may ask what to share." });
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
-                if ui.button("Cancel").clicked() {
-                    self.me.ask(Do::Cancel);
-                }
-            });
-        });
-    }
-
-    fn how_to_stop(&self, hidden: bool) -> String {
-        let keys = lock(&self.me.settings).toggle_key.clone();
-        let works = self.shortcuts.as_ref().is_some_and(|s| matches!(s.way, Way::Working | Way::InGnome));
-        match (hidden, works) {
-            (false, _) => "Press Stop when you are done.".into(),
-            (true, true) => format!("This bar hides. Stop with {keys}, or open Swoomo again."),
-            (true, false) => "This bar hides. To stop, open Swoomo again, or use its tray icon.".into(),
-        }
-    }
-
-    fn timer(&mut self, ui: &mut Ui, v: &View, paused: bool) {
-        ui.horizontal(|ui| {
-            ui.set_height(48.0);
-            ui.add_space(6.0);
-            let (r, _) = ui.allocate_exact_size(vec2(16.0, 48.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 6.0, if paused { YELLOW } else { RED });
-            ui.label(RichText::new(clock(v.seconds)).monospace().size(19.0));
-            let (r, _) = ui.allocate_exact_size(vec2(56.0, 48.0), Sense::hover());
-            for (i, l) in [v.microphone, v.system].into_iter().flatten().enumerate() {
-                let bar = Rect::from_min_size(pos2(r.left() + 4.0, r.center().y - 5.0 + i as f32 * 8.0), vec2(48.0, 4.0));
-                meter(ui.painter(), bar, l);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if icon_button(ui, Icon::Close, "Delete this recording").clicked() {
-                    self.sure = !self.sure;
-                }
-                let (r, stop) = ui.allocate_exact_size(vec2(40.0, 34.0), Sense::click());
-                ui.painter().rect_filled(r, 9.0, if stop.hovered() { RED.gamma_multiply(0.85) } else { RED });
-                icon(ui.painter(), Icon::Stop, r.center(), 18.0, Color32::WHITE);
-                stop.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
-                if stop.on_hover_text("Stop and save").clicked() {
-                    self.me.ask(Do::Stop);
-                }
-                let (i, text) = if paused { (Icon::Play, "Resume") } else { (Icon::Pause, "Pause") };
-                if icon_button(ui, i, text).clicked() {
-                    self.me.ask(Do::TogglePause);
-                }
-            });
-        });
-        if self.sure {
-            section(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_height(28.0);
-                    ui.label("Delete this recording?");
-                    if ui.button(RichText::new("Delete").color(RED)).clicked() {
-                        self.sure = false;
-                        self.me.ask(Do::Discard);
-                    }
-                    if ui.button("Keep").clicked() {
-                        self.sure = false;
-                    }
-                });
-            });
-        }
-        if let Some(w) = v.warnings.first() {
-            hint(ui, YELLOW, w);
-        }
-    }
-
-    fn done(&mut self, ui: &mut Ui, d: &Done) {
-        ui.horizontal(|ui| {
-            ui.set_height(48.0);
-            ui.add_space(6.0);
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 14.0, GREEN.gamma_multiply(0.18));
-            icon(ui.painter(), Icon::Check, r.center(), 17.0, GREEN);
-            ui.vertical(|ui| {
-                ui.add_space(4.0);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(d.project.file_stem().unwrap_or_default().to_string_lossy()).strong());
-                ui.label(dim(format!("Saved, {}", clock(d.seconds))));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Close, "Quit").clicked() {
-                    self.me.ask(Do::Quit);
-                }
-                if ui.button("New recording").clicked() {
-                    self.me.ask(Do::Dismiss);
-                }
-            });
-        });
-        if let Some(n) = &d.note {
-            hint(ui, YELLOW, n);
-        }
-        section(ui, |ui| match &d.mp4 {
-            Mp4::Working(p) => drop(ui.horizontal(|ui| {
-                ui.set_height(30.0);
-                ui.label("Saving the MP4");
-                ui.add(egui::ProgressBar::new(*p).desired_width(360.0).fill(ACCENT).text(RichText::new(format!("{:.0}%", p * 100.0)).color(TEXT)));
-                if ui.button("Cancel").clicked() {
-                    self.me.ask(Do::Cancel);
-                }
-            })),
-            Mp4::Saved(path) => {
-                ui.horizontal(|ui| {
-                    if primary(ui, "Play the video").clicked() {
-                        self.me.ask(Do::OpenFolder(path.clone()));
-                    }
-                    self.folder_and_delete(ui, d);
-                });
-                ui.label(dim(format!("Saved as {}", path.display())));
-            }
-            other => {
-                if let Mp4::Failed(why) = other {
-                    ui.label(RichText::new(format!("The MP4 could not be saved: {why}")).color(RED));
-                }
-                ui.horizontal(|ui| {
-                    if primary(ui, "Save MP4").clicked() {
-                        self.me.ask(Do::SaveMp4);
-                    }
-                    self.folder_and_delete(ui, d);
-                });
-            }
-        });
-    }
-
-    fn folder_and_delete(&mut self, ui: &mut Ui, d: &Done) {
-        if ui.button("Open folder").clicked()
-            && let Some(p) = d.project.parent()
-        {
-            self.me.ask(Do::OpenFolder(p.to_owned()));
-        }
-        if !self.sure {
-            self.sure = ui.button("Delete").clicked();
-            return;
-        }
-        if ui.button(RichText::new("Delete for good").color(RED)).clicked() {
-            self.sure = false;
-            self.me.ask(Do::Delete);
-        }
-        if ui.button("Keep").clicked() {
-            self.sure = false;
-        }
-        if matches!(d.mp4, Mp4::Saved(_)) {
-            ui.label(dim("The MP4 stays."));
-        }
-    }
-
-    fn start_area(&mut self, ctx: &egui::Context) {
-        self.still = Some((Instant::now(), None));
-        self.meter = None;
+    fn aim(&mut self, aim: Aim, ctx: &egui::Context) {
+        self.close();
+        self.focus = ctx.memory(|m| m.focused());
+        self.waiting = Some(Waiting { since: Instant::now(), aim, got: None });
+        (self.microphone, self.system) = (None, None);
         ctx.request_repaint();
     }
 
-    /// Takes the still and shows the picker. The bar draws nothing meanwhile.
-    fn choosing_area(&mut self, ctx: &egui::Context) -> bool {
-        if let Some((since, got)) = &mut self.still {
+    /// Takes the stills and shows what to choose from. The bar draws nothing
+    /// meanwhile.
+    fn choosing(&mut self, ctx: &egui::Context) -> bool {
+        if let Some(w) = &mut self.waiting {
             ctx.request_repaint_after(Duration::from_millis(30));
-            match got {
-                None if since.elapsed() < VANISH => {}
-                None => *got = Some(take_still(lock(&self.me.settings).monitor.clone(), self.x11, ctx.clone())),
+            match &w.got {
+                None if w.since.elapsed() < VANISH => {}
+                None => {
+                    let chosen = lock(&self.me.settings).monitor.clone();
+                    let one = self.monitors.iter().find(|m| Some(&m.name) == chosen.as_ref()).or(self.monitors.iter().find(|m| m.primary)).or(self.monitors.first());
+                    let all = if w.aim == Aim::Area { one.cloned().into_iter().collect() } else { self.monitors.clone() };
+                    w.got = Some(take_stills(all, self.x11, ctx.clone()));
+                }
                 Some(rx) => match rx.try_recv() {
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
                     result => {
-                        self.still = None;
+                        let aim = w.aim;
+                        self.waiting = None;
                         match result.unwrap_or_else(|_| Err(anyhow::anyhow!("the picture of your screen did not arrive"))) {
-                            Ok(s) => {
-                                let last = lock(&self.me.settings).area;
-                                self.picker = Some(Picker::new(ctx, &s, last, self.monitor_corner(ctx)));
-                                ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(true));
-                            }
+                            Ok(seen) => self.show_stills(aim, seen, ctx),
                             Err(e) if e.is::<NotChosen>() => {}
-                            Err(e) => lock(&self.me.view).error = Some(format!("{e:#}")),
+                            Err(e) => self.me.fail(&format!("{e:#}")),
                         }
                     }
                 },
             }
         }
-        if let Some(p) = &mut self.picker {
-            let answer = p.show(ctx);
-            if let Some(a) = answer {
-                self.picker = None;
-                ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
-                if let Answer::Area(a) = a {
-                    self.change(|s| (s.area, s.source) = (Some(a), Source::Area));
-                }
-                ctx.request_repaint();
+        if let Some(a) = self.picker.as_mut().and_then(|p| p.show(ctx)) {
+            self.picker = None;
+            if let Answer::Area(a) = a {
+                self.change(|s| (s.area, s.source) = (Some(a), Source::Area));
             }
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            ctx.request_repaint();
         }
-        self.still.is_some() || self.picker.is_some()
+        if let Some(a) = self.pointing.as_mut().and_then(|p| p.show(ctx)) {
+            self.pointing = None;
+            match a {
+                Pointed::Window(w) => {
+                    self.pick(Some(w));
+                    self.change(|s| s.source = Source::Window);
+                }
+                Pointed::Screen(name) => self.change(|s| (s.monitor, s.source) = (Some(name), Source::Screen)),
+                Pointed::List => {
+                    self.change(|s| s.source = Source::Window);
+                    self.open(Panel::Source, ctx);
+                }
+                Pointed::Cancel => {}
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            ctx.request_repaint();
+        }
+        self.waiting.is_some() || self.picker.is_some() || self.pointing.is_some()
     }
 
-    fn monitor_corner(&self, ctx: &egui::Context) -> Option<Pos2> {
-        let name = lock(&self.me.settings).monitor.clone();
-        let m = self.monitors.iter().find(|m| Some(&m.name) == name.as_ref()).or(self.monitors.iter().find(|m| m.primary))?;
-        let scale = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0);
-        Some(pos2(m.area.x as f32 / scale, m.area.y as f32 / scale))
+    fn show_stills(&mut self, aim: Aim, (stills, windows): Seen, ctx: &egui::Context) {
+        let k = Self::scale(ctx);
+        match aim {
+            Aim::Area => {
+                let last = lock(&self.me.settings).area;
+                if let Some((m, s)) = stills.first() {
+                    self.picker = Some(Picker::new(ctx, s, last, self.x11.then(|| Place::of(m, k))));
+                }
+            }
+            Aim::Window => self.pointing = Some(Pointing::windows(ctx, stills, windows, k)),
+            Aim::Screen => self.pointing = Some(Pointing::screens(ctx, stills, k)),
+        }
+    }
+
+    /// The free part of the bar's screen, and the bar's place on it, in points.
+    pub fn around(&self, ctx: &egui::Context, r: Rect) -> Option<(Rect, Rect)> {
+        if let Some(room) = self.cover(ctx) {
+            return Some((room, r));
+        }
+        if !self.x11 {
+            return None;
+        }
+        let k = Self::scale(ctx);
+        let corner = ctx.input_for(ViewportId::ROOT, |i| i.viewport().outer_rect).map(|o| o.min).or(self.sent.and_then(|s| s.1))?;
+        let at = r.translate(corner.to_vec2());
+        let c = at.center() * k;
+        let m = self.monitors.iter().find(|m| m.area.holds(c.x as i32, c.y as i32)).or(self.monitors.first())?;
+        let w = m.work;
+        let free = Rect::from_min_size(pos2(w.x as f32, w.y as f32) / k, vec2(w.width as f32, w.height as f32) / k);
+        Some((free, at))
+    }
+
+    /// Whether a button was pressed on the screen, but not in these places, in
+    /// points. X11 only.
+    pub fn pressed_beside(&self, ctx: &egui::Context, places: &[Rect]) -> bool {
+        let Some(o) = &self.outline else { return false };
+        ctx.request_repaint_after(Duration::from_millis(100));
+        let at = o.pressed().then(|| o.pointer_on_screen()).flatten();
+        at.is_some_and(|(x, y)| !places.iter().any(|r| r.contains(pos2(x as f32, y as f32) / Self::scale(ctx))))
+    }
+
+    /// The bar is being pulled right now.
+    pub fn in_hand(&self) -> bool {
+        self.pulled.is_some()
     }
 }
 
-fn take_still(monitor: Option<String>, x11: bool, ctx: egui::Context) -> Receiver<anyhow::Result<Still>> {
+/// Every window but Swoomo's own bar.
+fn other_windows() -> Vec<WindowInfo> {
+    let mut all = x11::windows().unwrap_or_default();
+    all.retain(|w| w.pid != Some(std::process::id()));
+    all
+}
+
+/// A picture of each screen, taken at the same time as the list of windows.
+fn take_stills(monitors: Vec<Monitor>, x11: bool, ctx: egui::Context) -> Receiver<anyhow::Result<Seen>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let take = || {
-            if x11 {
-                still(X11::connect(Target::Monitor(monitor))?)
-            } else {
-                still(Portal::connect(&Choice { kind: Kind::Screen, ask: false, memory: config_folder()? })?)
+        let take = || -> anyhow::Result<Seen> {
+            if !x11 {
+                let s = still(Portal::connect(&Choice { kind: Kind::Screen, ask: false, memory: config_folder()? })?)?;
+                let area = Area { x: 0, y: 0, width: s.width, height: s.height };
+                return Ok((vec![(Monitor { name: String::new(), area, work: area, primary: true }, s)], vec![]));
             }
+            let windows = other_windows();
+            let stills = std::thread::scope(|scope| {
+                let all: Vec<_> = monitors.iter().map(|m| scope.spawn(|| still(X11::connect(Target::Monitor(Some(m.name.clone())))?))).collect();
+                all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the picture of your screen failed")))).collect::<anyhow::Result<Vec<_>>>()
+            })?;
+            Ok((monitors.iter().cloned().zip(stills).collect(), windows))
         };
         let _ = tx.send(take());
         ctx.request_repaint();
@@ -900,82 +938,65 @@ fn take_still(monitor: Option<String>, x11: bool, ctx: egui::Context) -> Receive
     rx
 }
 
-fn show_check(ui: &mut Ui, c: &Check) {
-    let color = match c.level {
-        Level::Good => GREEN,
-        Level::Limited => YELLOW,
-        Level::Missing => RED,
-    };
-    ui.horizontal_top(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
-        ui.painter().circle_filled(r.center(), 4.0, color);
-        column(ui, c.name, vec2(72.0, 17.0));
-        ui.vertical(|ui| {
-            ui.add(egui::Label::new(dim(&c.text)).wrap());
-            if let Some(command) = &c.command {
-                ui.horizontal(|ui| {
-                    if ui.small_button("Copy the command").clicked() {
-                        ui.ctx().copy_text(command.clone());
-                    }
-                    ui.add(egui::Label::new(RichText::new(command).monospace().size(11.0).color(DIM)).truncate());
-                });
-            }
-        });
-    });
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// A name at the left of a row, as wide as the others.
-fn column(ui: &mut Ui, text: &str, size: Vec2) {
-    let (r, label) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, text, FontId::proportional(13.0), TEXT);
-    label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-}
+    const OWN: (i32, i32, i32) = (449, 52, 26);
 
-fn line(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(13.0, 48.0), Sense::hover());
-    ui.painter().vline(r.center().x, r.top() + 10.0..=r.bottom() - 10.0, Stroke::new(1.0, LINE));
-}
-
-fn small_button(ui: &mut Ui, text: &str) -> bool {
-    let (r, b) = ui.allocate_exact_size(vec2(18.0, 48.0), Sense::click());
-    if b.hovered() {
-        ui.painter().rect_filled(r.shrink2(vec2(0.0, 8.0)), 6.0, RAISED);
+    fn screen(name: &str, x: i32, height: u32, dock: u32) -> Monitor {
+        let area = Area { x, y: 0, width: 1920, height };
+        Monitor { name: name.into(), area, work: Area { height: height - dock, ..area }, primary: x == 0 }
     }
-    icon(ui.painter(), Icon::Down, r.center(), 13.0, if b.hovered() || b.has_focus() { TEXT } else { DIM });
-    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-    b.on_hover_text(text).clicked()
-}
 
-/// A part below the bar.
-fn section(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    ui.add_space(2.0);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, LINE));
-    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui);
-    });
-}
+    #[test]
+    fn r9_the_bar_starts_at_the_bottom_middle() {
+        let one = [screen("A", 0, 1080, 48)];
+        assert_eq!(spot(&one, None, None, OWN), Some((960, 1080 - 48 - 26)));
+        let two = [screen("A", 0, 1080, 0), screen("B", 1920, 1200, 0)];
+        assert_eq!(spot(&two, None, None, OWN), Some((960, 1054)));
+        // While the main screen is recorded, it waits on the other one.
+        assert_eq!(spot(&two, Some((500, 500)), Some(two[1].work), OWN), Some((2880, 1174)));
+        // Twice as large on a sharp screen.
+        assert_eq!(spot(&one, None, None, (898, 104, 52)), Some((960, 980)));
+        assert_eq!(spot(&[], None, None, OWN), None);
+    }
 
-fn hint(ui: &mut Ui, color: Color32, text: &str) {
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(color)).wrap());
-    });
-}
+    #[test]
+    fn r9_the_bar_stays_where_it_was_put() {
+        let two = [screen("A", 0, 1080, 48), screen("B", 1920, 1200, 0)];
+        assert_eq!(spot(&two, Some((2900, 300)), None, OWN), Some((2900, 300)));
+        // That screen is gone: back to the bottom middle.
+        assert_eq!(spot(&two[..1], Some((2900, 300)), None, OWN), Some((960, 1006)));
+        // Half outside: moved in just enough.
+        assert_eq!(spot(&two[..1], Some((30, 1090)), None, OWN), Some((449, 1032)));
+        assert_eq!(spot(&two[..1], Some((900, 30)), None, OWN), Some((900, 52)));
+        // The hand can go where no screen is.
+        assert_eq!(nearest(&two, (2900, 300), 52), Some((2900, 300)));
+        assert_eq!(nearest(&two, (-40, 1500), 52), Some((0, 1079 + 26)));
+        assert_eq!(nearest(&two, (1930, 1500), 52), Some((1930, 1199 + 26)));
+        assert_eq!(nearest(&[], (1, 1), 52), None);
+        // A screen narrower than the bar.
+        let area = Area { x: 0, y: 0, width: 800, height: 600 };
+        let tiny = [Monitor { area, work: area, ..two[0].clone() }];
+        assert_eq!(spot(&tiny, Some((300, 300)), None, OWN), Some((400, 300)));
+    }
 
-/// Returns true when the user closes it.
-fn message(ui: &mut Ui, color: Color32, text: &str) -> bool {
-    let mut close = false;
-    section(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close = icon_button(ui, Icon::Close, "Close this message").clicked();
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
-                });
-            });
-        });
-    });
-    close
+    #[test]
+    fn corners_are_cut_in_rows() {
+        let all = rows(Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 40.0)), 8.0);
+        let covered: u32 = all.iter().map(|a| a.width * a.height).sum();
+        // A rounded rectangle: the square minus four corners.
+        let exact = 100.0 * 40.0 - (4.0 - std::f32::consts::PI) * 64.0;
+        assert!((covered as f32 - exact).abs() < 12.0, "{covered} instead of {exact}");
+        assert!(all.iter().all(|a| a.x >= 10 && a.y >= 20 && a.x + a.width as i32 <= 110 && a.y + a.height as i32 <= 60));
+    }
+
+    #[test]
+    fn apps_have_readable_names() {
+        let w = |app: &str| WindowInfo { id: 1, title: "A title".into(), app: app.into(), pid: None, area: None };
+        for (app, name) in [("firefox", "Firefox"), ("Google-chrome", "Google chrome"), ("org.gnome.Nautilus", "Nautilus"), ("", "A title"), ("éditeur", "Éditeur")] {
+            assert_eq!(app_name(&w(app)), name);
+        }
+    }
 }

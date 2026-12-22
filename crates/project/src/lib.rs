@@ -4,22 +4,28 @@
 //! My recording.swoomo/
 //!   recording.json       sources, sizes and sections (this crate: `Recording`)
 //!   events.jsonl         cursor, clicks and clock readings (`Event`)
+//!   project.json         how the finished video looks (`Edit`)
 //!   media/               one file per track and section
 //!   cursors/<id>.png     each cursor image once
+//!   cursors/shapes.json  what they mean, such as "text" (`Shape`)
 //! ```
 //!
 //! Times are `CLOCK_MONOTONIC` nanoseconds, passed in by the caller.
 
+mod edit;
 mod events;
 mod recording;
 
+pub use edit::{Color, Edit, Frame};
 pub use events::{Event, EventReader, EventWriter, Track};
 pub use recording::*;
 
 use anyhow::{Context, bail};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use swoomo_cursors::Shape;
 
 pub const EXTENSION: &str = "swoomo";
 const RECORDING: &str = "recording.json";
@@ -73,6 +79,21 @@ impl Project {
 
     pub fn cursor_image(&self, id: u32) -> PathBuf {
         self.dir.join("cursors").join(format!("{id}.png"))
+    }
+
+    /// Shapes of the cursor images, as far as they are known.
+    pub fn save_shapes(&self, shapes: &HashMap<u32, Shape>) -> anyhow::Result<()> {
+        let sorted: BTreeMap<_, _> = shapes.iter().collect();
+        write_atomic(&self.shapes(), &serde_json::to_vec_pretty(&sorted)?)
+    }
+
+    /// None when they were never looked up.
+    pub fn load_shapes(&self) -> Option<HashMap<u32, Shape>> {
+        serde_json::from_slice(&fs::read(self.shapes()).ok()?).ok()
+    }
+
+    fn shapes(&self) -> PathBuf {
+        self.dir.join("cursors/shapes.json")
     }
 
     pub fn save(&self, recording: &Recording) -> anyhow::Result<()> {

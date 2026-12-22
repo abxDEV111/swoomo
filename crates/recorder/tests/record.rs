@@ -77,7 +77,8 @@ fn records_picture_cursor_clicks_and_sound() {
     assert_eq!((rec.state, rec.sections.len()), (State::Finished, 1));
     let pics = &pictures(&p, &rec)[0];
     assert!((145..=156).contains(&pics.len()), "{} pictures in 2.5 s", pics.len());
-    assert!(pics.windows(2).all(|w| w[1].0 == w[0].0 + 1 && w[1].1 > w[0].1), "pictures out of order");
+    let wrong = pics.windows(2).find(|w| w[1].0 != w[0].0 + 1 || w[1].1 <= w[0].1);
+    assert_eq!(wrong, None, "pictures out of order");
     check_sound(&p, &rec);
 
     let events: Vec<Event> = p.events().unwrap().collect();

@@ -7,10 +7,12 @@
 mod h264;
 mod jpeg;
 mod mkv;
+mod yuv;
 
 pub use h264::{H264Decoder, H264Encoder, H264Settings};
 pub use jpeg::{JpegDecoder, JpegEncoder};
-pub use mkv::{MkvReader, MkvWriter};
+pub use mkv::{FrameAt, MkvReader, MkvWriter, TICK_NS};
+pub use yuv::{Yuv, bgrx_to_yuv};
 
 use anyhow::ensure;
 
@@ -70,9 +72,38 @@ pub struct Packet {
     pub data: Vec<u8>,
 }
 
-/// Decodes either codec into BGRx.
+/// A decoded picture, in the form its codec gives.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Frame {
+    Yuv(Yuv),
+    Bgrx(Image),
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self::Bgrx(Image::default())
+    }
+}
+
+impl Frame {
+    pub fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Yuv(p) => (p.width, p.height),
+            Self::Bgrx(p) => (p.width, p.height),
+        }
+    }
+
+    pub fn check(&self) -> anyhow::Result<()> {
+        match self {
+            Self::Yuv(p) => p.check(),
+            Self::Bgrx(p) => p.as_picture().check(),
+        }
+    }
+}
+
+/// Decodes either codec.
 pub enum Decoder {
-    H264(H264Decoder),
+    H264(H264Decoder, Yuv),
     Jpeg(JpegDecoder),
 }
 
@@ -80,15 +111,42 @@ impl Decoder {
     /// `private` is the codec data stored in the recording file.
     pub fn new(codec: Codec, private: &[u8]) -> anyhow::Result<Self> {
         Ok(match codec {
-            Codec::H264 => Self::H264(H264Decoder::new(private)?),
+            Codec::H264 => Self::H264(H264Decoder::new(private)?, Yuv::default()),
             Codec::Jpeg => Self::Jpeg(JpegDecoder::new()?),
         })
     }
 
+    /// Gives BGRx for either codec.
     pub fn decode(&mut self, data: &[u8], out: &mut Image) -> anyhow::Result<()> {
         match self {
-            Self::H264(d) => d.decode(data, out),
+            Self::H264(d, yuv) => {
+                d.decode(data, yuv)?;
+                yuv.to_image(out)
+            }
             Self::Jpeg(d) => d.decode(data, out),
         }
+    }
+
+    /// Faster, because it converts nothing.
+    pub fn decode_frame(&mut self, data: &[u8], out: &mut Frame) -> anyhow::Result<()> {
+        match self {
+            Self::H264(d, _) => {
+                if !matches!(out, Frame::Yuv(_)) {
+                    *out = Frame::Yuv(Yuv::default());
+                }
+                if let Frame::Yuv(p) = out {
+                    d.decode(data, p)?;
+                }
+            }
+            Self::Jpeg(d) => {
+                if !matches!(out, Frame::Bgrx(_)) {
+                    *out = Frame::default();
+                }
+                if let Frame::Bgrx(p) = out {
+                    d.decode(data, p)?;
+                }
+            }
+        }
+        Ok(())
     }
 }

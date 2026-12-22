@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// Timestamps count in tenths of a millisecond.
-const TICK_NS: i64 = 100_000;
+pub const TICK_NS: i64 = 100_000;
 /// Block times are 16-bit offsets from their cluster.
 const MAX_CLUSTER_TICKS: i64 = 30_000;
 const UNKNOWN: [u8; 8] = [1, 255, 255, 255, 255, 255, 255, 255];
@@ -140,10 +140,22 @@ impl MkvWriter {
     }
 }
 
+/// Where a frame lies in its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameAt {
+    /// Nanoseconds since the start of the file.
+    pub t: i64,
+    /// Decoding can start here.
+    pub key: bool,
+    at: u64,
+    cluster: i64,
+}
+
 /// Reads files made by `MkvWriter`, including ones cut short by a crash.
 pub struct MkvReader {
     file: BufReader<File>,
     left: u64,
+    whole: u64,
     cluster: i64,
     pub codec: Codec,
     pub private: Vec<u8>,
@@ -153,11 +165,16 @@ pub struct MkvReader {
 
 impl MkvReader {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
+        Self::with_buffer(path, 1 << 20)
+    }
+
+    fn with_buffer(path: &Path, size: usize) -> anyhow::Result<Self> {
         let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         let left = file.metadata()?.len();
         let mut r = Self {
-            file: BufReader::with_capacity(1 << 20, file),
+            file: BufReader::with_capacity(size, file),
             left,
+            whole: left,
             cluster: 0,
             codec: Codec::Jpeg,
             private: vec![],
@@ -190,6 +207,48 @@ impl MkvReader {
         }
     }
 
+    /// All frames of a file, without reading the pictures.
+    pub fn frames(path: &Path) -> anyhow::Result<Vec<FrameAt>> {
+        // A small buffer, because most of the file is skipped.
+        let mut r = Self::with_buffer(path, 4096)?;
+        let mut out = vec![];
+        loop {
+            let at = r.whole - r.left;
+            let Some((name, len)) = r.header()? else { break };
+            match name {
+                CLUSTER => {}
+                CLUSTER_TIME => {
+                    let Some(d) = r.read(len.min(9))? else { break };
+                    r.cluster = number(Some(&d)) as i64;
+                }
+                _ if len > r.left => break,
+                SIMPLE_BLOCK => {
+                    ensure!(len >= 4, "bad video file");
+                    let Some(d) = r.read(4)? else { break };
+                    out.push(FrameAt { t: r.time(&d)?, key: d[3] & 0x80 != 0, at, cluster: r.cluster });
+                    r.skip(len - 4)?;
+                }
+                _ => r.skip(len)?,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Goes to a frame of this file, so that `next_packet` returns it.
+    pub fn jump(&mut self, to: &FrameAt) -> anyhow::Result<()> {
+        ensure!(to.at <= self.whole, "the video file is cut short");
+        self.file.seek(SeekFrom::Start(to.at))?;
+        (self.left, self.cluster) = (self.whole - to.at, to.cluster);
+        Ok(())
+    }
+
+    /// Time of a block, from its first four bytes.
+    fn time(&self, block: &[u8]) -> anyhow::Result<i64> {
+        let offset = i16::from_be_bytes([block[1], block[2]]);
+        let t = self.cluster.checked_add(offset.into()).and_then(|t| t.checked_mul(TICK_NS));
+        t.context("bad video file")
+    }
+
     /// The next frame, or `None` at the end. A torn last frame counts as the end.
     pub fn next_packet(&mut self) -> anyhow::Result<Option<Packet>> {
         while let Some((name, len)) = self.header()? {
@@ -202,11 +261,9 @@ impl MkvReader {
                 SIMPLE_BLOCK => {
                     let Some(mut d) = self.read(len)? else { break };
                     ensure!(d.len() >= 4, "bad video file");
-                    let offset = i16::from_be_bytes([d[1], d[2]]);
-                    let key = d[3] & 0x80 != 0;
+                    let (t, key) = (self.time(&d)?, d[3] & 0x80 != 0);
                     d.drain(..4);
-                    let t = self.cluster.checked_add(offset.into()).and_then(|t| t.checked_mul(TICK_NS));
-                    return Ok(Some(Packet { t: t.context("bad video file")?, key, data: d }));
+                    return Ok(Some(Packet { t, key, data: d }));
                 }
                 _ if len > self.left => break,
                 _ => self.skip(len)?,

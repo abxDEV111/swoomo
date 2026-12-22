@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use swoomo_audio::ClockReading;
+use swoomo_cursors::{Shape, Themes};
 use swoomo_capture::{Captured, CursorImage, Frame, now_ns};
 use swoomo_project::{Event, EventWriter, Project, Recording, Section, Track};
 
@@ -57,6 +58,8 @@ pub struct Writer {
     /// Cursor image numbers, by backend serial and by content.
     serials: HashMap<u64, u32>,
     images: HashMap<u64, u32>,
+    /// Pointer pictures, whose shapes are looked up at the end.
+    pictures: Vec<(u32, CursorImage)>,
     clocks: HashMap<bool, ClockReading>,
     unsaved: bool,
     /// Complete files that still have to reach the disk.
@@ -64,6 +67,11 @@ pub struct Writer {
     synced: i64,
     /// Length of all finished sections.
     done_ns: i64,
+}
+
+fn find_shapes(pictures: &[(u32, CursorImage)]) -> HashMap<u32, Shape> {
+    let themes = Themes::load(&pictures.iter().map(|(_, p)| (p.width, p.height)).collect());
+    pictures.iter().filter_map(|(id, p)| Some((*id, themes.shape(p.width, p.height, &p.rgba)?))).collect()
 }
 
 impl Writer {
@@ -94,6 +102,7 @@ impl Writer {
             pointer: Pointer::Unknown,
             serials: HashMap::new(),
             images: HashMap::new(),
+            pictures: vec![],
             clocks: HashMap::new(),
             unsaved: false,
             closed: vec![],
@@ -320,6 +329,7 @@ impl Writer {
         let id = *self.images.entry(h.finish()).or_insert(next);
         self.serials.insert(i.serial, id);
         if id == next {
+            self.pictures.push((id, i.clone()));
             let mut png = vec![];
             let mut e = png::Encoder::new(&mut png, i.width, i.height);
             e.set_color(png::ColorType::Rgba);
@@ -378,6 +388,9 @@ impl Writer {
         self.recording.state = swoomo_project::State::Finished;
         // Save even if a track failed: the others are still good.
         self.project.save(&self.recording)?;
+        // Now, because the cursor theme may be another one later. Without
+        // this, opening the project tries again.
+        let _ = self.project.save_shapes(&find_shapes(&self.pictures));
         ended.and(events).and(synced.map_err(Into::into))
     }
 }

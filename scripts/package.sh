@@ -53,6 +53,7 @@ install -m644 packaging/70-swoomo-clicks.rules $tree/usr/share/swoomo/
   echo "scripts/build-ffmpeg.sh. Its source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"
   echo; echo "OpenH264 2.7.0:"; tar xOf .deps/src/openh264.tar.gz --wildcards '*/LICENSE'
   echo; echo "FFmpeg:"; tar xOf .deps/src/ffmpeg.tar.xz --wildcards '*/COPYING.LGPLv2.1'
+  echo; echo "Inter, the typeface inside swoomo-app:"; cat apps/desktop/assets/Inter-OFL.txt
 } >$tree/usr/share/doc/swoomo/copyright
 
 for f in $lib/*; do

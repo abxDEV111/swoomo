@@ -1,13 +1,23 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use swoomo_audio::{RATE, WavReader, WavWriter};
 use swoomo_capture::{Fake, read_marker};
-use swoomo_export::{FPS, export};
+use swoomo_cursors::{Shape, Style, draw};
+use swoomo_export::{Look, Movie, Quality, Settings};
+use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, MkvReader, MkvWriter, Packet};
-use swoomo_project::{Backend, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track};
+use swoomo_project::{Backend, ClickSource, Edit, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track};
 use swoomo_recorder::{DEFAULT_MIN_FREE, Options, Recorder, Sound};
+
+const FPS: i64 = 60;
+
+/// The recording as it is.
+fn export(p: &Project, out: &Path, progress: impl FnMut(f64) -> bool) -> anyhow::Result<()> {
+    swoomo_export::export(p, &Edit::plain(), &Settings::plain(), out, progress)
+}
 
 /// An export uses every core, which would slow down a recording beside it.
 static ALONE: Mutex<()> = Mutex::new(());
@@ -35,6 +45,34 @@ fn play(mp4: &Path, dir: &Path) -> (Vec<u8>, Vec<i16>) {
     let n = w.read(&mut sound).unwrap();
     sound.truncate(n);
     (std::fs::read(raw).unwrap(), sound)
+}
+
+/// Plays a video and gives its pictures one by one, with their number.
+/// Returns how many there were.
+fn each_picture(mp4: &Path, size: (usize, usize), mut see: impl FnMut(usize, &[u8])) -> usize {
+    let ffmpeg: PathBuf = [env!("CARGO_MANIFEST_DIR"), "../../.deps/sw/bin/ffmpeg"].iter().collect();
+    let mut c = Command::new(ffmpeg)
+        .args(["-nostdin", "-loglevel", "error", "-i"])
+        .arg(mp4)
+        .args(["-map", "0:v", "-fps_mode", "passthrough", "-pix_fmt", "bgra", "-f", "rawvideo", "pipe:1"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = c.stdout.take().unwrap();
+    let bytes = size.0 * size.1 * 4;
+    let (mut frame, mut count) = (vec![], 0);
+    let rest = loop {
+        frame.clear();
+        let got = (&mut out).take(bytes as u64).read_to_end(&mut frame).unwrap();
+        if got < bytes {
+            break got;
+        }
+        see(count, &frame);
+        count += 1;
+    };
+    assert!(c.wait().unwrap().success());
+    assert_eq!(rest, 0, "the video has another size");
+    count
 }
 
 fn source(crop: Option<Rect>) -> Source {
@@ -96,7 +134,7 @@ fn pauses_are_joined_and_the_pointer_is_where_it_was() {
     })
     .unwrap();
     assert!(seen.is_sorted() && seen[0] == 0.0 && seen[seen.len() - 1] == 1.0);
-    assert!(std::fs::read_dir(p.dir().join("cache")).unwrap().next().is_none(), "unfinished files were left behind");
+    assert!(std::fs::read_dir(p.dir().join(".cache")).unwrap().next().is_none(), "unfinished files were left behind");
 
     let (video, sound) = play(&out, dir.path());
     let length: i64 = rec.sections.iter().map(|s| s.end_ns.unwrap() - s.start_ns).sum();
@@ -192,7 +230,7 @@ fn an_area_is_cut_and_a_new_size_is_fitted() {
     let out = dir.path().join("no.mp4");
     let e = export(&p, &out, |v| v < 0.3).unwrap_err();
     assert!(e.to_string().contains("cancelled") && !out.exists());
-    assert!(std::fs::read_dir(p.dir().join("cache")).unwrap().next().is_none());
+    assert!(std::fs::read_dir(p.dir().join(".cache")).unwrap().next().is_none());
 }
 
 /// Flashes and beeps at the same moments, with a sound card that runs fast.
@@ -276,4 +314,182 @@ fn flash_and_beep_stay_together() {
     println!("{all:.1?}");
     println!("beep against flash: at most {worst:.1} ms, at the end {:.1} ms", off(flashes.len() - 1));
     assert!(worst < 10.0, "{all:?}");
+
+    // Trimmed, across the end of the first section: flashes at 147, 150 and
+    // 153 s, and each beep still with its flash.
+    let out = dir.path().join("cut.mp4");
+    let edit = Edit { trim: Some((146_500_000_000, 154_000_000_000)), ..Edit::plain() };
+    swoomo_export::export(&p, &edit, &Settings::plain(), &out, |_| true).unwrap();
+    let (video, sound) = play(&out, dir.path());
+    let bright: Vec<bool> = video.as_chunks::<{ 64 * 64 * 4 }>().0.iter().map(|f| f[1] > 127).collect();
+    let flashes: Vec<usize> = (1..bright.len()).filter(|&i| bright[i] && !bright[i - 1]).collect();
+    assert_eq!((bright.len(), &flashes[..]), (450, &[30, 210, 390][..]));
+    assert!((sound.len() as i64 / 2 - 360_000).abs() < 1100, "{}", sound.len() / 2);
+    let beep = (0..sound.len() / 2).find(|i| sound[i * 2].abs() > 3000).unwrap() as f64 / f64::from(RATE);
+    assert!((beep - 0.5).abs() < 0.010, "{beep}");
+}
+
+/// Z1, C1, C2, L2: a made-up recording in which a green square marks the true
+/// place of every click. In the finished video, zoomed and smoothed, the
+/// pointer's tip must be in the middle of that square.
+#[test]
+fn the_pointer_hits_every_click_in_the_finished_video() {
+    const SQUARE: usize = 60;
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "Clicks").unwrap();
+    let (w, h) = (1280usize, 720usize);
+    let start_ns = 7_000_000_000i64;
+    // Clicks near corners, close together, and far apart in a short time.
+    let clicks: [(i64, f32, f32); 6] = [(1500, 100.0, 90.0), (1900, 260.0, 140.0), (3000, 1190.0, 640.0), (6000, 640.0, 360.0), (6400, 660.0, 380.0), (8000, 90.0, 620.0)];
+    let mut rec = Recording::new(Backend::Fake, source(None), start_ns);
+    rec.clicks = ClickSource::X11;
+    rec.state = State::Finished;
+    rec.sections.push(Section { start_ns, end_ns: Some(start_ns + 10_000_000_000), width: 1280, height: 720, screen: "a.mkv".into(), microphone: None, system: None });
+    p.save(&rec).unwrap();
+
+    let mut e = H264Encoder::new(H264Settings { width: 1280, height: 720, fps: 60.0, qp: 20, threads: 4, careful: false }).unwrap();
+    let mut file: Option<MkvWriter> = None;
+    // Each square shows for a while around its click.
+    for (i, &(_, x, y)) in clicks.iter().enumerate() {
+        let from = if i == 0 { 0 } else { (clicks[i - 1].0 + clicks[i].0) / 2 };
+        let mut img = Image { data: [60, 30, 30, 0].repeat(w * h), width: 1280, height: 720 };
+        for row in 0..SQUARE {
+            let at = ((y as usize - SQUARE / 2 + row) * w + x as usize - SQUARE / 2) * 4;
+            img.data[at..at + SQUARE * 4].copy_from_slice(&[40, 200, 40, 0].repeat(SQUARE));
+        }
+        let (data, key) = e.encode(&img.as_picture(), from * 1_000_000).unwrap();
+        let f = file.get_or_insert_with(|| MkvWriter::create(&p.media("a.mkv").unwrap(), Codec::H264, e.private(), 1280, 720).unwrap());
+        f.write(&Packet { t: from * 1_000_000, key, data }).unwrap();
+    }
+    file.unwrap().finish(10_000_000_000).unwrap();
+
+    // The pointer swings past each click on a shaky curve.
+    let mut events = p.event_writer().unwrap();
+    events.write(&Event::CursorImage { image: 1, width: 16, height: 16, hot_x: 0, hot_y: 0 }).unwrap();
+    let mut png = png::Encoder::new(std::fs::File::create(p.cursor_image(1)).unwrap(), 16, 16);
+    png.set_color(png::ColorType::Rgba);
+    png.write_header().unwrap().write_image_data(&[255; 16 * 16 * 4]).unwrap();
+    let place = |ms: f32| {
+        let n = clicks.partition_point(|c| (c.0 as f32) <= ms);
+        let (a, b) = (clicks[n.max(1) - 1], clicks[n.min(clicks.len() - 1)]);
+        let part = if a.0 == b.0 { 0.0 } else { (ms - a.0 as f32) / (b.0 - a.0) as f32 };
+        let swing = (part * std::f32::consts::PI).sin() * 60.0;
+        (a.1 + (b.1 - a.1) * part + swing, a.2 + (b.2 - a.2) * part - swing)
+    };
+    for i in 0..1000 {
+        let (x, y) = place(i as f32 * 10.0);
+        events.write(&Event::Cursor { t: start_ns + i * 10_000_000, x, y, image: 1 }).unwrap();
+        for c in clicks.iter().filter(|c| c.0 == i * 10) {
+            events.write(&Event::Click { t: start_ns + c.0 * 1_000_000, button: 1 }).unwrap();
+        }
+    }
+    events.sync().unwrap();
+
+    // Jumping step by step ends at the same picture as going there at once.
+    let movie = Movie::open(&p).unwrap();
+    let (mut steps, mut direct) = (movie.player(), movie.player());
+    for ms in [9000, 200, 3500, 2900] {
+        let (t, mut tries) = (ms * 1_000_000, 1);
+        while !steps.approach(t, 1).unwrap().2 {
+            tries += 1;
+        }
+        assert!(tries <= clicks.len(), "it does not arrive");
+        let (a, b) = (steps.show(t).unwrap(), direct.show(t).unwrap());
+        assert!(!a.1 && a.0 == b.0, "{ms} ms");
+    }
+
+    // Left, top and width of everything in a colour.
+    let find = |frame: &[u8], size: (usize, usize), color: &dyn Fn(&[u8]) -> bool| {
+        let (mut left, mut top, mut right) = (usize::MAX, usize::MAX, 0);
+        for (i, _) in frame.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| color(&p[..])) {
+            (left, top, right) = (left.min(i % size.0), top.min(i / size.0), right.max(i % size.0));
+        }
+        (left as f32, top as f32, right as f32 + 1.0 - left as f32)
+    };
+    let edit = Edit { cursor: Smoothing::Smooth, cursor_style: Style::Recorded, ..Edit::default() };
+    for (lines, fps) in [(1080, 60), (720, 30)] {
+        let settings = Settings { lines: Some(lines), fps, quality: Quality::High };
+        let out = dir.path().join(format!("{lines}.mp4"));
+        swoomo_export::export(&p, &edit, &settings, &out, |_| true).unwrap();
+        let size = (lines as usize * 16 / 9, lines as usize);
+        let (mut worst, mut seen) = (0f32, 0);
+        let frames = each_picture(&out, size, |n, frame| {
+            let Some((t, ..)) = clicks.iter().find(|c| c.0 * i64::from(fps) == n as i64 * 1000) else { return };
+            let square = find(frame, size, &|p| p[1] > 120 && p[0] < 110 && p[2] < 110);
+            let tip = find(frame, size, &|p| p.iter().take(3).all(|v| *v > 200));
+            // Shown larger than recorded: zoomed in.
+            let scale = square.2 / SQUARE as f32;
+            let plain = lines as f32 / 720.0;
+            assert!(scale > plain * 1.2, "not zoomed in at {t} ms: {scale}");
+            let middle = square.2 / 2.0;
+            let off = (tip.0 - square.0 - middle).abs().max((tip.1 - square.1 - middle).abs());
+            worst = worst.max(off);
+            seen += 1;
+        });
+        assert_eq!((frames, seen), (10 * fps as usize, clicks.len()));
+        println!("{lines} lines, {fps} fps: the pointer is at most {worst:.1} pixels off at a click");
+        assert!(worst <= 2.0, "{worst}");
+    }
+}
+
+/// C3 and C6: the illustration follows the shape of the real pointer, calmly.
+#[test]
+fn c3_the_illustration_follows_the_real_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "Shapes").unwrap();
+    let mut rec = Recording::new(Backend::Fake, source(None), 0);
+    (rec.clicks, rec.state) = (ClickSource::X11, State::Finished);
+    rec.sections.push(Section { start_ns: 0, end_ns: Some(6_000_000_000), width: 1920, height: 1080, screen: "a.mkv".into(), microphone: None, system: None });
+    p.save(&rec).unwrap();
+    let mut events = p.event_writer().unwrap();
+    for image in 1..=5 {
+        events.write(&Event::CursorImage { image, width: 24, height: 24, hot_x: 0, hot_y: 0 }).unwrap();
+        let mut png = png::Encoder::new(std::fs::File::create(p.cursor_image(image)).unwrap(), 24, 24);
+        png.set_color(png::ColorType::Rgba);
+        png.write_header().unwrap().write_image_data(&[image as u8 * 40; 24 * 24 * 4]).unwrap();
+    }
+    // Number 4 is a pointer that only one app has, and 5 waits.
+    p.save_shapes(&[(1, Shape::Arrow), (2, Shape::Text), (3, Shape::ResizeH), (5, Shape::Wait)].into()).unwrap();
+    // Crossing an edge shows the resize arrows for 50 ms at 2 seconds.
+    for (ms, image) in [(0, 1), (1000, 2), (2000, 3), (2050, 1), (3000, 3), (4000, 4), (5000, 5)] {
+        events.write(&Event::Cursor { t: ms * 1_000_000, x: 900.0, y: 500.0, image }).unwrap();
+    }
+    events.write(&Event::Click { t: 1_500_000_000, button: 1 }).unwrap();
+    events.sync().unwrap();
+    drop(events);
+
+    let movie = Movie::open(&p).unwrap();
+    let size = (1920, 1080);
+    for style in Style::ALL.into_iter().filter(|s| *s != Style::Recorded) {
+        let look = Look::new(&movie, &Edit { cursor_style: style, auto_zoom: false, frame: None, cursor_size: 2.0, ..Edit::default() }).unwrap();
+        let cursors = look.cursors(size);
+        let at = |ms: i64| look.scene(ms * 1_000_000, size).cursor.unwrap();
+        for (ms, shape) in [(500, Shape::Arrow), (1900, Shape::Text), (2020, Shape::Text), (2100, Shape::Arrow), (3500, Shape::ResizeH)] {
+            let c = at(ms);
+            assert_eq!(cursors[c.image].rgba, draw(shape, style, 2.0, 0).unwrap().rgba, "{style:?} at {ms} ms");
+            assert!((c.scale - 1.0).abs() < 0.001, "drawn in its final size, so it is sharp");
+        }
+        assert_eq!(cursors[at(4500).image].rgba, [160; 24 * 24 * 4], "an unknown pointer stays as it was");
+        assert_ne!(at(5100).image, at(5200).image, "it turns while waiting");
+        assert!(at(1500).scale < 0.85, "it dips with a click");
+    }
+    let look = Look::new(&movie, &Edit::plain()).unwrap();
+    assert_eq!(look.cursors(size)[look.scene(1_500_000_000, size).cursor.unwrap().image].rgba, [80; 24 * 24 * 4]);
+}
+
+/// X1: every size, rate and shape can be saved.
+#[test]
+fn sizes_and_shapes() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    // A tall window with odd sizes.
+    let p = record(dir.path(), Fake { width: 201, height: 333, ..Fake::default() }, None, &[400]);
+    for (lines, fps, want) in [(Some(720), 24, (720, 1196)), (None, 60, (200, 332)), (Some(2160), 30, (2160, 3586))] {
+        let out = dir.path().join("s.mp4");
+        let _ = std::fs::remove_file(&out);
+        swoomo_export::export(&p, &Edit::default(), &Settings { lines, fps, quality: Quality::Small }, &out, |_| true).unwrap();
+        let frames = each_picture(&out, want, |_, _| {});
+        assert!((1..=60).contains(&frames), "{frames}");
+    }
 }
