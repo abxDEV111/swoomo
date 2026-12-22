@@ -1,0 +1,12 @@
+[package]
+name = "x11-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+spike-common.workspace = true
+rustix.workspace = true
+x11rb = { version = "0.14", features = ["shm", "xfixes", "xinput"] }

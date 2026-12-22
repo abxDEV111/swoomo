@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["spikes/common", "spikes/test-target", "spikes/x11-capture", "spikes/virtual-input", "spikes/portal-capture", "spikes/input-reader", "spikes/preview"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+rustix = { version = "1", features = ["time", "fs", "mm"] }
+spike-common = { path = "spikes/common" }

@@ -1,0 +1,12 @@
+{
+  "productName": "swoomo-preview-spike",
+  "version": "0.0.0",
+  "identifier": "dev.swoomo.previewspike",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "security": { "csp": null },
+    "windows": [{ "title": "Swoomo preview spike", "width": 1320, "height": 860 }]
+  },
+  "bundle": { "active": false }
+}

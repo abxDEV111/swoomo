@@ -1,0 +1,13 @@
+[package]
+name = "input-reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+
+[dependencies]
+anyhow.workspace = true
+spike-common.workspace = true
+input = { version = "0.10", default-features = false }
+libc = "0.2"
