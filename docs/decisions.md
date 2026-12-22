@@ -11,7 +11,7 @@ Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.
 | Restore token | **Pass**: later runs answered in 0.02 to 0.03 s, without the picker |
 | Clicks on Wayland | **Pass**: 20 virtual mouse clicks, 20 virtual taps and 158 scored real clicks, nearly all touchpad taps. Clocks agree within 7.7 ms (limit 16.7 ms) after removing the measured display delay |
 | X11 capture | **Pass** on GNOME 42 X11: 59.9 fps, 0.25% of 60 fps slots without a new picture, cursor within 0.92 px, 40 of 40 virtual clicks, clocks within 10.3 ms |
-| Preview in Tauri | **Pass** on GNOME Wayland with AMD: 56.5 fps for 60 s. Also 56.9 fps in a 15 s run on X11. NVIDIA and Intel untested |
+| Preview inside the app window | **Pass** on GNOME 42 with AMD, natively with `egui`: 60.1 fps on X11 and 59.7 fps on Wayland. NVIDIA and Intel untested |
 | Licences | **Pass**: `cargo deny check licenses` reports `licenses ok` (22 December 2026) |
 
 The recording target drew 59.5 fps over 64 s, so it is fast enough for these checks.
@@ -57,9 +57,44 @@ How the last two runs were scored with `spikes/compare.py`:
 | GNOME 42 X11 | XFixes | **Works** (22 December 2026) |
 | KDE, Sway, Hyprland, Xfce, COSMIC | See `plan.md` | Untested |
 
-## Preview route
+## Interface: native `egui` instead of Tauri
 
-Chosen: route 1 of `plan.md`, raw frames to a WebGL canvas, sent as NV12 (4:2:0 YUV) through Tauri's binary IPC with three requests in flight.
+Owner decision, 22 December 2026: the app must run on old distributions, so Tauri is dropped. It needs WebKitGTK 4.1, which old systems lack.
+
+Command: `native-ui 15` and `native-ui 12`, a 1920 px wide "Dark studio" editor mock-up with a live 1280x720 preview, on X11.
+
+| Version | Shown fps | CPU, share of one core |
+| --- | --- | --- |
+| Tauri (15 s, X11) | 56.9 | 255% |
+| Tauri (60 s, Wayland) | 56.5 | 217% |
+| **egui with wgpu on Vulkan (12 to 15 s)** | **60.1** | **22 to 24%** |
+| egui with wgpu on Vulkan (three 8 s runs, Wayland) | 59.7 | 22 to 23% |
+| egui with wgpu on OpenGL (15 s) | 60.1 | 26% |
+| egui with plain OpenGL (12 s) | 60.0 | 15% |
+
+The Tauri page had only a slider and a button around the preview, so the native window did more work for less.
+
+**A covered window stops drawing on Wayland.** The first Wayland run froze for 6.0 s. Covering the window with a second one on purpose gave a 4.9 s gap, for as long as it was covered. So recording, timers and shortcuts must run on their own threads and never depend on the window's drawing loop.
+
+One binary, built for glibc 2.17, tested with `spikes/native-ui/old-distros.sh`. These are containers with a virtual screen and software graphics, not real old PCs:
+
+| System | glibc | Result |
+| --- | --- | --- |
+| CentOS 7 | 2.17 | **Opens and draws** with plain OpenGL |
+| Ubuntu 18.04 | 2.27 | **Opens and draws** with plain OpenGL |
+| Debian 10 | 2.28 | **Opens and draws** with plain OpenGL |
+| Ubuntu 16.04 | 2.23 | **Fails**: its libxcb lacks `xcb_send_request_with_fds64`. Shipping a newer libxcb may fix it; untested |
+
+- `wgpu` failed on CentOS 7 and Ubuntu 18.04 with software graphics, and ran at 1.3 fps on Debian 10. Plain OpenGL gave 15 to 20 fps on all three.
+- Mesa 18.3 sends a stale GLX error that the window library treats as fatal. The app must ignore that one error.
+- Only the interface was tested on old systems. Recording, sound and export there are untested.
+- The plain OpenGL preview has square corners for now.
+
+## Earlier Tauri measurements (dropped)
+
+The test program is in commit `bd2fbeb`, under `spikes/preview`.
+
+Chosen at the time: route 1 of `plan.md`, raw frames to a WebGL canvas, sent as NV12 (4:2:0 YUV) through Tauri's binary IPC with three requests in flight.
 
 Command: `preview ipc 60 yuv`. Frames are 1280×720, rendered by wgpu 31 on Vulkan.
 
@@ -77,7 +112,6 @@ Command: `preview ipc 60 yuv`. Frames are 1280×720, rendered by wgpu 31 on Vulk
 - The first two rows were measured while the machine was still busy after a build.
 - Limit: the copy from Rust to the page, not wgpu or WebGL. A thread profile shows the time in WebKit's message threads and the two main threads.
 - IPC was chosen over the WebSocket because it opens no network port and responds faster.
-- **Concern:** about 2.2 cores for a 720p preview is heavy for laptops. Before Phase 3, look at sending frames only when the picture changes, and at route 2 (a GTK OpenGL area).
 - The slider test sets the value from script. Real pointer events were seen in one run only: 147 events, p95 18 ms, max 33 ms.
 - NV12 conversion is covered by a test that compares it with the RGBA picture. Nobody has checked the window's colours by eye yet.
 
@@ -85,13 +119,12 @@ Command: `preview ipc 60 yuv`. Frames are 1280×720, rendered by wgpu 31 on Vulk
 
 - **GNOME 42 on Wayland stays supported at about 38 fps** (owner, 22 December 2026). The app says so clearly and suggests an X11 session for 60 fps, which passed. A newer GNOME must be tested for 60 fps before Phase 1.
 
-- **No `pipewire` crate version builds here.** Versions 0.7, 0.8, 0.9 and 0.10 all fail against libpipewire 0.3.48, in `libspa`. `spikes/portal-capture` uses a small C shim over the system library instead. This affects Phase 1: `plan.md` lists `pipewire` 0.10 and also names Ubuntu 22.04 as the oldest target.
+- **No `pipewire` crate version builds here.** Versions 0.7, 0.8, 0.9 and 0.10 all fail against libpipewire 0.3.48, in `libspa`. `spikes/portal-capture` uses a small C shim over the system library instead. This affects Phase 1: the real one needs a layer that loads libpipewire at runtime, for old systems.
 
 - The test target draws its frame number and click count into the picture. Capture programs read them back, so missed frames and click delay are measured directly.
 - GNOME 42 uses DMA-BUF only if the app offers the implicit modifier (`DRM_FORMAT_MOD_INVALID`) as mandatory.
 - Input devices are tracked by path and discovery time, because a new device can reuse the path of an unplugged one.
 - `virtual-input` is a separate program from the click reader, so it builds without libinput.
-- `tauri` is pinned to `~2.13`: a plain search for the crate shows a 3.0 alpha.
 
 ## Open before Phase 1
 

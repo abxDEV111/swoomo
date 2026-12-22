@@ -1,6 +1,6 @@
 # Swoomo
 
-Linux screen recorder with smooth automatic zooms. Rust and Tauri 2. The full brief is `plan.md`; measured results and decisions are in `docs/decisions.md`.
+Linux screen recorder with smooth automatic zooms. Rust with a native `egui` interface (no Tauri or web view). The full brief is `plan.md`; measured results and decisions are in `docs/decisions.md`.
 
 ## Rules
 
@@ -11,6 +11,7 @@ Linux screen recorder with smooth automatic zooms. Rust and Tauri 2. The full br
 - Never assume a desktop supports something. Ask at runtime and use the fallback in `plan.md`.
 - Licence is `MIT OR Apache-2.0`. No GPL or AGPL dependencies. Do not copy code from Recordly or Cap.
 - Never record typed characters. Input tests handle pointer devices only.
+- Must run on old distributions: build for glibc 2.17, and load libpipewire, libinput and similar at runtime.
 - All timestamps are `CLOCK_MONOTONIC` nanoseconds.
 - Use feature IDs from `plan.md` (R3, Z1) in commit messages and tests.
 

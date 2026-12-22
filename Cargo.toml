@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["spikes/common", "spikes/test-target", "spikes/x11-capture", "spikes/virtual-input", "spikes/portal-capture", "spikes/input-reader", "spikes/preview"]
+members = ["spikes/common", "spikes/test-target", "spikes/x11-capture", "spikes/virtual-input", "spikes/portal-capture", "spikes/input-reader", "spikes/native-ui"]
 
 [workspace.package]
 version = "0.0.0"

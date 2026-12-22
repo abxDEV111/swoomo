@@ -8,3 +8,8 @@ allow = [
   "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "0BSD", "CC0-1.0",
   "BSL-1.0", "Unicode-3.0", "MPL-2.0", "Unlicense",
 ]
+
+# egui's built-in fonts. These licences cover fonts only.
+[[licenses.exceptions]]
+crate = "epaint_default_fonts"
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
