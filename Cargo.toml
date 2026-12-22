@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["spikes/common", "spikes/test-target", "spikes/x11-capture", "spikes/virtual-input", "spikes/portal-capture", "spikes/input-reader", "spikes/native-ui"]
+members = ["apps/desktop", "crates/project", "crates/audio", "crates/media", "crates/capture", "crates/recorder", "crates/export", "crates/control", "crates/cli", "crates/input-helper", "spikes/common", "spikes/test-target", "spikes/x11-capture", "spikes/virtual-input", "spikes/portal-capture", "spikes/input-reader", "spikes/native-ui", "spikes/recording-check", "spikes/sync-check"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -12,3 +12,10 @@ publish = false
 anyhow = "1"
 rustix = { version = "1", features = ["time", "fs", "mm"] }
 spike-common = { path = "spikes/common" }
+
+[profile.dev]
+opt-level = 1
+
+# Unoptimised, the sound crate cannot keep up with the microphone.
+[profile.dev.package."*"]
+opt-level = 2

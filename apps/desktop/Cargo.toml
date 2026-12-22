@@ -1,0 +1,32 @@
+[package]
+name = "swoomo-desktop"
+description = "Swoomo's window: the recording bar, area picker and setup page"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "swoomo-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+ashpd = { version = "0.14", features = ["global_shortcuts"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "system_fonts", "wgpu", "glow", "wayland", "x11"] }
+futures-util = "0.3"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+swoomo-audio = { path = "../../crates/audio" }
+swoomo-capture = { path = "../../crates/capture" }
+swoomo-control = { path = "../../crates/control" }
+swoomo-export = { path = "../../crates/export" }
+swoomo-project = { path = "../../crates/project" }
+tokio = { version = "1", features = ["rt"] }
+winit = "0.30"
+x11rb = "0.14"
+zbus = "6"
+
+[dev-dependencies]
+tempfile = "3"

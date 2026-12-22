@@ -1,0 +1,16 @@
+[package]
+name = "swoomo-media"
+description = "Video encoders, decoders and the recording file format"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+openh264-sys2 = "0.9"
+turbojpeg = "1.6"
+yuv = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

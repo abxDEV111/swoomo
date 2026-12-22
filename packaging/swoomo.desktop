@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Swoomo
+GenericName=Screen Recorder
+Comment=Record your screen, a window or an area
+Exec=swoomo-app
+Icon=swoomo
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=screen;record;capture;screencast;video;zoom;
+StartupNotify=true
+StartupWMClass=swoomo
+Actions=record;
+
+[Desktop Action record]
+Name=Start or Stop Recording
+Exec=swoomo-app --record

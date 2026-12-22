@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Installs the packages inside old distributions, opens the app there, records
+# the screen and sound, and saves an MP4. Each has its own invisible screen and
+# silent sound server. Run scripts/package.sh first.
+#
+# Usage: scripts/old-systems.sh [image...]     results: target/old-systems/
+set -eu
+if [ "${1:-}" != --inside ]; then
+  cd "$(dirname "$0")/.."
+  out=$PWD/target/old-systems; mkdir -p "$out"
+  [ $# -gt 0 ] || set -- centos:7 ubuntu:16.04 ubuntu:18.04 debian:10
+  jobs=()
+  for image in "$@"; do
+    docker run --rm --cpus 3 -m 3g --shm-size 512m -v "$PWD/target/package:/package:ro" -v "$PWD/scripts/old-systems.sh:/run.sh:ro" \
+      -v "$out:/out" -e OWNER="$(id -u):$(id -g)" "$image" bash /run.sh --inside & jobs+=($!)
+  done
+  failed=0
+  for j in "${jobs[@]}"; do wait "$j" || failed=1; done
+  for image in "$@"; do
+    name=${image/:/-}; f=$out/$name.mp4
+    [ -s "$f" ] || { echo "FAIL  $name: no MP4"; failed=1; continue; }
+    .deps/sw/bin/ffmpeg -v error -y -ss 2 -i "$f" -frames:v 1 "$out/$name.png"
+    streams=$(.deps/sw/bin/ffprobe -v error -show_entries stream=codec_name,width,height,duration -of csv=p=0 "$f" | tr '\n' ' ')
+    volume=$(ffmpeg -hide_banner -i "$f" -af volumedetect -vn -f null - 2>&1 | sed -n 's/.*mean_volume: //p')
+    echo "PASS  $name: $streams sound $volume"
+  done
+  exit $failed
+fi
+
+. /etc/os-release; name=$ID-$VERSION_ID
+trap 'chown -R "$OWNER" /out' EXIT
+say() { sed "s/^/[$name] /"; }
+fail() { echo "failed: $1" | say; tail -15 "$2" | say; exit 1; }
+appimage() {
+  cd /opt && /package/Swoomo-*.AppImage --appimage-extract >/tmp/i.log 2>&1 || fail AppImage /tmp/i.log
+  swoomo() { /opt/squashfs-root/AppRun "$@"; }; app() { /opt/squashfs-root/AppRun; }; helper=/opt/squashfs-root/usr/lib/swoomo/swoomo-input
+}
+export DEBIAN_FRONTEND=noninteractive
+if [ "$name" = ubuntu-16.04 ]; then
+  { apt-get update -qq && apt-get install -y -qq --no-install-recommends xvfb libgl1-mesa-dri libgl1-mesa-glx libegl1-mesa libxkbcommon-x11-0 \
+    libxcursor1 libxi6 libxrandr2 libx11-xcb1 fontconfig fonts-dejavu-core pulseaudio libinput10 dbus; } >/tmp/i.log 2>&1 || fail install /tmp/i.log
+  appimage
+elif command -v yum >/dev/null; then
+  sed -i 's/^mirrorlist/#&/; s|^#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/*.repo
+  yum -y -q install xorg-x11-server-Xvfb mesa-dri-drivers mesa-libEGL mesa-libGLES libxkbcommon-x11 libXcursor libXi libXrandr \
+    fontconfig dejavu-sans-fonts pulseaudio libinput dbus >/tmp/i.log 2>&1 || fail install /tmp/i.log
+  appimage
+else
+  [ "$name" != debian-10 ] || sed -i 's|deb.debian.org|archive.debian.org|; s|security.debian.org|archive.debian.org|; /-updates/d' /etc/apt/sources.list
+  # The package itself must name every library it needs.
+  { apt-get update -qq && apt-get install -y -qq --no-install-recommends /package/swoomo_*.deb; } >/tmp/i.log 2>&1 || fail "installing the .deb" /tmp/i.log
+  apt-get install -y -qq --no-install-recommends xvfb libgl1-mesa-dri fonts-dejavu-core pulseaudio libinput10 dbus >/tmp/i.log 2>&1 || fail install /tmp/i.log
+  swoomo() { command swoomo "$@"; }; app() { swoomo-app; }; helper=/usr/lib/swoomo/swoomo-input
+fi
+export HOME=/root/home XDG_RUNTIME_DIR=/run/user/0 DISPLAY=:9 PULSE_SERVER=unix:/run/user/0/pulse.sock
+mkdir -p $HOME $XDG_RUNTIME_DIR; chmod 700 $XDG_RUNTIME_DIR; mkdir -p /tmp/.X11-unix
+Xvfb :9 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+# A quiet tone, so there is something to record.
+pulseaudio -n --exit-idle-time=-1 --use-pid-file=no --disable-shm=yes -L 'module-null-sink sink_name=silent' \
+  -L "module-native-protocol-unix auth-anonymous=1 socket=$XDG_RUNTIME_DIR/pulse.sock" -L 'module-sine frequency=440' >/tmp/pulse.log 2>&1 &
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+dbus-daemon --session --address=$DBUS_SESSION_BUS_ADDRESS --nofork --nopidfile >/dev/null 2>&1 &
+sleep 2
+{ timeout 2 $helper </dev/null 2>&1 | head -2 || true; } | sed 's/^/click helper: /' | say
+app >/tmp/app.log 2>&1 & sleep 6
+kill -0 $! || fail "opening the app" /tmp/app.log
+echo "the app is open" | say
+swoomo record --name "$name" --mic --system --seconds 6 >/tmp/r.log 2>&1 || fail recording /tmp/r.log
+say </tmp/r.log
+swoomo info "$HOME/Videos/Swoomo/$name.swoomo" | say
+swoomo export "$HOME/Videos/Swoomo/$name.swoomo" "/out/$name.mp4" --force >/tmp/e.log 2>&1 || fail export /tmp/e.log
+# The same, started from the app itself: it hides, records and shows the result.
+swoomo record toggle >/dev/null; sleep 8; swoomo status | grep -E 'state|seconds' | tr -d '\n' | say; echo
+swoomo record toggle >/dev/null; sleep 3; ls "$HOME/Videos/Swoomo" | say
+if [ -e /usr/bin/swoomo ]; then dpkg -r swoomo >/dev/null 2>&1; echo "left after removal: $(find / -xdev -name '*swoomo*' -not -path '/proc/*' -not -path '/root/home/*' -not -path '/run/*' -not -path '/out/*' -not -path '/package/*' 2>/dev/null | tr '\n' ' ')" | say; fi

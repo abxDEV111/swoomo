@@ -1,0 +1,254 @@
+mod record;
+
+use anyhow::{Context, bail};
+use lexopt::prelude::*;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use swoomo_capture::x11;
+use swoomo_control::{Who, default_folder, program, running, send};
+use swoomo_project::{Project, Rect};
+
+const HELP: &str = "\
+Swoomo, a screen recorder with smooth zooms
+
+  swoomo sources                 list screens, windows and microphones
+  swoomo record [options]        record until Ctrl+C or `swoomo stop`
+      --monitor NAME             a screen (X11; default: the main one)
+      --window ID                a window (X11)
+      --pick-window              a window, chosen in the desktop's own dialog (Wayland)
+      --ask                      choose again, instead of the last source (Wayland)
+      --area X,Y,WIDTH,HEIGHT    part of the screen
+      --mic, --mic-name NAME     also record a microphone
+      --system                   also record desktop sound
+      --seconds N                stop after N seconds
+      --delay N                  wait N seconds first
+      --folder PATH, --name TEXT where to save
+  swoomo record toggle           start with the app's last settings, or stop
+  swoomo pause | resume | toggle | stop | discard | status
+  swoomo export PROJECT [FILE.mp4]
+                                 save a plain MP4, without zooms (--force: replace)
+  swoomo recover [PATH]          repair recordings after a crash
+  swoomo info PROJECT            show what a project contains
+";
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("swoomo: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
+    let mut args = lexopt::Parser::from_env();
+    let command = match args.next()? {
+        Some(Value(v)) => v.string()?,
+        None | Some(Short('h') | Long("help")) => {
+            print!("{HELP}");
+            return Ok(());
+        }
+        Some(Long("version")) => {
+            println!("swoomo {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(a) => return Err(a.unexpected().into()),
+    };
+    match command.as_str() {
+        "record" => {
+            // One word instead of options: for shortcuts.
+            if args.raw_args()?.peek().is_some_and(|a| a == "toggle") {
+                return toggle();
+            }
+            return record::record(record_args(args)?);
+        }
+        "export" => return export(args),
+        "recover" => return recover(path(args)?),
+        "info" => return info(&path(args)?.context("which project?")?),
+        _ => {}
+    }
+    if let Some(a) = args.next()? {
+        return Err(a.unexpected().into());
+    }
+    match command.as_str() {
+        "sources" => sources(),
+        "status" | "pause" | "resume" | "stop" | "discard" | "begin" => print(&send(Who::Recorder, &command)?),
+        "toggle" => {
+            let state = send(Who::Recorder, "status")?;
+            print(&send(Who::Recorder, if state["state"] == "recording" { "pause" } else { "resume" })?)
+        }
+        other => bail!("unknown command {other:?}. See `swoomo --help`"),
+    }
+}
+
+/// Starts a recording with the last settings, or stops the running one.
+fn toggle() -> anyhow::Result<()> {
+    if running(Who::App) {
+        return print(&send(Who::App, "toggle")?);
+    }
+    if running(Who::Recorder) {
+        return print(&send(Who::Recorder, "stop")?);
+    }
+    let app = program("swoomo-app");
+    std::process::Command::new(&app).arg("--record").spawn().with_context(|| format!("cannot start {}", app.display()))?;
+    Ok(())
+}
+
+fn print(v: &serde_json::Value) -> anyhow::Result<()> {
+    println!("{}", serde_json::to_string_pretty(v)?);
+    Ok(())
+}
+
+fn path(mut args: lexopt::Parser) -> anyhow::Result<Option<PathBuf>> {
+    let mut path = None;
+    while let Some(a) = args.next()? {
+        match a {
+            Value(v) if path.is_none() => path = Some(v.into()),
+            _ => return Err(a.unexpected().into()),
+        }
+    }
+    Ok(path)
+}
+
+fn export(mut args: lexopt::Parser) -> anyhow::Result<()> {
+    let (mut paths, mut force) = (vec![], false);
+    while let Some(a) = args.next()? {
+        match a {
+            Value(v) if paths.len() < 2 => paths.push(PathBuf::from(v)),
+            Long("force") => force = true,
+            _ => return Err(a.unexpected().into()),
+        }
+    }
+    let mut paths = paths.into_iter();
+    let project = Project::open(&paths.next().context("which project?")?)?;
+    // Beside the project, with the same name.
+    let out = paths.next().unwrap_or_else(|| project.dir().with_extension("mp4"));
+    if out.exists() && !force {
+        bail!("{} exists. Add --force to replace it", out.display());
+    }
+    let show = std::io::stderr().is_terminal();
+    swoomo_export::export(&project, &out, |v| {
+        if show {
+            eprint!("\r{:3.0}%", v * 100.0);
+        }
+        true
+    })
+    .inspect_err(|_| if show { eprintln!() })?;
+    if show {
+        eprintln!();
+    }
+    println!("{}", out.display());
+    Ok(())
+}
+
+fn record_args(mut args: lexopt::Parser) -> anyhow::Result<record::Args> {
+    let mut a = record::Args::default();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Long("monitor") => a.monitor = Some(args.value()?.string()?),
+            Long("window") => a.window = Some(args.value()?.parse_with(number)?),
+            Long("area") => a.area = Some(args.value()?.parse_with(area)?),
+            Long("pick-window") => a.pick_window = true,
+            Long("ask") => a.ask = true,
+            Long("mic") => a.microphone = Some(None),
+            Long("mic-name") => a.microphone = Some(Some(args.value()?.string()?)),
+            Long("system") => a.system = true,
+            Long("seconds") => a.seconds = Some(args.value()?.parse()?),
+            Long("delay") => a.delay = args.value()?.parse()?,
+            Long("armed") => a.armed = true,
+            Long("fake") => a.fake = true,
+            Long("folder") => a.folder = Some(args.value()?.into()),
+            Long("name") => a.name = Some(args.value()?.string()?),
+            _ => return Err(arg.unexpected().into()),
+        }
+    }
+    if a.name.as_ref().is_some_and(|n| n.is_empty() || n.starts_with('.') || n.contains('/')) {
+        bail!("that name cannot be used for a folder");
+    }
+    Ok(a)
+}
+
+/// Decimal, or hexadecimal as `xwininfo` prints it.
+fn number(s: &str) -> Result<u32, String> {
+    let n = match s.strip_prefix("0x") {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => s.parse(),
+    };
+    n.map_err(|_| format!("{s} is not a window number"))
+}
+
+fn area(s: &str) -> Result<Rect, String> {
+    let v: Result<Vec<u32>, _> = s.split(',').map(|n| n.trim().parse::<u32>()).collect();
+    match v.as_deref() {
+        // Far below overflow when added up.
+        Ok(&[x, y, width, height]) if [x, y, width, height].iter().all(|v| *v < 1 << 20) => {
+            Ok(Rect { x, y, width, height })
+        }
+        _ => Err("an area looks like 100,50,1280,720".into()),
+    }
+}
+
+fn sources() -> anyhow::Result<()> {
+    match x11::monitors() {
+        Ok(all) => {
+            for m in all {
+                let main = if m.primary { ", main" } else { "" };
+                println!("screen      {} ({}x{}{main})", m.name, m.area.width, m.area.height);
+            }
+            for w in x11::windows()? {
+                println!("window      {:#x} {}", w.id, w.title);
+            }
+        }
+        Err(_) => println!("screens     the desktop asks when recording starts (Wayland)"),
+    }
+    match swoomo_audio::Audio::connect().and_then(|a| a.microphones()) {
+        Ok(all) => {
+            for m in all {
+                println!("microphone  {} ({}{})", m.id, m.name, if m.is_default { ", default" } else { "" });
+            }
+        }
+        Err(e) => println!("microphone  none: {e:#}"),
+    }
+    Ok(())
+}
+
+fn recover(path: Option<PathBuf>) -> anyhow::Result<()> {
+    let path = path.map_or_else(default_folder, Ok)?;
+    let found = match Project::open(&path) {
+        Ok(p) => vec![p],
+        Err(_) => swoomo_project::unfinished(&path),
+    };
+    if found.is_empty() {
+        println!("nothing to recover in {}", path.display());
+    }
+    // A recording that is still running also looks unfinished.
+    let running = send(Who::Recorder, "status").ok().and_then(|v| Some(PathBuf::from(v["project"].as_str()?)));
+    for p in found {
+        if running.as_deref() == Some(p.dir()) {
+            println!("still recording: {}", p.dir().display());
+            continue;
+        }
+        match swoomo_recorder::recover(&p) {
+            Ok(ns) => println!("recovered {:.1} s: {}", ns as f64 / 1e9, p.dir().display()),
+            Err(e) => println!("not recovered, {e:#}: {}", p.dir().display()),
+        }
+    }
+    Ok(())
+}
+
+fn info(path: &Path) -> anyhow::Result<()> {
+    let p = Project::open(path)?;
+    let r = p.load()?;
+    println!("{:?} of {:?} {:?} through {:?}", r.state, r.source.kind, r.source.name, r.backend);
+    for (i, s) in r.sections.iter().enumerate() {
+        let length = s.end_ns.map_or("not finished".into(), |e| format!("{:.2} s", (e - s.start_ns) as f64 / 1e9));
+        let sound: Vec<&str> = [&s.microphone, &s.system].into_iter().flatten().map(String::as_str).collect();
+        println!("section {}: {length}, {}x{}, {} {}", i + 1, s.width, s.height, s.screen, sound.join(" "));
+    }
+    let events: Vec<_> = p.events()?.collect();
+    let clicks = events.iter().filter(|e| matches!(e, swoomo_project::Event::Click { .. })).count();
+    println!("{} events, {clicks} clicks ({:?})", events.len(), r.clicks);
+    Ok(())
+}

@@ -1,0 +1,168 @@
+//! The project folder. Raw media is never changed after it is written.
+//!
+//! ```text
+//! My recording.swoomo/
+//!   recording.json       sources, sizes and sections (this crate: `Recording`)
+//!   events.jsonl         cursor, clicks and clock readings (`Event`)
+//!   media/               one file per track and section
+//!   cursors/<id>.png     each cursor image once
+//! ```
+//!
+//! Times are `CLOCK_MONOTONIC` nanoseconds, passed in by the caller.
+
+mod events;
+mod recording;
+
+pub use events::{Event, EventReader, EventWriter, Track};
+pub use recording::*;
+
+use anyhow::{Context, bail};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub const EXTENSION: &str = "swoomo";
+const RECORDING: &str = "recording.json";
+const EVENTS: &str = "events.jsonl";
+
+/// An open project folder.
+#[derive(Debug, Clone)]
+pub struct Project {
+    dir: PathBuf,
+}
+
+impl Project {
+    /// Creates `<parent>/<name>.swoomo`, adding a number if the name is taken.
+    pub fn create(parent: &Path, name: &str) -> anyhow::Result<Self> {
+        fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+        for n in 1..10_000 {
+            let file = if n == 1 { format!("{name}.{EXTENSION}") } else { format!("{name} {n}.{EXTENSION}") };
+            let dir = parent.join(file);
+            match fs::create_dir(&dir) {
+                Ok(()) => {
+                    fs::create_dir(dir.join("media"))?;
+                    fs::create_dir(dir.join("cursors"))?;
+                    return Ok(Self { dir });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e).with_context(|| format!("cannot create {}", dir.display())),
+            }
+        }
+        bail!("too many recordings are called {name}")
+    }
+
+    pub fn open(dir: &Path) -> anyhow::Result<Self> {
+        if !dir.join(RECORDING).is_file() {
+            bail!("{} is not a Swoomo project", dir.display());
+        }
+        Ok(Self { dir: dir.to_owned() })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Path of a media file named in `recording.json`. Names may not leave
+    /// the media folder, because a project can come from someone else.
+    pub fn media(&self, file: &str) -> anyhow::Result<PathBuf> {
+        if file.is_empty() || file.contains(['/', '\0']) || file.starts_with('.') {
+            bail!("unsafe media file name {file:?}");
+        }
+        Ok(self.dir.join("media").join(file))
+    }
+
+    pub fn cursor_image(&self, id: u32) -> PathBuf {
+        self.dir.join("cursors").join(format!("{id}.png"))
+    }
+
+    pub fn save(&self, recording: &Recording) -> anyhow::Result<()> {
+        write_atomic(&self.dir.join(RECORDING), &serde_json::to_vec_pretty(recording)?)
+    }
+
+    pub fn load(&self) -> anyhow::Result<Recording> {
+        let path = self.dir.join(RECORDING);
+        let bytes = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        recording::parse(&bytes).with_context(|| format!("cannot open {}", path.display()))
+    }
+
+    pub fn event_writer(&self) -> anyhow::Result<EventWriter> {
+        EventWriter::append(&self.dir.join(EVENTS))
+    }
+
+    /// Events in file order. A torn last line, left by a crash, is skipped.
+    pub fn events(&self) -> anyhow::Result<EventReader> {
+        EventReader::open(&self.dir.join(EVENTS))
+    }
+}
+
+/// Projects in `parent` whose recording never finished.
+pub fn unfinished(parent: &Path) -> Vec<Project> {
+    let Ok(entries) = fs::read_dir(parent) else { return vec![] };
+    let mut found: Vec<Project> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == EXTENSION))
+        .filter_map(|p| Project::open(&p).ok())
+        .filter(|p| p.load().is_ok_and(|r| r.state == State::Recording))
+        .collect();
+    found.sort_by(|a, b| a.dir.cmp(&b.dir));
+    found
+}
+
+/// Replaces `path` in one step, so a crash leaves the old or the new file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let dir = path.parent().context("path has no folder")?;
+    let mut name = path.file_name().context("path has no name")?.to_owned();
+    name.push(".tmp");
+    let tmp = dir.join(name);
+    let mut f = File::create(&tmp).with_context(|| format!("cannot write {}", tmp.display()))?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(&tmp, path)?;
+    // Makes the rename itself survive a power cut.
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Recording {
+        Recording::new(Backend::Fake, Source { kind: SourceKind::Screen, name: "Test".into(), crop: None }, 1000)
+    }
+
+    #[test]
+    fn same_name_gets_a_number() {
+        let t = tempfile::tempdir().unwrap();
+        let a = Project::create(t.path(), "Demo").unwrap();
+        let b = Project::create(t.path(), "Demo").unwrap();
+        assert!(a.dir().ends_with("Demo.swoomo"));
+        assert!(b.dir().ends_with("Demo 2.swoomo"));
+    }
+
+    #[test]
+    fn saves_and_finds_unfinished_recordings() {
+        let t = tempfile::tempdir().unwrap();
+        let p = Project::create(t.path(), "Demo").unwrap();
+        assert!(Project::open(p.dir()).is_err(), "no recording.json yet");
+        let mut r = sample();
+        p.save(&r).unwrap();
+        assert_eq!(p.load().unwrap(), r);
+        assert_eq!(unfinished(t.path()).len(), 1);
+        r.state = State::Finished;
+        p.save(&r).unwrap();
+        assert!(unfinished(t.path()).is_empty());
+        assert!(!p.dir().join("recording.json.tmp").exists());
+    }
+
+    #[test]
+    fn media_names_cannot_escape_the_project() {
+        let t = tempfile::tempdir().unwrap();
+        let p = Project::create(t.path(), "Demo").unwrap();
+        assert!(p.media("screen-0001.mkv").is_ok());
+        for bad in ["", "../x", "/etc/passwd", "a/b", ".hidden", ".."] {
+            assert!(p.media(bad).is_err(), "{bad}");
+        }
+    }
+}

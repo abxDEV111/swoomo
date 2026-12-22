@@ -1,0 +1,11 @@
+#!/bin/sh
+# The user may have allowed clicks from the app. Without Swoomo, nothing needs it.
+set -e
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+  rule=/etc/udev/rules.d/70-swoomo-clicks.rules
+  if [ -f "$rule" ]; then
+    rm -f "$rule"
+    udevadm control --reload 2>/dev/null || true
+    udevadm trigger --subsystem-match=input 2>/dev/null || true
+  fi
+fi

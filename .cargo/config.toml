@@ -1,0 +1,5 @@
+# The video encoders need nasm for their fast code. Without it OpenH264 builds
+# anyway, but slow. scripts/build-ffmpeg.sh puts this copy in place.
+[env]
+NASM = { value = ".deps/bin/nasm", relative = true }
+ASM_NASM = { value = ".deps/bin/nasm", relative = true }

@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Builds FFmpeg (LGPL parts only) and OpenH264 for glibc 2.17, in a container.
+# Makes two static builds, because only one may depend on the graphics library:
+#   .deps/sw   software encoders only
+#   .deps/va   the same, plus VAAPI, which needs libva.so.2 and libdrm.so.2
+# Needs docker. Takes a few minutes the first time.
+set -euo pipefail
+IMAGE=quay.io/pypa/manylinux2014_x86_64
+
+if [ "${1:-}" != --inside ]; then
+  cd "$(dirname "$0")/.."
+  mkdir -p .deps/src
+  get() { # name, sha256, url
+    if [ ! -f ".deps/src/$1" ]; then curl -fsSL -o ".deps/src/$1.part" "$3" && mv ".deps/src/$1.part" ".deps/src/$1"; fi
+    echo "$2  .deps/src/$1" | sha256sum -c --quiet
+  }
+  get ffmpeg.tar.xz 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz &
+  get openh264.tar.gz 5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d https://github.com/cisco/openh264/archive/refs/tags/v2.7.0.tar.gz &
+  get libva.tar.gz f21152a2170edda9d1c4dd463d52eaf62b553e83e553c0a946654523cca86d5e https://github.com/intel/libva/archive/refs/tags/2.14.0.tar.gz &
+  get nasm.tar.xz 1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148 https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz &
+  get nvcodec.tar.gz 62b30ab37e4e9be0d0c5b37b8fee4b094e38e570984d56e1135a6b6c2c164c9f https://github.com/FFmpeg/nv-codec-headers/releases/download/n12.1.14.0/nv-codec-headers-12.1.14.0.tar.gz &
+  for job in $(jobs -p); do wait "$job"; done
+  exec docker run --rm -v "$PWD/.deps:/deps" -v "$PWD/scripts/build-ffmpeg.sh:/build.sh:ro" \
+    -e OWNER="$(id -u):$(id -g)" $IMAGE bash /build.sh --inside
+fi
+
+trap 'chown -R "$OWNER" /deps/bin /deps/sw /deps/va /deps/log 2>/dev/null || true' EXIT
+rm -rf /deps/sw /deps/va; mkdir -p /deps/log /b; cd /b
+run() { local log=/deps/log/$1.log; shift; "$@" >"$log" 2>&1 || { echo "failed: $log"; tail -25 "$log"; return 1; }; }
+unpack() { mkdir -p "$1"; tar xf "/deps/src/$2" -C "$1" --strip-components=1; }
+unpack nasm nasm.tar.xz & unpack openh264 openh264.tar.gz & unpack libva libva.tar.gz &
+unpack nvcodec nvcodec.tar.gz & unpack ffmpeg ffmpeg.tar.xz &
+( run tools bash -c 'yum -y -q install libdrm-devel && pipx run --help >/dev/null 2>&1; python3.12 -m venv /venv && /venv/bin/pip -q install meson ninja' ) & tools=$!
+wait $tools; wait
+
+build_nasm() { cd /b/nasm && ./configure --prefix=/usr/local && make -j4 && make install && mkdir -p /deps/bin && cp /usr/local/bin/nasm /deps/bin/; }
+build_nv() { make -C /b/nvcodec PREFIX=/opt/nv install; }
+build_va() { cd /b/libva && PATH=/venv/bin:$PATH meson setup out --prefix=/opt/va --libdir=lib -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no && /venv/bin/ninja -C out install; }
+run nasm build_nasm & a=$!; run nvcodec build_nv & b=$!; run libva build_va & c=$!
+wait $a; wait $b; wait $c
+
+run openh264 make -C openh264 -j8 PREFIX=/opt/h264 BUILDTYPE=Release install-static
+
+ffmpeg() { # variant, extra pkg-config path, extra options...
+  local name=$1 pc=$2; shift 2
+  mkdir -p "/b/$name" && cd "/b/$name"
+  PKG_CONFIG_PATH=/opt/h264/lib/pkgconfig:/opt/nv/lib/pkgconfig:$pc ../ffmpeg/configure \
+    --prefix="/deps/$name" --pkg-config-flags=--static --enable-static --disable-shared --enable-pic \
+    --disable-autodetect --disable-everything --disable-doc --disable-network --disable-debug \
+    --enable-libopenh264 --enable-ffnvcodec --enable-nvenc --enable-zlib \
+    --enable-encoder=libopenh264,mjpeg,utvideo,ffv1,flac,aac,pcm_s16le,rawvideo,png,h264_nvenc,hevc_nvenc \
+    --enable-decoder=h264,hevc,mjpeg,utvideo,ffv1,flac,aac,pcm_s16le,rawvideo,png \
+    --enable-parser=h264,hevc,mjpeg,aac,flac \
+    --enable-muxer=matroska,mp4,mov,null,rawvideo,wav,image2 \
+    --enable-demuxer=matroska,mov,rawvideo,flac,wav,image2 \
+    --enable-bsf=extract_extradata,h264_mp4toannexb,hevc_mp4toannexb,h264_metadata,dump_extradata,aac_adtstoasc \
+    --enable-protocol=file,pipe,fd \
+    --enable-filter=scale,format,null,anull,loop,fps,trim,setpts,color,testsrc2,sine,aresample,aformat,amix,atrim,asetpts,psnr,ssim,crop \
+    --enable-indev=lavfi "$@"
+  make -j4 && make install
+}
+run ffmpeg-sw ffmpeg sw "" & a=$!
+run ffmpeg-va ffmpeg va /opt/va/lib/pkgconfig --enable-vaapi --enable-libdrm \
+  --enable-encoder=h264_vaapi,hevc_vaapi --enable-filter=hwupload,hwmap,hwdownload,scale_vaapi & b=$!
+wait $a; wait $b
+/deps/sw/bin/ffmpeg -hide_banner -L | head -3
+for v in sw va; do
+  echo "$v needs: $(objdump -p /deps/$v/bin/ffmpeg | awk '/NEEDED/{print $2}' | tr '\n' ' ')newest glibc: $(objdump -T /deps/$v/bin/ffmpeg | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)"
+done

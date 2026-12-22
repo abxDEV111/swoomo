@@ -1,0 +1,14 @@
+#!/bin/sh
+# One file holds both programs: without a command it opens the window, and
+# `Swoomo.AppImage record --seconds 5` works like `swoomo record --seconds 5`.
+here=$(dirname "$(readlink -f "$0")")/usr/lib/swoomo
+# Ubuntu 16.04's libxcb lacks a function the window needs, so use ours there.
+for f in /usr/lib/x86_64-linux-gnu/libxcb.so.1 /usr/lib64/libxcb.so.1 /usr/lib/libxcb.so.1; do
+  [ -e "$f" ] || continue
+  grep -q xcb_send_request_with_fds64 "$f" || export LD_LIBRARY_PATH="$here/old${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  break
+done
+case "${1:-}" in
+  "" | --record | --done) exec "$here/swoomo-app" "$@" ;;
+  *) exec "$here/swoomo" "$@" ;;
+esac

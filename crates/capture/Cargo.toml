@@ -1,0 +1,22 @@
+[package]
+name = "swoomo-capture"
+description = "Screen, window, cursor and click capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ashpd = { version = "0.14", features = ["screencast"] }
+rustix.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread"] }
+x11rb = { version = "0.14", features = ["composite", "randr", "shm", "xfixes", "xinput"] }
+
+[dev-dependencies]
+png = "0.18"
+x11rb = { version = "0.14", features = ["xtest"] }
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"

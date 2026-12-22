@@ -1,0 +1,21 @@
+[package]
+name = "swoomo-export"
+description = "Turns a project into a plain MP4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+fast_image_resize = "6"
+png = "0.18"
+swoomo-audio = { path = "../audio" }
+swoomo-media = { path = "../media" }
+swoomo-project = { path = "../project" }
+
+[dev-dependencies]
+serde_json = "1"
+swoomo-capture = { path = "../capture" }
+swoomo-recorder = { path = "../recorder" }
+tempfile = "3"

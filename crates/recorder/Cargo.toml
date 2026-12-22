@@ -1,0 +1,20 @@
+[package]
+name = "swoomo-recorder"
+description = "Records one project: clock, tracks, pause and crash safety"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+png = "0.18"
+rustix.workspace = true
+swoomo-audio = { path = "../audio" }
+swoomo-capture = { path = "../capture" }
+swoomo-media = { path = "../media" }
+swoomo-project = { path = "../project" }
+
+[dev-dependencies]
+rustix.workspace = true
+tempfile = "3"

@@ -5,7 +5,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- Current phase: 0. Programs in `spikes/` are throwaway tests, not the app.
+- Current phase: 1, the recorder. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - For each check, show the command and its output. Record measurements in `docs/decisions.md`.
 - If a finding breaks the plan, stop and report it instead of working around it.
 - Never assume a desktop supports something. Ask at runtime and use the fallback in `plan.md`.
@@ -18,10 +18,17 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 ## Commands
 
 ```bash
+scripts/build-ffmpeg.sh    # once, before the first build: nasm and FFmpeg, in a container
 cargo build --release --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets
-cargo deny check licenses
+scripts/check.sh           # tests, lints and licences; add `x11` for the invisible X11 tests
+target/release/swoomo --help
+target/release/swoomo-app  # the window
+scripts/package.sh         # AppImage and .deb in target/package/
+scripts/old-systems.sh     # installs and tests both in old distributions (docker)
 ```
+
+- `scripts/x11-box.sh <command>` runs a program on an invisible 1080p X11 screen, so nothing shows on the desktop. It has its own silent sound server.
+- `scripts/sync-test.sh [seconds]` records flashes and beeps there and measures how far apart they end up in the MP4.
+- `cargo run --release -p recording-check -- <project>` reports missed frames, gaps and the sound's start.
 
 Spike output goes to `target/spikes/<run>/`. `virtual-input` moves the real pointer: warn the user before running it.

@@ -1,0 +1,13 @@
+[package]
+name = "swoomo-input"
+description = "Reports mouse clicks and touchpad taps, and nothing else"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+input = { version = "0.10", default-features = false }
+libc = "0.2"
+rustix = { workspace = true, features = ["event", "time"] }
