@@ -70,7 +70,9 @@ GNOME 42 gives no picture times. The app then takes the arrival time minus 23 ms
 | Players | **Pass**: Chrome 159, Firefox 162 and VLC play it. The browsers also seek |
 | Speed | 20 s of 1080p60 in 14.0 s on battery, 251 MB of memory |
 
-The 30-minute sync checks with real devices are still to do. `scripts/sync-test.sh` runs the same check on an invisible screen with a silent sound server. 40 s there gave flashes 14.2 ms after the beeps, at the start and at the end (limit 40).
+**30-minute sync test: pass** (22 December 2026). Command: `scripts/sync-test.sh 1800`, on an invisible screen with a silent sound server. All 900 flashes and beeps were found. The flash came 5.9 ms after the beep at the start and at the end, and never more than 22.5 ms (limit 40). 0 pictures lost, and the video exported in 12 min 46 s.
+
+The silent sound server ran at exactly 48,000.0 samples a second, so this shows that no error builds up in Swoomo. It does not test real drift. That is covered by the made-up 1000 ppm sound card above, and still needs one 30-minute run with real speakers before the public beta.
 
 ## Phase 1: the app
 
