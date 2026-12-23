@@ -95,6 +95,12 @@ impl Cuts {
         self.recording_in(i, t)
     }
 
+    /// The same for something that ends there. At a join, that is where the part
+    /// before it ends, and not where the next one starts.
+    pub fn recording_end(&self, t: i64) -> i64 {
+        self.recording_in(self.at((t - 1).max(0)), t)
+    }
+
     fn recording_in(&self, i: usize, t: i64) -> i64 {
         let c = &self.clips[i];
         let on = t - self.starts[i];
@@ -221,6 +227,7 @@ mod tests {
         assert_eq!([c.recording(10 * S - 1), c.recording(10 * S), c.recording(25 * S)], [10 * S - 1, 15 * S, 30 * S]);
         assert_eq!([c.video(12 * S), c.video(16 * S), c.video(30 * S)], [None, Some(11 * S), Some(25 * S)]);
         assert_eq!(c.nearest(12 * S), 10 * S);
+        assert_eq!([c.recording_end(10 * S), c.recording_end(10 * S + 1), c.recording_end(0)], [10 * S, 15 * S + 1, 0]);
         assert!(c.bring_back(1) && c.length() == 30 * S && c.missing(1).is_empty());
         assert!(!c.bring_back(1));
         assert!(!c.cut(5_000), "too close to the start");

@@ -333,6 +333,33 @@ The new licence, x264 for exports, recording a camera (R5, R19), its views (L5, 
 | Real camera, against the screen | **Pass**: 24.0 and 23.1 ms after the screen, each from half of 19 flashes (limit 40). The room gets only about 0.6 of 255 brighter, so `scripts/camera-delay.py` looks at the spots that react, and says so when it cannot tell. `--test` tries it with made-up flashes |
 | Sound and picture in the editor, real screen | **Pass**: the editor adds 0.2 to 16.0 ms with cuts, at 2× and 0.75× (limit 40). It was 41 to 80 before "The editor plans for the queue". 4 of 5 beeps had a flash to compare with |
 
+## Phase 3, part 3: zooms by hand
+
+Step 1 of 4: changing, adding, moving and deleting zooms (Z2, Z3, Z4). The owner decided on 23 December 2026 that automatic zooms are only a start: after a change by hand, everything stays as it is.
+
+- **The file holds no zooms until the first change.** Then the automatic list is copied into `project.json` (version 5), and "Make zooms again" throws the copy away. Until then, new rules for automatic zooms also reach old recordings.
+- **Each zoom remembers whether its ends were set by hand.** Those keep exactly their two moments. The others still belong to their clicks: after a cut, they keep their usual time to get there and to stay.
+- **Nothing else moves.** Where two automatic zooms touch, the end of one depends on the other. So before one changes, the ends of its neighbours are written down as they are.
+- **The spot is saved as a place in the recorded picture**, before any crop. The crop and the frame can change without moving it.
+- **A moved zoom looks for the mouse again.** The old spot belonged to another moment.
+- **While someone chooses the spot, the picture shows everything**, with a frame around what the zoom will show. Clicking beside the frame moves it there, and its corners change the size.
+- **"At once" jumps at its exact moment.** The camera's path has 240 steps a second and is smooth between them, which gave a half-zoomed picture. Now a jump is kept with its own time.
+- Not built: copying, disabling and choosing several at once, all from the plan's Z3. Nobody has asked for them.
+
+| Check | Result |
+| --- | --- |
+| Start and end | **Pass**: every one of 1,008 zoomed pictures shows what was chosen, and every other one shows everything. With and without cuts, speeds, a crop and a camera beside it |
+| Cuts | **Pass**: 500 random sets of cuts and speeds. Ends set by hand are at most 1 ns off |
+| Nothing else moves | **Pass**: 900 random pulls and as many deletions, all other zooms at most 20 ns off |
+| Untouched recording | **Pass**: the exported file is the same, byte for byte, as from the version before |
+| Stays at a spot | **Pass**: under 0.05 px of movement while the mouse runs from side to side |
+| At once | **Pass**: exactly one picture, at 24, 30, 60 and 1,000 a second |
+| Undo | **Pass**: 1,000 random changes, now with zooms |
+| Used like a person | **Pass**: `scripts/test-editor.sh`, now 57 checks on each of two desktops, 114 in all. 16 of them are about zooms |
+| Speed | **Pass**: three exports each, in turns, of the same 10 s: 6.2, 8.0 and 7.3 s, against 6.3, 7.5 and 7.0 s before. The drawing did not change, so `scripts/export-speed.sh` was not run |
+| Old projects | **Pass**: all ten recordings of the owner open and have the same zooms as before |
+| All checks | **Pass**: `scripts/check.sh x11` reports 169 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11 |
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

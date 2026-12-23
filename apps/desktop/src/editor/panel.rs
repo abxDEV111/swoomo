@@ -109,11 +109,25 @@ impl Panel {
         clicks(ui, edit);
         ui.add_space(12.0);
         heading(ui, "ZOOM");
-        switch(ui, &mut edit.auto_zoom, if self.clicks { "Zoom in on clicks" } else { "Zoom in where the pointer rests" });
-        if !self.clicks {
-            ui.label(dim("Clicks could not be recorded, so this is a guess."));
+        if let Some(z) = &edit.zooms {
+            let (none, clicks) = (z.is_empty(), self.clicks);
+            ui.label(dim("You changed the zooms, so they all stay as you left them."));
+            ui.horizontal(|ui| {
+                let hint = if clicks { "Back to the automatic zooms, from the clicks" } else { "Back to the automatic zooms, from where the pointer rests" };
+                if ui.button("Make zooms again").on_hover_text(hint).clicked() {
+                    (edit.zooms, edit.auto_zoom) = (None, true);
+                } else if ui.add_enabled(!none, egui::Button::new("Remove all")).clicked() {
+                    edit.zooms = Some(vec![]);
+                }
+            });
+        } else {
+            switch(ui, &mut edit.auto_zoom, if self.clicks { "Zoom in on clicks" } else { "Zoom in where the pointer rests" });
+            if !self.clicks {
+                ui.label(dim("Clicks could not be recorded, so this is a guess."));
+            }
+            ui.label(dim("Click a zoom on the timeline to change it, or a free place there to add one."));
         }
-        ui.add_enabled_ui(edit.auto_zoom, |ui| {
+        ui.add_enabled_ui(edit.zooms.as_ref().map_or(edit.auto_zoom, |z| !z.is_empty()), |ui| {
             segments(ui, &mut edit.style, &[(Style::Focused, "Focused"), (Style::Smooth, "Smooth")]);
         });
     }

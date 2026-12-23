@@ -2,8 +2,8 @@
 //! small box with the mouse.
 
 use super::timeline::clock;
-use crate::theme::{ACCENT, DIM, HOVER, LINE, PANEL, RAISED, TEXT, dim, heading, named, pulled, segments, slider, switch};
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use crate::theme::{ACCENT, DIM, HOVER, RAISED, TEXT, above, dim, heading, named, pulled, segments, slider, switch};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use swoomo_export::{Movie, SmallBox};
 use swoomo_project::{BoxShape, CameraLook, CameraPart, Cuts, Edit, View};
 
@@ -66,26 +66,10 @@ fn buttons(ui: &mut Ui, now: View) -> Option<View> {
     clicked
 }
 
-const MENU: Vec2 = vec2(304.0, 64.0);
-
 /// The four views right above a part of the strip, whose middle is at `x`.
 /// Returns the one that was clicked, and whether the menu is under the mouse.
 pub fn menu(ui: &Ui, x: f32, bottom: f32, now: View) -> (Option<View>, bool) {
-    let room = ui.ctx().content_rect().shrink(8.0);
-    let left = (x - MENU.x / 2.0).clamp(room.left(), (room.right() - MENU.x).max(room.left()));
-    let area = egui::Area::new(ui.scope_id().with("camera menu")).order(egui::Order::Foreground).fixed_pos(pos2(left, bottom - MENU.y - 9.0));
-    let shown = area.show(ui.ctx(), |ui| {
-        let tip = pos2(x.clamp(left + 16.0, left + MENU.x - 16.0), bottom - 3.0);
-        let points = vec![tip, tip + vec2(-7.0, -7.0), tip + vec2(7.0, -7.0)];
-        ui.painter().add(egui::Shape::convex_polygon(points, LINE, Stroke::NONE));
-        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(12.0).inner_margin(7.0).shadow(ui.visuals().popup_shadow);
-        frame.show(ui, |ui| {
-            ui.set_width(MENU.x - 16.0);
-            buttons(ui, now)
-        })
-        .inner
-    });
-    (shown.inner, shown.response.contains_pointer())
+    above(ui, "camera menu", x, bottom, |ui| buttons(ui, now))
 }
 
 /// What the settings show.

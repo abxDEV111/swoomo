@@ -53,7 +53,8 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swoomo_project::{Crop, Cuts, Effect, Marker};
+    use crate::editor::zoom::Zooms;
+    use swoomo_project::{Crop, Cuts, Effect, Marker, ZoomPart};
 
     #[test]
     fn e14_a_thousand_changes_can_be_undone_and_redone() {
@@ -70,7 +71,10 @@ mod tests {
         while steps.len() <= 1000 {
             let mut c = Cuts::new(&edit.clips, LENGTH);
             let i = random(c.clips().len() as i64) as usize;
-            match random(12) {
+            // The first change to a zoom takes over the automatic ones.
+            let auto = || (0..9).map(|i| ZoomPart { start: i * 9_000_000_000, end: i * 9_000_000_000 + 4_000_000_000, exact: false, ..ZoomPart::default() }).collect();
+            let zooms = Zooms::new(edit.zooms.clone().unwrap_or_else(auto), &c);
+            match random(16) {
                 0 | 1 => drop(c.cut(random(c.length()))),
                 2 => drop(c.remove(i)),
                 3 => c.set_speed(i, [0.5, 1.0, 2.0, 8.0][random(4) as usize]),
@@ -80,6 +84,24 @@ mod tests {
                 7 => drop(edit.markers.pop()),
                 8 => edit.crop = (random(3) > 0).then(|| Crop { x: random(50) as f32 / 100.0, y: 0.1, width: 0.5, height: 0.4 }),
                 9 => edit.click.kind = [Effect::None, Effect::Circle, Effect::Ripple, Effect::Rings][random(4) as usize],
+                12 => {
+                    if let Some(place) = zooms.free(random(c.length()), 0, c.length()) {
+                        edit.zooms = Some(zooms.with_new(&place, &c).0);
+                    }
+                }
+                13 if !zooms.shown.is_empty() => {
+                    let n = random(zooms.shown.len() as i64) as usize;
+                    let room = zooms.room(n, c.length());
+                    let start = room.start + random(room.end - room.start);
+                    edit.zooms = Some(zooms.moved(n, &(start..room.end), &c).0);
+                }
+                14 if !zooms.all.is_empty() => {
+                    let mut all = zooms.all.clone();
+                    let z = &mut all[random(zooms.all.len() as i64) as usize];
+                    (z.level, z.stay, z.at_once) = (1.1 + random(39) as f32 / 10.0, random(2) == 0, random(2) == 0);
+                    edit.zooms = Some(all);
+                }
+                15 => edit.zooms = if random(4) == 0 || zooms.all.is_empty() { None } else { Some(zooms.without(random(zooms.all.len() as i64) as usize, &c)) },
                 10 => edit.hide_idle = (random(2) > 0).then_some(random(10) as f32),
                 _ => {
                     // A slider that is still held is not a step yet.

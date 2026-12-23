@@ -1,7 +1,7 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, Clip, Project, write_atomic};
+use crate::{CameraLook, Clip, Project, ZoomPart, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use swoomo_cursors::Style as CursorStyle;
@@ -11,7 +11,8 @@ use swoomo_motion::{Smoothing, Style};
 /// 2: `clips` instead of `trim`, and more settings for the pointer.
 /// 3: `camera`. Version 2 is the same without it.
 /// 4: `camera.parts` with a look of their own, instead of `views`.
-pub const EDIT_SCHEMA: u32 = 4;
+/// 5: `zooms`. Version 4 is the same without it.
+pub const EDIT_SCHEMA: u32 = 5;
 
 const EDIT: &str = "project.json";
 
@@ -24,6 +25,8 @@ pub struct Edit {
     pub schema_version: u32,
     /// Z1. Zoom in on clicks.
     pub auto_zoom: bool,
+    /// Z3. All zooms, once one was changed by hand. None: the automatic ones.
+    pub zooms: Option<Vec<ZoomPart>>,
     /// Z6.
     pub style: Style,
     /// C2.
@@ -111,6 +114,7 @@ impl Default for Edit {
         Self {
             schema_version: EDIT_SCHEMA,
             auto_zoom: true,
+            zooms: None,
             style: Style::Focused,
             cursor: Smoothing::Smooth,
             cursor_style: CursorStyle::Pop,
@@ -192,6 +196,10 @@ impl Edit {
         self.crop = self.crop.and_then(Crop::repaired);
         self.markers.sort_by_key(|m| m.t);
         self.camera.repair();
+        if let Some(z) = &mut self.zooms {
+            z.retain_mut(ZoomPart::repair);
+            z.sort_by_key(|z| z.start);
+        }
         // `Cuts::new` looks after the clips, because it knows the length.
     }
 }
@@ -249,7 +257,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let p = Project::create(t.path(), "Demo").unwrap();
         assert_eq!(p.load_edit().unwrap(), Edit::default());
-        let edit = Edit { style: Style::Smooth, clips: vec![Clip { start: 5, end: 90, speed: 2.0 }], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], ..Edit::plain() };
+        let edit = Edit { style: Style::Smooth, clips: vec![Clip { start: 5, end: 90, speed: 2.0 }], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], zooms: Some(vec![ZoomPart { start: 5, end: 80, stay: true, ..ZoomPart::default() }]), ..Edit::plain() };
         p.save_edit(&edit).unwrap();
         assert_eq!(p.load_edit().unwrap(), edit);
 
@@ -275,6 +283,12 @@ mod tests {
         let c = p.load_edit().unwrap().camera;
         assert_eq!((c.parts.len(), c.mirror, c.delay, c.parts[1].start, c.parts[1].view), (2, true, 30, 5_000_000_000, View::Split));
         assert!(c.parts.iter().all(|p| p.size == 0.4 && p.x == 0.0 && p.y == 1.0 && p.shape == BoxShape::Circle && p.first && p.soft), "{c:?}");
+        // Before Phase 3, part 3, all zooms were automatic.
+        write(r#"{"schema_version": 4, "auto_zoom": true}"#);
+        assert_eq!(p.load_edit().unwrap().zooms, None);
+        write(r#"{"schema_version": 5, "zooms": [{"start": 900, "end": 990, "level": 99, "x": -3}, {"start": 7, "end": 7}, {"start": -4, "end": 7}, {"start": 5, "end": 70}]}"#);
+        let z = p.load_edit().unwrap().zooms.unwrap();
+        assert_eq!(z.iter().map(|z| (z.start, z.level, z.x)).collect::<Vec<_>>(), [(5, 2.0, 0.5), (900, 5.0, 0.0)]);
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));
         write("{");

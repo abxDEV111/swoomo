@@ -4,8 +4,10 @@ use super::Editor;
 use super::camera::VIEWS;
 use super::crop::Cropping;
 use super::timeline::{Chosen, Strip, clock};
+use super::zoom;
 use crate::theme::{self, BG, DIM, Icon, LINE, PANEL, dim, icon_button, tool};
 use eframe::egui::{self, Key, Modifiers, RichText, Stroke, Ui, vec2};
+use swoomo_motion::LEAD;
 use swoomo_project::{Cuts, Marker, View};
 
 /// Below this width, the tools show no names.
@@ -16,16 +18,17 @@ const SECOND: i64 = 1_000_000_000;
 const SPEEDS: [f32; 9] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0];
 
 /// For the list of keys.
-const KEYS: [(&str, &str); 19] = [
+const KEYS: [(&str, &str); 20] = [
     ("Space or K", "Play and pause"),
     ("← and →", "One second back and on"),
     (", and .", "One picture back and on"),
-    ("↑ and ↓", "The cut, marker or camera part before and after"),
+    ("↑ and ↓", "The cut, marker, zoom or camera part before and after"),
     ("Home and End", "Start and end"),
     ("C", "Cut the strip you clicked last, at the white line"),
     ("S", "Scissors: cut where you click"),
-    ("X or Delete", "Delete the segment or marker, or hide the camera part"),
+    ("X or Delete", "Delete the segment, marker or zoom, or hide the camera part"),
     ("[ and ]", "Segment slower and faster"),
+    ("Z", "Zoom in at the white line"),
     ("M", "Set or remove a marker at the white line"),
     ("1, 2, 3 and 4", "Camera part: small box, alone, side by side, hidden"),
     ("+ and −", "See the timeline closer and wider"),
@@ -66,7 +69,7 @@ impl Editor {
         if strip == Strip::Camera && o.movie.has_camera() {
             if let Some(i) = self.edit.camera.cut(o.cuts.recording(t.min(o.cuts.length() - 1))) {
                 // The next keys are for what comes from here on.
-                (self.timeline.chosen, self.timeline.menu) = (Some(Chosen::Part(i)), None);
+                (self.timeline.chosen, self.timeline.menu) = (Some(Chosen::Part(i)), false);
                 // The scissors can be far from the white line, and one should
                 // see what the settings change.
                 if !o.transport.playing() {
@@ -89,10 +92,13 @@ impl Editor {
             }
             return;
         }
+        if let Some(Chosen::Zoom(i)) = self.timeline.chosen {
+            return self.delete_zoom(i);
+        }
         let camera = matches!(self.timeline.chosen, Some(Chosen::Part(_))) || (self.timeline.chosen.is_none() && self.timeline.strip == Strip::Camera);
         if let Some(i) = self.part().filter(|_| camera) {
             self.edit.camera.parts[i].view = View::Screen;
-            self.timeline.menu = None;
+            self.timeline.menu = false;
             return;
         }
         let Some((i, mut c)) = self.meant() else { return };
@@ -101,6 +107,38 @@ impl Editor {
             self.set_cuts(c);
         } else {
             self.message = Some("This is the only segment left. Cut it first, then delete a part of it.".into());
+        }
+    }
+
+    /// Z3.
+    pub(super) fn delete_zoom(&mut self, i: usize) {
+        let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
+        self.edit.zooms = Some(zooms.without(i, &o.cuts));
+        (self.timeline.chosen, self.timeline.menu) = (None, false);
+    }
+
+    /// Z3. Adds a zoom that starts `lead` before this moment of the video.
+    pub(super) fn add_zoom(&mut self, t: i64, lead: i64) {
+        let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
+        let t = t.min(o.cuts.length() - 1);
+        self.timeline.menu = true;
+        if let Some(i) = zooms.at(t) {
+            self.timeline.chosen = Some(Chosen::Zoom(i));
+            return;
+        }
+        let Some(place) = zooms.free(t, lead, o.cuts.length()) else {
+            self.timeline.menu = false;
+            self.message = Some("There is no room for another zoom here.".into());
+            return;
+        };
+        let (all, i) = zooms.with_new(&place, &o.cuts);
+        self.set_zooms(all, Some(i));
+        self.timeline.chosen = Some(Chosen::Zoom(i));
+        // One should see it.
+        let there = zoom::arrives(&place);
+        let waits = self.open.as_ref().is_some_and(|o| !o.transport.playing() && o.transport.now() < there);
+        if waits || lead == 0 {
+            self.jump(there);
         }
     }
 
@@ -149,12 +187,12 @@ impl Editor {
     }
 
     /// Goes to the cut or marker before or after the white line.
-    fn next_edge(&self, back: bool) {
-        let Some(o) = &self.open else { return };
+    fn next_edge(&mut self, back: bool) {
+        let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
         let (now, c) = (o.transport.now(), &o.cuts);
         let all = (0..c.clips().len()).map(|i| c.place(i).end).chain([0]).chain(self.edit.markers.iter().filter_map(|m| c.video(m.t)));
         let parts = self.edit.camera.parts.iter().filter(|_| o.movie.has_camera()).filter_map(|v| c.video(v.start));
-        let all = all.chain(parts);
+        let all = all.chain(parts).chain(zooms.shown.iter().map(|z| z.1.start));
         let to = if back { all.filter(|t| *t < now - 1_000_000).max() } else { all.filter(|t| *t > now + 1_000_000).min() };
         if let Some(t) = to {
             self.jump(t);
@@ -216,13 +254,16 @@ impl Editor {
         if pressed(Key::M) {
             self.marker(false);
         }
+        if pressed(Key::Z) {
+            self.add_zoom(now, LEAD);
+        }
         // L5.
         for (key, (view, ..)) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(VIEWS) {
             if pressed(key)
                 && let Some(i) = self.part()
             {
                 self.edit.camera.parts[i].view = view;
-                self.timeline.menu = None;
+                self.timeline.menu = false;
             }
         }
         for (key, faster) in [(Key::OpenBracket, false), (Key::CloseBracket, true)] {
@@ -242,7 +283,7 @@ impl Editor {
             self.timeline.set_closeness(0.0, length, now);
         }
         if pressed(Key::Escape) {
-            (self.timeline.scissors, self.timeline.chosen, self.timeline.menu) = (false, None, None);
+            (self.timeline.scissors, self.timeline.chosen, self.timeline.menu) = (false, None, false);
         }
     }
 
@@ -277,9 +318,9 @@ impl Editor {
             if tool(ui, Icon::Scissors, "Scissors", "Cut where you click (S)", self.timeline.scissors, wide).clicked() {
                 self.timeline.scissors = !self.timeline.scissors;
             }
-            let can = several || matches!(self.timeline.chosen, Some(Chosen::Marker(_)))
+            let can = several || matches!(self.timeline.chosen, Some(Chosen::Marker(_) | Chosen::Zoom(_)))
                 || matches!(self.timeline.chosen, Some(Chosen::Part(i)) if self.edit.camera.parts.get(i).is_some_and(|p| p.view != View::Screen));
-            if ui.add_enabled_ui(can, |ui| tool(ui, Icon::Bin, "Delete", "Delete the segment or marker, or hide the camera part (X)", false, wide)).inner.clicked() {
+            if ui.add_enabled_ui(can, |ui| tool(ui, Icon::Bin, "Delete", "Delete the segment, marker or zoom, or hide the camera part (X)", false, wide)).inner.clicked() {
                 self.delete_chosen();
             }
             split(ui);
@@ -288,6 +329,9 @@ impl Editor {
             }
             if tool(ui, Icon::Crop, "Crop", "Hide the edges of the picture", self.edit.crop.is_some(), wide).clicked() {
                 self.crop();
+            }
+            if tool(ui, Icon::Zoom, "Zoom", "Zoom in at the white line (Z)", false, wide).clicked() {
+                self.add_zoom(now, LEAD);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;

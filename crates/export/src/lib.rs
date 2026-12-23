@@ -6,7 +6,7 @@ mod sound;
 mod stage;
 mod stretch;
 
-pub use movie::{Look, Movie, Player, Shot, in_video};
+pub use movie::{Ground, Look, Movie, Player, Shot, in_video};
 pub use sound::Mixer;
 pub use stage::SmallBox;
 

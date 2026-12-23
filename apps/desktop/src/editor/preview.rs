@@ -5,8 +5,7 @@ use crate::engine::lock;
 use eframe::egui;
 use eframe::wgpu;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use swoomo_export::{Look, Movie, Shot};
-use swoomo_motion::Zoom;
+use swoomo_export::{Ground, Look, Movie, Shot};
 use swoomo_project::{Edit, Project};
 use swoomo_render::{Cpu, Format, Gpu};
 
@@ -43,6 +42,10 @@ pub struct Drawn {
     pub picture: Picture,
     /// The camera's small box, in parts of the picture.
     pub small: Option<egui::Rect>,
+    /// Z2. For choosing what a zoom shows, while the picture is not zoomed.
+    pub ground: Option<Ground>,
+    /// Z2. The middle of what shows, and how close the zoom is.
+    pub looks_at: ((f32, f32), f32),
 }
 
 #[derive(Default)]
@@ -50,8 +53,6 @@ struct State {
     want: Option<Want>,
     quit: bool,
     movie: Option<Result<Arc<Movie>, String>>,
-    /// In recording time.
-    zooms: Arc<Vec<Zoom>>,
     picture: Option<Drawn>,
     /// Which of the three the window shows.
     showing: usize,
@@ -88,10 +89,6 @@ impl Preview {
     /// The opened recording, or why it cannot be opened.
     pub fn movie(&self) -> Option<Result<Arc<Movie>, String>> {
         lock(&self.shared.0).movie.clone()
-    }
-
-    pub fn zooms(&self) -> Arc<Vec<Zoom>> {
-        lock(&self.shared.0).zooms.clone()
     }
 
     pub fn error(&self) -> Option<String> {
@@ -181,7 +178,6 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
         let mut old = None;
         if look.is_none() || done.as_ref().is_none_or(|d| d.edit != want.edit) {
             let l = Look::new(movie, &want.edit)?;
-            lock(&shared.0).zooms = Arc::new(l.zooms().to_vec());
             old = look.replace(l);
         }
         let look = look.as_ref().expect("made above");
@@ -241,9 +237,10 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
             }
         };
         let small = look.small_box(want.t).map(|a| egui::Rect::from_min_size(egui::pos2(a.x, a.y), egui::vec2(a.width, a.height)));
+        let ground = look.zooms().is_empty().then(|| look.ground(want.t)).flatten();
         (fresh, film_fresh) = (false, film_fresh && film.is_none());
         number += 1;
-        lock(&shared.0).picture = Some(Drawn { number, t: want.t, picture, small });
+        lock(&shared.0).picture = Some(Drawn { number, t: want.t, picture, small, ground, looks_at: look.looks_at(want.t) });
         ctx.request_repaint();
     }
 }

@@ -3,17 +3,17 @@
 # invisible desktops: a simple one, and GNOME's window manager with the
 # graphics card. What counts is what the editor saves in project.json.
 # A second recording has a camera. Needs `cargo build --release --workspace`
-# first. Takes about a minute.
+# first. Takes about a minute and a half.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   failed=0; jobs=()
-  for box in x11 gnome; do for part in tools camera; do
+  for box in x11 gnome; do for part in tools camera zooms; do
     scripts/$box-box.sh "$0" $box $part >$logs/$box-$part.log 2>&1 & jobs+=($!)
   done; done
   for j in "${jobs[@]}"; do wait "$j" || failed=1; done
-  for l in {x11,gnome}-{tools,camera}; do echo "$l: $(grep -c '^ok' $logs/$l.log) passed"; grep '^WRONG' $logs/$l.log || true; done
+  for l in {x11,gnome}-{tools,camera,zooms}; do echo "$l: $(grep -c '^ok' $logs/$l.log) passed"; grep '^WRONG' $logs/$l.log || true; done
   [ $failed = 0 ] || echo "see $logs/"
   exit $failed
 fi
@@ -60,6 +60,8 @@ c = [(round(c["start"] / 1e9, 1), round(c["end"] / 1e9, 1), c["speed"]) for c in
 m = [(round(m["t"] / 1e9, 1), m["name"]) for m in e["markers"]]
 cam = e.get("camera", {})
 v = [(round(i["start"] / 1e9, 1), i["view"]) for i in cam.get("parts", [])]
+z = None if e.get("zooms") is None else [(round(i["start"] / 1e9, 1), round(i["end"] / 1e9, 1)) for i in e["zooms"]]
+Z = e.get("zooms") or []
 at = lambda n: tuple(round(cam["parts"][n][k], 2) for k in ("x", "y", "size"))
 print(eval(sys.argv[2]))
 P
@@ -104,7 +106,7 @@ saved "a marker can be moved" '[round(i[0]) for i in m]' "[3]"
 click 1120 117 .3; x type --delay 40 intro; sleep .2; shot 4-marker
 saved "a marker can be named" 'm[0][1]' "intro"
 click "$(s 7 8.02)" 700; key Down
-key Home Down c; saved "the arrow keys go to the marker, and C cuts there" 'c[0][1] == m[0][0]' True
+key Home Down Down c; saved "the arrow keys go past a zoom to the marker, and C cuts there" 'c[0][1] == m[0][0]' True
 key ctrl+z
 click $(($(s 3 8.02) + 8)) 746; key x; saved "a marker can be deleted" 'm' "[]"
 
@@ -146,6 +148,51 @@ kill -0 $app && is "it still runs" yes yes
 target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
 is "the video is as long as the segments" "$(ffmpeg -i "$home/out.mp4" 2>&1 | grep -o 'Duration: [0-9:.]*' | python3 -c "
 t = input().split()[1].split(':'); print(round(float(t[1]) * 60 + float(t[2])))")" "$(get 'round(sum((i[1] - i[0]) / i[2] for i in c))')"
+
+elif [ $part = zooms ]; then
+# Z2, Z3, Z4. The automatic zooms go from 0 to 2.9, 5.9, 10 and 12 s. Their row is
+# 829 down.
+z() { s "$1" 12.02; }
+click "$(z 7)" $row; key Home; shot 20-zooms
+click "$(z 4)" 829; shot 21-zoom-menu; key Escape
+saved "looking at a zoom changes nothing" 'z' None
+click "$(z 4)" 829; key x
+saved "X deletes a zoom, and the others stay" '[round(i[0], 0) for i in z], [round(i[1], 0) for i in z]' "([0.0, 6.0, 10.0], [3.0, 10.0, 12.0])"
+click "$(z 4)" 829; shot 22-new
+saved "a click on a free place adds one" '[(i[0] > 3, i[1] < 6, Z[1]["level"], Z[1]["stay"]) for i in z][1], len(z)' "((True, True, 2.0, False), 4)"
+key Escape
+pull $(($(z 5.9) - 5)) 829 $(($(z 5) - 5)) 829
+saved "an end can be pulled" 'z[1][1]' 5.0
+pull "$(z 4.3)" 829 "$(z 3.9)" 829
+saved "a zoom can be moved" 'round(z[1][1] - z[1][0], 1) == 1.1, 4.5 < z[1][1] < 4.7' "(True, True)"
+# The menu stands above the zoom, 304 wide.
+m=$(z 4); click "$m" 829; click $((m + 70)) 741; sleep .3; shot 23-stay
+saved "it can stay at a spot" 'Z[1]["stay"], len(z)' "(True, 4)"
+before=$(get '(Z[1]["x"], Z[1]["y"])')
+key Escape; click "$m" 829; click 300 300; shot 24-spot
+is "the spot is chosen in the picture" "$([ "$(get '(Z[1]["x"], Z[1]["y"])')" != "$before" ] && echo yes)" yes
+pull 535 432 300 300
+saved "a corner of the frame changes the size" '3.5 < Z[1]["level"] < 4.5' True
+key ctrl+z
+click "$m" 829; click $((m + 46)) 777
+saved "it can jump in at once" 'Z[1]["at_once"], Z[1]["level"]' "(True, 2.0)"
+key Escape; shot 25-zoomed
+key ctrl+z ctrl+z ctrl+z; saved "undo" 'Z[1]["stay"]' False
+key Escape End; key z; saved "Z does not add one where one is" 'len(z)' 4
+click "$(z 9)" 829; key x; key Home Right Right Right Right Right Right Right; key z; shot 26-key
+saved "Z zooms in at the white line" 'len(z), z[2][0] < 7 < z[2][1]' "(4, True)"
+key Escape
+# Cuts before it leave it at its moment.
+before=$(get 'z')
+click "$(z 1)" $row; key c; click "$(z 2)" $row; key c; click "$(z 1.5)" $row; key x
+saved "cuts leave the zooms at their moments" 'z, len(c)' "($before, 2)"
+shot 27-cut
+x key --delay 25 $(printf "ctrl+z %.0s" $(seq 25)); sleep .4
+saved "all of it can be undone too" 'z, c' "(None, [])"
+x key --delay 25 $(printf "ctrl+shift+z %.0s" $(seq 25)); sleep .4
+saved "and done again" 'z, len(c)' "($before, 2)"
+at 1120 500; x click --repeat 40 --delay 20 5; sleep .5; shot 28-panel
+key Home space; sleep 2; key space; kill -0 $app && is "it still runs with zooms" yes yes
 
 else
 # L5, L6: a recording with a camera. Its strip is 824 down, so the rest stands

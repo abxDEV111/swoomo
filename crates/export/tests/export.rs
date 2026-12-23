@@ -6,10 +6,10 @@ use std::time::Duration;
 use swoomo_audio::{RATE, WavReader, WavWriter};
 use swoomo_capture::{Fake, read_marker};
 use swoomo_cursors::{Shape, Style, draw};
-use swoomo_export::{Look, Mixer, Movie, Quality, Settings};
+use swoomo_export::{Look, Mixer, Movie, Quality, Settings, in_video};
 use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, JpegEncoder, MkvReader, MkvWriter, Packet};
-use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track, View};
+use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track, View, ZoomPart};
 use swoomo_render::{Format, Renderer};
 use swoomo_recorder::{DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Options, Recorder, Sound};
 
@@ -747,6 +747,66 @@ fn l5_the_preview_matches_the_export_in_every_view() {
     let wide = [400, 1400, 2400, 3500, 4700].map(|ms| look.scene(ms * 1_000_000, size).camera.map(|c| c.area.width.round()));
     assert_eq!(wide[1..4], [Some(600.0), Some(270.0), None]);
     assert!(wide[0].is_some_and(|w| (67.0..=94.0).contains(&w)) && wide[4].is_some_and(|w| (184.0..=256.0).contains(&w)), "{wide:?}");
+}
+
+/// Z2, Z3, Z4: zooms by hand show what was chosen, from the first picture to
+/// the last one that they cover on the timeline, also after cuts and speeds.
+#[test]
+fn z3_zooms_by_hand_show_what_was_chosen_when_it_was_chosen() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let camera = swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, ..Default::default() });
+    let p = record_with(dir.path(), Fake::default(), None, &[3000], Some(camera));
+    let movie = Movie::open(&p).unwrap();
+    let whole = movie.length();
+    let ms = |v: i64| v * 1_000_000;
+    let zoom = |start: i64, end: i64, x: f32, y: f32| ZoomPart { start: ms(start), end: ms(end), x, y, stay: true, at_once: true, ..ZoomPart::default() };
+    let zooms = vec![zoom(303, 811, 0.2, 0.3), ZoomPart { level: 3.3, ..zoom(1010, 2222, 0.9, 1.0) }, zoom(2400, 2900, 0.5, 0.5)];
+    let clip = |start: i64, end: i64, speed| Clip { start: ms(start), end: ms(end), speed };
+    let crop = Crop { x: 0.1, y: 0.2, width: 0.6, height: 0.7 };
+    let mut checked = 0;
+    for clips in [vec![], vec![clip(0, 700, 1.0), clip(1300, 2000, 2.0), clip(2100, 3000, 0.5)]] {
+        for (crop, view) in [(None, View::Screen), (Some(crop), View::Small), (None, View::Split), (Some(crop), View::Split)] {
+            let edit = Edit { clips: clips.clone(), crop, camera: views(&[(0, view)]), zooms: Some(zooms.clone()), ..Edit::default() };
+            let look = Look::new(&movie, &edit).unwrap();
+            let bare = Look::new(&movie, &Edit { zooms: Some(vec![]), ..edit.clone() }).unwrap();
+            let shown = in_video(&zooms, &movie.cuts(&edit));
+            assert_eq!(shown.len(), 3);
+            let size = movie.size(&edit, None);
+            let (w, h) = (size.0 as f32, size.1 as f32);
+            for n in 0..movie.cuts(&edit).length() * 60 / 1_000_000_000 {
+                let t = n * 1_000_000_000 / 60;
+                let (now, before) = (look.scene(t, size), bare.scene(t, size));
+                // What of the unzoomed video fills it now.
+                let seen = if view == View::Split {
+                    let (card, part) = (before.card.shrink(before.inset), &now.source);
+                    let k = card.width / before.source.width;
+                    swoomo_render::Area::new(card.x + (part.x - before.source.x) * k, card.y + (part.y - before.source.y) * k, part.width * k, part.height * k)
+                } else {
+                    now.view
+                };
+                let Some((i, _)) = shown.iter().find(|s| s.1.contains(&t)) else {
+                    assert_eq!((now.view, now.source), (before.view, before.source), "{t}");
+                    continue;
+                };
+                let want = bare.ground(t).unwrap().window(zooms[*i].level, (zooms[*i].x, zooms[*i].y));
+                for (a, b) in [(seen.x, want.x * w), (seen.y, want.y * h), (seen.width, want.width * w), (seen.height, want.height * h)] {
+                    assert!((a - b).abs() < 0.2, "{t} {view:?}: {seen:?} {want:?}");
+                }
+                checked += 1;
+            }
+        }
+    }
+    println!("{checked} zoomed pictures checked, {:.1} s recorded", whole as f64 / 1e9);
+    assert!(checked > 500);
+    // The automatic ones, once they are saved, still look the same.
+    let auto = Edit::default();
+    let (a, b) = (Look::new(&movie, &auto).unwrap(), Look::new(&movie, &Edit { zooms: Some(movie.zooms(&auto)), ..auto.clone() }).unwrap());
+    let size = movie.size(&auto, None);
+    for n in 0..whole * 60 / 1_000_000_000 {
+        let (a, b) = (a.scene(n * 1_000_000_000 / 60, size).view, b.scene(n * 1_000_000_000 / 60, size).view);
+        assert!((a.x - b.x).abs() < 0.02 && (a.y - b.y).abs() < 0.02 && (a.width - b.width).abs() < 0.02);
+    }
 }
 
 /// R5: a damaged camera file costs the camera and nothing else.

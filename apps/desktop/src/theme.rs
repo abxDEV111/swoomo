@@ -101,6 +101,7 @@ pub enum Icon {
     Split,
     Flag,
     Crop,
+    Zoom,
     Minus,
     Plus,
     Keys,
@@ -240,6 +241,12 @@ pub fn icon(p: &Painter, i: Icon, c: Pos2, s: f32, color: Color32) {
             p.add(egui::Shape::line([(-4.5, -8.5), (-4.5, 4.5), (8.5, 4.5)].iter().map(|b| at(b.0, b.1)).collect(), line));
             p.add(egui::Shape::line([(-8.5, -4.5), (4.5, -4.5), (4.5, 8.5)].iter().map(|b| at(b.0, b.1)).collect(), line));
         }
+        Icon::Zoom => {
+            p.circle_stroke(at(-1.5, -1.5), 6.3 * k, line);
+            p.line_segment([at(3.2, 3.2), at(8.0, 8.0)], line);
+            p.line_segment([at(-4.3, -1.5), at(1.3, -1.5)], line);
+            p.line_segment([at(-1.5, -4.3), at(-1.5, 1.3)], line);
+        }
         Icon::Minus => {
             p.line_segment([at(-5.5, 0.0), at(5.5, 0.0)], line);
         }
@@ -267,6 +274,27 @@ pub fn named(r: &Response, text: &str, on: Option<bool>) {
         Some(v) => egui::WidgetInfo::selected(egui::Role::Button, true, v, text),
         None => egui::WidgetInfo::labeled(egui::Role::Button, true, text),
     });
+}
+
+/// A small menu right above something whose middle is at `x`. Also returns
+/// whether it is under the mouse.
+pub fn above<R>(ui: &Ui, name: &str, x: f32, bottom: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
+    const WIDTH: f32 = 304.0;
+    let room = ui.ctx().content_rect().shrink(8.0);
+    let left = (x - WIDTH / 2.0).clamp(room.left(), (room.right() - WIDTH).max(room.left()));
+    let area = egui::Area::new(ui.scope_id().with(name)).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(pos2(left, bottom - 9.0));
+    let shown = area.show(ui.ctx(), |ui| {
+        let tip = pos2(x.clamp(left + 16.0, left + WIDTH - 16.0), bottom - 3.0);
+        let points = vec![tip, tip + vec2(-7.0, -7.0), tip + vec2(7.0, -7.0)];
+        ui.painter().add(egui::Shape::convex_polygon(points, LINE, Stroke::NONE));
+        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(12.0).inner_margin(7.0).shadow(ui.visuals().popup_shadow);
+        frame.show(ui, |ui| {
+            ui.set_width(WIDTH - 16.0);
+            add(ui)
+        })
+        .inner
+    });
+    (shown.inner, shown.response.contains_pointer())
 }
 
 /// Where something that is pulled belongs now, if it was at `at` when it was

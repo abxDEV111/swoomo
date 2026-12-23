@@ -9,6 +9,7 @@ mod play;
 mod preview;
 mod timeline;
 mod tools;
+mod zoom;
 
 use crate::theme::{self, ACCENT, BG, Icon, PANEL, RED, YELLOW, dim, icon_button, primary};
 use crop::{Cropping, Done};
@@ -21,9 +22,10 @@ use preview::{Preview, Screen, Want};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use swoomo_export::{Movie, in_video};
-use swoomo_project::{CameraLook, ClickEffect, Cuts, Edit, Effect, Project};
+use swoomo_export::Movie;
+use swoomo_project::{CameraLook, ClickEffect, Crop, Cuts, Edit, Effect, Frame, Project, ZoomPart};
 use timeline::{Act, Chosen, Given, Timeline, Track};
+use zoom::Zooms;
 
 pub const SIZE: Vec2 = vec2(1280.0, 860.0);
 pub const LEAST_SIZE: Vec2 = vec2(860.0, 560.0);
@@ -54,6 +56,9 @@ impl Open {
     }
 }
 
+/// What decides the automatic zooms.
+type Around = (bool, Option<Crop>, Option<Frame>);
+
 pub struct Editor {
     project: Project,
     edit: Edit,
@@ -68,6 +73,12 @@ pub struct Editor {
     preview: Preview,
     screen: Screen,
     open: Option<Open>,
+    /// The automatic zooms, and what they depend on.
+    auto: Option<(Around, Vec<ZoomPart>)>,
+    /// Z2. The zoom whose spot is being chosen in the picture.
+    aiming: Option<usize>,
+    /// What the picture on the screen looks at.
+    looks_at: Option<((f32, f32), f32)>,
     export: Export,
     /// Size to draw in, and since when the window has wanted another one.
     size: Option<(u32, u32)>,
@@ -113,14 +124,14 @@ impl Stats {
 }
 
 /// The settings as the preview needs them. Markers change no picture, and to
-/// crop, one has to see everything.
-fn shown(e: &Edit, cropping: bool) -> Edit {
-    let e = Edit { markers: vec![], ..e.clone() };
+/// crop or to choose the spot of a zoom, one has to see everything.
+fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
+    let e = Edit { markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
     if !cropping {
         return e;
     }
     let camera = CameraLook::hidden();
-    Edit { crop: None, frame: None, auto_zoom: false, camera, click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
+    Edit { crop: None, frame: None, camera, click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
 }
 
 impl Editor {
@@ -136,7 +147,7 @@ impl Editor {
         let preview = Preview::start(project.clone(), card, cc.egui_ctx.clone());
         let now = Instant::now();
         Ok(Self {
-            look: Arc::new(shown(&edit, false)),
+            look: Arc::new(shown(&edit, false, false)),
             history: History::new(edit.clone()),
             timeline: Timeline::default(),
             cropping: None,
@@ -146,6 +157,9 @@ impl Editor {
             preview,
             screen: Screen::default(),
             open: None,
+            auto: None,
+            aiming: None,
+            looks_at: None,
             export: Export::default(),
             size: None,
             resized: None,
@@ -200,6 +214,44 @@ impl Editor {
         let at = cuts.nearest(o.cuts.recording(o.transport.now()));
         o.cuts = Arc::new(cuts);
         if o.transport.playing() { o.transport.play(at, &o.cuts) } else { o.transport.stop(at) }
+    }
+
+    /// Z3. All zooms as they are now.
+    fn zooms(&mut self) -> Zooms {
+        let Some(o) = &self.open else { return Zooms::default() };
+        if let Some(z) = &self.edit.zooms {
+            return Zooms::new(z.clone(), &o.cuts);
+        }
+        let e = &self.edit;
+        let around = (e.auto_zoom, e.crop, e.frame.clone());
+        if self.auto.as_ref().is_none_or(|a| a.0 != around) {
+            self.auto = Some((around, o.movie.zooms(e)));
+        }
+        Zooms::new(self.auto.as_ref().map_or(vec![], |a| a.1.clone()), &o.cuts)
+    }
+
+    /// Z3. From here on, all zooms are as someone left them. If one starts at
+    /// another moment, the camera first looks at where the pointer is then.
+    fn set_zooms(&mut self, mut all: Vec<ZoomPart>, moved: Option<usize>) {
+        if let (Some(i), Some(o)) = (moved, &self.open)
+            && let Some(place) = Zooms::new(all.clone(), &o.cuts).place(i)
+            && !all[i].stay
+            && let Some(spot) = o.movie.pointer_at(o.cuts.recording(zoom::arrives(place)))
+        {
+            (all[i].x, all[i].y) = spot;
+        }
+        self.edit.zooms = Some(all);
+    }
+
+    /// Z2. The chosen zoom, if it stays at a spot and shows at the white line.
+    fn aims(&mut self, playing: bool) -> Option<usize> {
+        let Some(Chosen::Zoom(i)) = self.timeline.chosen else { return None };
+        if playing || self.cropping.is_some() {
+            return None;
+        }
+        let zooms = self.zooms();
+        let (now, stays) = (self.open.as_ref()?.transport.now(), zooms.all.get(i)?.stay);
+        zooms.place(i).filter(|r| stays && r.start <= now && now <= r.end).map(|_| i)
     }
 
     fn top(&mut self, ui: &mut Ui) {
@@ -275,9 +327,9 @@ impl Editor {
             ui.ctx().request_repaint();
         }
         self.preview.ask(Want { edit: self.look.clone(), size: self.size.unwrap_or(pixels), t: t.min(o.cuts.length() - 1) });
-        let mut small = None;
+        let (mut small, mut ground) = (None, None);
         if let Some(d) = self.preview.picture() {
-            small = d.small;
+            (small, ground, self.looks_at) = (d.small, d.ground, Some(d.looks_at));
             if let Some(id) = self.screen.texture(&d, ui.ctx(), frame) {
                 egui::Image::new((id, size)).paint_at(ui, place);
             }
@@ -302,6 +354,18 @@ impl Editor {
             return c.over(ui, place, uncropped);
         }
         let canvas = ui.interact(place, ui.scope_id().with("canvas"), Sense::click());
+        if let Some(i) = self.aiming {
+            let Some(z) = self.edit.zooms.as_mut().and_then(|z| z.get_mut(i)) else { return };
+            // Until the picture shows everything.
+            let Some(g) = ground else { return };
+            let before = *z;
+            zoom::over(ui, place, &canvas, &g, z);
+            if *z != before {
+                self.changed = Some(Instant::now());
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         // The box was drawn after the picture, so it gets the mouse first.
         let before = self.edit.camera.clone();
         let part = self.edit.camera.at(o.at());
@@ -342,12 +406,12 @@ impl Editor {
         self.tools(ui, playing);
         ui.add_space(4.0);
         // The buttons may have changed something.
+        let zooms = self.zooms();
         let Some(o) = &self.open else { return };
         let (cuts, now) = (o.cuts.clone(), o.transport.now());
-        let zooms = in_video(&self.preview.zooms(), &cuts);
         let filmed = movie.filmed(i64::from(self.edit.camera.delay) * 1_000_000);
         let camera = movie.has_camera().then_some(Track { parts: &self.edit.camera.parts, filmed: &filmed });
-        let act = self.timeline.show(ui, &Given { camera, cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, clicks: movie.clicks(), markers: &self.edit.markers });
+        let act = self.timeline.show(ui, &Given { camera, cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, looks_at: self.looks_at, clicks: movie.clicks(), markers: &self.edit.markers });
         match act {
             Some(Act::To(t, true)) => {
                 self.resume |= o.transport.playing();
@@ -362,6 +426,9 @@ impl Editor {
             }
             Some(Act::CutAt(strip, t)) => self.cut_at(strip, t),
             Some(Act::Show(i, view)) => self.edit.camera.parts[i].view = view,
+            Some(Act::AddZoom(t)) => self.add_zoom(t, 0),
+            Some(Act::Zooms(all, moved)) => self.set_zooms(all, moved),
+            Some(Act::NoZoom(i)) => self.delete_zoom(i),
             Some(Act::Edge { clip, start, to }) => {
                 let mut c = (*cuts).clone();
                 if start { c.set_start(clip, to) } else { c.set_end(clip, to) }
@@ -464,6 +531,7 @@ impl eframe::App for Editor {
                     scroll = scroll.vertical_scroll_offset(0.0);
                 }
             }
+            let zooms = self.edit.zooms.clone();
             // The crop tool shows the plain recording, so nothing here would.
             ui.add_enabled_ui(self.cropping.is_none(), |ui| {
                 o.panel.chosen(ui, &mut self.edit, &mut cuts, &mut self.timeline.chosen);
@@ -471,6 +539,10 @@ impl eframe::App for Editor {
                     egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| o.panel.show(ui, &mut self.edit, &cuts, camera));
                 });
             });
+            // The numbers of the zooms are others now.
+            if self.edit.zooms != zooms {
+                (self.timeline.chosen, self.timeline.menu) = (None, false);
+            }
             if cuts != *o.cuts {
                 self.set_cuts(cuts);
             }
@@ -488,7 +560,8 @@ impl eframe::App for Editor {
                 self.timeline.chosen = self.edit.markers.iter().position(|k| *k == m).map(Chosen::Marker);
             }
         }
-        let look = shown(&self.edit, self.cropping.is_some());
+        self.aiming = self.aims(playing);
+        let look = shown(&self.edit, self.cropping.is_some(), self.aiming.is_some());
         if *self.look != look {
             self.look = Arc::new(look);
         }

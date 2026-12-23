@@ -199,9 +199,10 @@ fn export(mut args: lexopt::Parser) -> anyhow::Result<()> {
 
 fn zooms(path: &Path) -> anyhow::Result<()> {
     let project = Project::open(path)?;
-    let look = Look::new(&Movie::open(&project)?, &Edit { auto_zoom: true, ..project.load_edit()? })?;
+    let movie = Movie::open(&project)?;
+    let look = Look::new(&movie, &Edit { auto_zoom: true, zooms: None, ..project.load_edit()? })?;
     for z in look.zooms() {
-        let guess = if z.suggested { "  (guessed: no clicks were recorded)" } else { "" };
+        let guess = if !movie.has_clicks() { "  (guessed: no clicks were recorded)" } else { "" };
         println!("{:7.2} s to {:7.2} s  {:.2}x at {:.0}, {:.0}{guess}", z.start as f64 / 1e9, z.end as f64 / 1e9, z.level, z.x, z.y);
     }
     println!("{} zooms", look.zooms().len());

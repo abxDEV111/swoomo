@@ -5,7 +5,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- Current phase: 3, in three parts. The editor's tools, the camera with x264 and AGPL, and the new camera strip are built and pass on the real screen. Now the third part, in four steps: zooms by hand (being built), sizes and looks, sound and GIF, local videos. Stop after each step. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
+- Current phase: 3, in three parts. The editor's tools, the camera with x264 and AGPL, and the new camera strip are built and pass on the real screen. Now the third part, in four steps: zooms by hand (done), sizes and looks, sound and GIF, local videos. Stop after each step. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - For each check, show the command and its output. Record measurements in `docs/decisions.md`.
 - If a finding breaks the plan, stop and report it instead of working around it.
 - Never assume a desktop supports something. Ask at runtime and use the fallback in `plan.md`.
@@ -33,7 +33,7 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 - `scripts/wayland-box.sh <command>` does the same on Wayland with GNOME's window manager. It cannot record: use `swoomo-app --fake`.
 - `scripts/gnome-box.sh <command>` is the closest to a real GNOME desktop on X11: its window manager, drawn by the real graphics card.
 - `scripts/test-bar.sh` uses the recording bar like a person does, on both X11 desktops and on Wayland, all at once. Run it after every change to the bar. With `SWOOMO_STATS=1`, the bar prints when the camera goes on and off.
-- `scripts/test-editor.sh` uses the editor like a person does, on both desktops, with and without a camera, all four at once. Logs and pictures are in `target/editor/`. Run it after every change to the editor.
+- `scripts/test-editor.sh` uses the editor like a person does, on both desktops: the tools, the camera and the zooms, all six at once. About 1.5 minutes. Logs and pictures are in `target/editor/`. Run it after every change to the editor.
 - `scripts/sync-test.sh [seconds]` records flashes and beeps there and measures how far apart they end up in the MP4. `CAMERA=1` in front does it with the camera.
 - `scripts/real-test.sh [seconds]` does it on the real screen, speakers and camera, and measures the editor too. Ask the owner before every run, also to try the script itself: about 75 seconds of flashes and beeps. It starts only with `OWNER_SAID_YES=1`.
 - `scripts/export-speed.sh [seconds]` measures whole exports with zooms. Let the laptop rest first: it slows down after two minutes of load.

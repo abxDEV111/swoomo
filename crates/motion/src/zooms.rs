@@ -2,7 +2,6 @@
 //! adjusted by watching real recordings.
 
 use crate::{Place, SECOND};
-use serde::{Deserialize, Serialize};
 
 const fn ms(v: i64) -> i64 {
     v * 1_000_000
@@ -43,7 +42,7 @@ pub struct Click {
     pub y: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Zoom {
     pub start: i64,
     pub end: i64,
@@ -52,9 +51,12 @@ pub struct Zoom {
     /// Where the camera looks first.
     pub x: f32,
     pub y: f32,
-    /// Guessed from the pointer, because no clicks were recorded.
-    #[serde(default)]
-    pub suggested: bool,
+    /// Z2. It keeps looking there. Otherwise it follows the pointer.
+    pub stay: bool,
+    /// Z4. The picture jumps there and back.
+    pub at_once: bool,
+    /// Its two ends were set by hand, and not found from clicks.
+    pub exact: bool,
 }
 
 /// The area around some clicks.
@@ -114,7 +116,7 @@ pub fn from_clicks(clicks: &[Click], length: i64, canvas: (f32, f32)) -> Vec<Zoo
         }
         groups.push(Group { first: c.t, last: c.t, bounds: Bounds::of(c) });
     }
-    to_zooms(&groups, length, canvas, false)
+    to_zooms(&groups, length, canvas)
 }
 
 /// Suggested zooms from places where the pointer stops, for recordings
@@ -143,10 +145,10 @@ pub fn from_rests(path: &[Place], length: i64, canvas: (f32, f32)) -> Vec<Zoom> 
         before = (from.x, from.y);
         i = next;
     }
-    to_zooms(&groups, length, canvas, true)
+    to_zooms(&groups, length, canvas)
 }
 
-fn to_zooms(groups: &[Group], length: i64, canvas: (f32, f32), suggested: bool) -> Vec<Zoom> {
+fn to_zooms(groups: &[Group], length: i64, canvas: (f32, f32)) -> Vec<Zoom> {
     let mut zooms: Vec<Zoom> = vec![];
     let mut last = 0;
     for g in groups {
@@ -165,7 +167,9 @@ fn to_zooms(groups: &[Group], length: i64, canvas: (f32, f32), suggested: bool) 
             level: b.level(canvas).clamp(WIDEST, LEVEL),
             x: (b.left + b.right) / 2.0,
             y: (b.top + b.bottom) / 2.0,
-            suggested,
+            stay: false,
+            at_once: false,
+            exact: false,
         });
         last = g.last;
     }
@@ -193,7 +197,7 @@ mod tests {
     #[test]
     fn z1_one_click_gives_one_zoom_that_is_there_in_time() {
         let z = from_clicks(&[click(5000, 400.0, 300.0)], ms(20_000), CANVAS);
-        assert_eq!(z, [Zoom { start: ms(4400), end: ms(6600), level: 2.0, x: 400.0, y: 300.0, suggested: false }]);
+        assert_eq!(z, [Zoom { start: ms(4400), end: ms(6600), level: 2.0, x: 400.0, y: 300.0, stay: false, at_once: false, exact: false }]);
         assert_eq!(from_clicks(&[], ms(20_000), CANVAS), []);
     }
 
@@ -256,7 +260,6 @@ mod tests {
         path.extend((0..20).map(|i| place(12_000 + i * 20, 900.0, 100.0 + 40.0 * i as f32)));
         let z = from_rests(&path, ms(20_000), CANVAS);
         assert_eq!(z.len(), 2, "{z:?}");
-        assert!(z.iter().all(|z| z.suggested));
         assert!((z[0].x - 860.0).abs() < 40.0 && (z[1].y - 860.0).abs() < 40.0, "{z:?}");
         assert_eq!(from_rests(&[], ms(20_000), CANVAS), []);
     }
