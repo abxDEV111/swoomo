@@ -231,8 +231,8 @@ impl Movie {
 
     /// L6. The camera's small box, for letting the mouse move it. None without
     /// a camera. Its numbers are on the canvas, see `canvas`.
-    pub fn small_box(&self, edit: &Edit) -> Option<SmallBox> {
-        self.aspect.map(|a| SmallBox::new(self.canvas(edit.crop), a, &edit.camera))
+    pub fn small_box(&self, edit: &Edit, part: usize) -> Option<SmallBox> {
+        self.aspect.map(|a| SmallBox::new(self.canvas(edit.crop), a, &edit.camera.parts[part]))
     }
 
     pub fn has_camera(&self) -> bool {

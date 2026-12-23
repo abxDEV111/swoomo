@@ -1,12 +1,11 @@
 //! L5, L6. The camera in the editor: its views, its settings, and moving the
 //! small box with the mouse.
 
-use super::panel::card;
 use super::timeline::clock;
-use crate::theme::{ACCENT, DIM, HOVER, RAISED, TEXT, dim, heading, named, pulled, segments, slider, switch};
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use crate::theme::{ACCENT, DIM, HOVER, LINE, PANEL, RAISED, TEXT, dim, heading, named, pulled, segments, slider, switch};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use swoomo_export::{Movie, SmallBox};
-use swoomo_project::{BoxShape, CameraLook, Cuts, Edit, View};
+use swoomo_project::{BoxShape, CameraLook, CameraPart, Cuts, Edit, View};
 
 /// In the order of the keys 1 to 4.
 pub const VIEWS: [(View, &str, &str); 4] = [
@@ -67,27 +66,91 @@ fn buttons(ui: &mut Ui, now: View) -> Option<View> {
     clicked
 }
 
-/// The settings. `now` is the white line's moment in the recording. Without
-/// it, a view is chosen and has the same buttons already.
-pub fn settings(ui: &mut Ui, look: &mut CameraLook, now: Option<i64>) {
-    heading(ui, "CAMERA");
-    if let Some(now) = now {
-        ui.label(dim("From the white line on"));
-        if let Some(view) = buttons(ui, look.views[look.at(now)].view) {
-            look.show(now, view);
+const MENU: Vec2 = vec2(304.0, 64.0);
+
+/// The four views right above a part of the strip, whose middle is at `x`.
+/// Returns the one that was clicked, and whether the menu is under the mouse.
+pub fn menu(ui: &Ui, x: f32, bottom: f32, now: View) -> (Option<View>, bool) {
+    let room = ui.ctx().content_rect().shrink(8.0);
+    let left = (x - MENU.x / 2.0).clamp(room.left(), (room.right() - MENU.x).max(room.left()));
+    let area = egui::Area::new(ui.scope_id().with("camera menu")).order(egui::Order::Foreground).fixed_pos(pos2(left, bottom - MENU.y - 9.0));
+    let shown = area.show(ui.ctx(), |ui| {
+        let tip = pos2(x.clamp(left + 16.0, left + MENU.x - 16.0), bottom - 3.0);
+        let points = vec![tip, tip + vec2(-7.0, -7.0), tip + vec2(7.0, -7.0)];
+        ui.painter().add(egui::Shape::convex_polygon(points, LINE, Stroke::NONE));
+        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(12.0).inner_margin(7.0).shadow(ui.visuals().popup_shadow);
+        frame.show(ui, |ui| {
+            ui.set_width(MENU.x - 16.0);
+            buttons(ui, now)
+        })
+        .inner
+    });
+    (shown.inner, shown.response.contains_pointer())
+}
+
+/// What the settings show.
+pub struct Shown {
+    /// The part whose settings show.
+    pub part: usize,
+    /// It is chosen on the timeline, and not only under the white line.
+    pub chosen: bool,
+    /// The video is higher than wide.
+    pub upright: bool,
+}
+
+/// The settings of one part, and then those of all.
+pub fn settings(ui: &mut Ui, look: &mut CameraLook, cuts: &Cuts, s: &Shown) {
+    let i = s.part.min(look.parts.len() - 1);
+    let many = look.parts.len() > 1;
+    ui.horizontal(|ui| {
+        heading(ui, "CAMERA");
+        if many {
+            let from = cuts.video(look.parts[i].start).map_or(String::new(), |t| format!(" from {}", clock(t)));
+            let text = egui::RichText::new(format!("Part {} of {}{from}", i + 1, look.parts.len())).size(12.5);
+            ui.label(if s.chosen { text.color(ACCENT) } else { text.color(DIM) });
         }
-    }
+    });
     let of = |v: f32| format!("{:.0}%", v * 100.0);
-    if look.views.iter().any(|v| v.view == View::Small) {
-        ui.label(dim("Small box. Drag it in the picture to move it"));
-        segments(ui, &mut look.shape, &[(BoxShape::Circle, "Circle"), (BoxShape::Square, "Square"), (BoxShape::Wide, "Wide")]);
-        slider(ui, "Size", &mut look.size, CameraLook::SIZES, &of);
-        if look.shape != BoxShape::Circle {
-            slider(ui, "Corners", &mut look.corners, 0.0..=1.0, &of);
-        }
-        slider(ui, "Shadow", &mut look.shadow, 0.0..=1.0, &of);
-        switch(ui, &mut look.shrink, "Smaller during zooms");
+    let part = &mut look.parts[i];
+    if let Some(view) = buttons(ui, part.view) {
+        part.view = view;
     }
+    match part.view {
+        View::Small => {
+            ui.label(dim("Drag the box in the picture to move it"));
+            segments(ui, &mut part.shape, &[(BoxShape::Circle, "Circle"), (BoxShape::Square, "Square"), (BoxShape::Wide, "Wide")]);
+            slider(ui, "Size", &mut part.size, CameraPart::SIZES, &of);
+            if part.shape != BoxShape::Circle {
+                slider(ui, "Corners", &mut part.corners, 0.0..=1.0, &of);
+            }
+            slider(ui, "Shadow", &mut part.shadow, 0.0..=1.0, &of);
+            switch(ui, &mut part.shrink, "Smaller during zooms");
+        }
+        View::Split => {
+            let sides = if s.upright { ["Camera on top", "Camera below"] } else { ["Camera left", "Camera right"] };
+            segments(ui, &mut part.first, &[(true, sides[0]), (false, sides[1])]);
+            slider(ui, if s.upright { "Height" } else { "Width" }, &mut part.share, CameraPart::SHARES, &of);
+        }
+        View::Full | View::Screen => {}
+    }
+    if i > 0 {
+        switch(ui, &mut part.soft, "Glide in from the part before");
+    }
+    if many {
+        ui.horizontal(|ui| {
+            let boxed = matches!(look.parts[i].view, View::Small | View::Split);
+            if boxed && ui.button("Use for all parts").on_hover_text("All parts get this place, size and shape. What they show stays").clicked() {
+                look.use_for_all(i);
+            }
+            if i > 0 && ui.button("Remove cut").on_hover_text("The part before gets longer and takes this one's place").clicked() {
+                look.join(i);
+            }
+        });
+    } else {
+        ui.label(dim("Click the camera's strip and press C to cut it. Each part can show something else."));
+    }
+    ui.add_space(4.0);
+    ui.label(dim("In the whole video"));
     switch(ui, &mut look.mirror, "Mirror");
     let mut delay = look.delay as f32;
     let most = CameraLook::MOST_DELAY as f32;
@@ -100,39 +163,18 @@ pub fn settings(ui: &mut Ui, look: &mut CameraLook, now: Option<i64>) {
     }
 }
 
-/// The view that is chosen on the timeline. False when it was deleted.
-pub fn chosen(ui: &mut Ui, look: &mut CameraLook, cuts: &Cuts, i: usize) -> bool {
-    let mut stays = true;
-    card(ui, |ui| {
-        ui.horizontal(|ui| {
-            heading(ui, "CAMERA VIEW");
-            if let Some(t) = cuts.video(look.views[i].start) {
-                ui.label(dim(format!("from {}", clock(t))));
-            }
-        });
-        if let Some(view) = buttons(ui, look.views[i].view) {
-            look.change(i, view);
-            stays = false;
-        } else if ui.add_enabled(look.views.len() > 1, egui::Button::new("Delete")).on_hover_text("Delete or X").clicked() {
-            look.remove(i);
-            stays = false;
-        }
-    });
-    stays
-}
-
 /// The corners of the box, seen from its middle.
 const SIDES: [(i8, i8); 4] = [(-1, -1), (1, -1), (-1, 1), (1, 1)];
 
-/// Moves and resizes the small box in the picture at `place`. `drawn` is where
-/// the picture shows it, in parts of the picture. Returns whether the box was
-/// only clicked.
-pub fn over(ui: &mut Ui, place: Rect, movie: &Movie, edit: &mut Edit, drawn: Rect) -> bool {
-    let Some(now) = movie.small_box(edit) else { return false };
+/// Moves and resizes the small box of part `i` in the picture at `place`.
+/// `drawn` is where the picture shows it, in parts of the picture. Returns
+/// whether the box was only clicked.
+pub fn over(ui: &mut Ui, place: Rect, movie: &Movie, edit: &mut Edit, i: usize, drawn: Rect) -> bool {
+    let Some(now) = movie.small_box(edit, i) else { return false };
     let canvas = movie.canvas(edit.crop);
     // Screen pixels for each unit of the canvas.
     let k = place.width() / canvas.0;
-    let look = &edit.camera;
+    let look = &edit.camera.parts[i];
     let id = ui.scope_id().with("camera box");
     // A zoom may have made it smaller. While someone pulls it, the picture is a
     // little behind, so this counts from before.
@@ -140,7 +182,7 @@ pub fn over(ui: &mut Ui, place: Rect, movie: &Movie, edit: &mut Edit, drawn: Rec
     let pulling = ui.ctx().is_being_dragged(id) || SIDES.iter().any(|s| ui.ctx().is_being_dragged(id.with(s)));
     let by = ui.data(|d| d.get_temp(kept)).filter(|_| pulling).unwrap_or((drawn.height() * canvas.1 / now.area(0.0, 0.0, 1.0).height).clamp(0.3, 1.0));
     ui.data_mut(|d| d.insert_temp(kept, by));
-    let rect = |b: &SmallBox, l: &CameraLook| {
+    let rect = |b: &SmallBox, l: &CameraPart| {
         let a = b.area(l.x, l.y, by);
         Rect::from_min_size(place.min + vec2(a.x, a.y) * k, vec2(a.width, a.height) * k)
     };
@@ -160,7 +202,8 @@ pub fn over(ui: &mut Ui, place: Rect, movie: &Movie, edit: &mut Edit, drawn: Rec
             (snapping && (v - s).abs() * free * k < 12.0).then_some(s)
         };
         guides = (near(x, free.0), near(y, free.1));
-        (edit.camera.x, edit.camera.y) = (guides.0.unwrap_or(x), guides.1.unwrap_or(y));
+        let part = &mut edit.camera.parts[i];
+        (part.x, part.y) = (guides.0.unwrap_or(x), guides.1.unwrap_or(y));
     }
     let mut busy = body.hovered() || body.dragged() || body.has_focus();
     for s in SIDES {
@@ -175,17 +218,19 @@ pub fn over(ui: &mut Ui, place: Rect, movie: &Movie, edit: &mut Edit, drawn: Rec
             let still = at.center() - at.size() / 2.0 * side;
             let pull = (m - still) * side;
             let grown = ((pull.x / at.width() + pull.y / at.height()) / 2.0).max(0.05);
-            edit.camera.size = (edit.camera.size * grown).clamp(*CameraLook::SIZES.start(), *CameraLook::SIZES.end());
-            if let Some(new) = movie.small_box(edit) {
-                let size = rect(&new, &edit.camera).size();
+            let part = &mut edit.camera.parts[i];
+            part.size = (part.size * grown).clamp(*CameraPart::SIZES.start(), *CameraPart::SIZES.end());
+            if let Some(new) = movie.small_box(edit, i) {
+                let size = rect(&new, &edit.camera.parts[i]).size();
                 let min = pos2(if s.0 < 0 { still.x - size.x } else { still.x }, if s.1 < 0 { still.y - size.y } else { still.y });
                 let min = (min - place.min) / k;
-                (edit.camera.x, edit.camera.y) = new.place(min.x, min.y, by);
+                let part = &mut edit.camera.parts[i];
+                (part.x, part.y) = new.place(min.x, min.y, by);
             }
         }
     }
     if busy {
-        let at = movie.small_box(edit).map_or(at, |b| rect(&b, &edit.camera));
+        let at = movie.small_box(edit, i).map_or(at, |b| rect(&b, &edit.camera.parts[i]));
         let p = ui.painter().with_clip_rect(place);
         let dashed = Stroke::new(1.0, ACCENT);
         if let Some(v) = guides.0 {

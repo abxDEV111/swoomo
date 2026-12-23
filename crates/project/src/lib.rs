@@ -18,7 +18,7 @@ mod edit;
 mod events;
 mod recording;
 
-pub use camera::{BoxShape, CameraLook, View, ViewFrom};
+pub use camera::{BoxShape, CameraLook, CameraPart, View};
 pub use cuts::{Clip, Cuts, LEAST, SPEEDS};
 pub use edit::{ClickEffect, Color, Crop, Edit, Effect, Frame, Marker};
 pub use events::{Event, EventReader, EventWriter, Track};

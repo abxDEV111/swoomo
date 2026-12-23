@@ -6,7 +6,7 @@ use crate::theme::{ACCENT, BG, DIM, HOVER, Icon, LINE, RAISED, TEXT, YELLOW, ico
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use swoomo_motion::Zoom;
 use std::ops::Range;
-use swoomo_project::{CameraLook, Cuts, Marker, View, ViewFrom};
+use swoomo_project::{CameraLook, CameraPart, Cuts, Marker, View};
 
 const NUMBERS: f32 = 15.0;
 const FLAGS: f32 = 16.0;
@@ -14,7 +14,7 @@ const CLIPS: f32 = 46.0;
 const JOINS: f32 = 18.0;
 const ZOOMS: f32 = 22.0;
 const BAR: f32 = 10.0;
-const VIEWS: f32 = 24.0;
+const PARTS: f32 = 32.0;
 const HEIGHT: f32 = NUMBERS + FLAGS + CLIPS + JOINS + ZOOMS + BAR;
 /// The camera's own colour.
 const FILM: Color32 = Color32::from_rgb(84, 150, 206);
@@ -29,33 +29,43 @@ const CLOSEST: f32 = 2.0;
 pub enum Chosen {
     Clip(usize),
     Marker(usize),
-    /// L5. A view of the camera.
-    View(usize),
+    /// L5. A part of the camera's strip.
+    Part(usize),
+}
+
+/// The two rows that can be cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Strip {
+    #[default]
+    Screen,
+    Camera,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Act {
     /// Show this moment. The flag is set while the mouse is still down.
     To(i64, bool),
-    CutAt(i64),
+    CutAt(Strip, i64),
     /// Move an end of a segment to this moment of the recording.
     Edge { clip: usize, start: bool, to: i64 },
     BringBack(usize),
     /// Move a marker to this moment of the recording.
     Marker(usize, i64),
-    /// Move the start of a camera view to this moment of the recording.
-    /// `before` is the view that shows before it.
-    View { before: usize, i: usize, to: i64 },
+    /// Move the start of a camera part to this moment of the recording.
+    /// `before` is the part that shows before it.
+    Part { before: usize, i: usize, to: i64 },
+    /// What a camera part shows.
+    Show(usize, View),
 }
 
 /// How high the timeline is.
 pub fn height(camera: bool) -> f32 {
-    if camera { HEIGHT + VIEWS } else { HEIGHT }
+    if camera { HEIGHT + PARTS } else { HEIGHT }
 }
 
-/// L5. The camera's views, in recording time, and where it was on.
+/// L5. The camera's parts, in recording time, and where it was on.
 pub struct Track<'a> {
-    pub views: &'a [ViewFrom],
+    pub parts: &'a [CameraPart],
     pub filmed: &'a [Range<i64>],
 }
 
@@ -71,13 +81,13 @@ pub struct Given<'a> {
     pub camera: Option<Track<'a>>,
 }
 
-/// Which view shows from when to when, in video time. A cut inside a view does
+/// Which part shows from when to when, in video time. A cut in the video does
 /// not divide it.
-fn spans(views: &[ViewFrom], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
+fn spans(parts: &[CameraPart], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
     let mut out: Vec<(usize, Range<i64>)> = vec![];
     for (c, clip) in cuts.clips().iter().enumerate() {
-        for (i, v) in views.iter().enumerate() {
-            let (a, b) = (v.start.max(clip.start), views.get(i + 1).map_or(i64::MAX, |n| n.start).min(clip.end));
+        for (i, v) in parts.iter().enumerate() {
+            let (a, b) = (v.start.max(clip.start), parts.get(i + 1).map_or(i64::MAX, |n| n.start).min(clip.end));
             if a >= b {
                 continue;
             }
@@ -105,6 +115,10 @@ struct Pull {
 pub struct Timeline {
     pub chosen: Option<Chosen>,
     pub scissors: bool,
+    /// The strip that was clicked last. C cuts it.
+    pub strip: Strip,
+    /// The part whose views show above it, to choose from.
+    pub menu: Option<usize>,
     /// 1.0 shows the whole video.
     zoom: f32,
     /// The moment at the left side, in seconds.
@@ -116,7 +130,7 @@ pub struct Timeline {
 
 impl Default for Timeline {
     fn default() -> Self {
-        Self { chosen: None, scissors: false, zoom: 1.0, left: 0.0, pull: None, last: 0 }
+        Self { chosen: None, scissors: false, strip: Strip::Screen, menu: None, zoom: 1.0, left: 0.0, pull: None, last: 0 }
     }
 }
 
@@ -220,33 +234,34 @@ impl Timeline {
         let row = |top: f32, height: f32| Rect::from_min_size(pos2(all.left(), all.top() + top), vec2(all.width(), height));
         let (flags, clips) = (row(NUMBERS, FLAGS), row(NUMBERS + FLAGS, CLIPS));
         let (joins, zooms) = (row(NUMBERS + FLAGS + CLIPS, JOINS), row(NUMBERS + FLAGS + CLIPS + JOINS, ZOOMS));
-        let views = row(HEIGHT - BAR, if g.camera.is_some() { VIEWS } else { 0.0 });
+        let parts = row(HEIGHT - BAR, if g.camera.is_some() { PARTS } else { 0.0 });
         let mut act = None;
 
         self.ruler(&p, all, s, whole);
         // The rest is pulled over the ruler, so it gets the mouse first.
         let seek = |at: Pos2, snapping: bool| {
             let t = s.t(at.x).clamp(0, whole);
-            let to = (0..=g.cuts.clips().len()).map(|i| if i == 0 { 0 } else { g.cuts.place(i - 1).end }).chain(g.markers.iter().filter_map(|m| g.cuts.video(m.t))).chain(g.camera.iter().flat_map(|c| c.views).filter_map(|v| g.cuts.video(v.start)));
+            let to = (0..=g.cuts.clips().len()).map(|i| if i == 0 { 0 } else { g.cuts.place(i - 1).end }).chain(g.markers.iter().filter_map(|m| g.cuts.video(m.t))).chain(g.camera.iter().flat_map(|c| c.parts).filter_map(|v| g.cuts.video(v.start)));
             if snapping { snap(s, t, to).unwrap_or(t) } else { t }
         };
         let snapping = !ui.input(|i| i.modifiers.alt);
-        let over = ui.input(|i| i.pointer.hover_pos()).filter(|at| clips.contains(*at) && back.contains_pointer());
+        let over = ui.input(|i| i.pointer.hover_pos()).filter(|at| (clips.contains(*at) || parts.contains(*at)) && back.contains_pointer());
         if !self.scissors {
             if let Some(at) = back.interact_pointer_pos().filter(|_| back.clicked() || back.dragged()) {
                 if back.clicked() {
                     self.chosen = None;
                 }
+                self.menu = None;
                 act = Some(Act::To(seek(at, snapping), back.dragged()));
             }
             if back.drag_stopped() {
                 act = Some(Act::To(g.now, false));
             }
         }
-        act = self.clips(ui, &p, clips, s, g).map(|(i, at)| { self.chosen = Some(Chosen::Clip(i)); Act::To(seek(at, snapping), false) }).or(act);
+        act = self.clips(ui, &p, clips, s, g).map(|(i, at)| { (self.chosen, self.strip, self.menu) = (Some(Chosen::Clip(i)), Strip::Screen, None); Act::To(seek(at, snapping), false) }).or(act);
         self.zooms(&p, zooms, s, g.zooms);
         if let Some(track) = &g.camera {
-            act = self.views(ui, &p, views, s, g, track, snapping).map(|a| match a {
+            act = self.parts(ui, &p, parts, s, g, track, snapping).map(|a| match a {
                 Ok(at) => Act::To(seek(at, snapping), false),
                 Err(a) => a,
             }).or(act);
@@ -256,7 +271,7 @@ impl Timeline {
         }
         // Behind the numbers and flags, or it would hide them.
         let head = s.x(g.now);
-        p.vline(head, all.top() + 6.0..=zooms.bottom().max(views.bottom()), Stroke::new(2.0, Color32::WHITE));
+        p.vline(head, all.top() + 6.0..=zooms.bottom().max(parts.bottom()), Stroke::new(2.0, Color32::WHITE));
         p.circle_filled(pos2(head, all.top() + 7.0), 5.0, Color32::WHITE);
         act = self.joins(ui, &p, joins, clips, s, g).map(Act::BringBack).or(act);
         act = self.flags(ui, &p, flags, clips, s, g, snapping).or(act);
@@ -265,18 +280,25 @@ impl Timeline {
             && let Some(at) = over
         {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-            let mut to = (g.markers.iter().filter_map(|m| g.cuts.video(m.t))).chain([g.now]);
+            let (strip, cut) = if parts.contains(at) { (Strip::Camera, parts) } else { (Strip::Screen, clips) };
+            let mut to = (g.markers.iter().filter_map(|m| g.cuts.video(m.t))).chain([g.now]).chain((1..g.cuts.clips().len()).filter(|_| strip == Strip::Camera).map(|i| g.cuts.place(i).start));
             let t = s.t(at.x).clamp(0, whole);
             let t = if snapping { snap(s, t, &mut to).unwrap_or(t) } else { t };
             let x = s.x(t);
-            p.vline(x, clips.top() - 3.0..=clips.bottom() + 3.0, Stroke::new(1.5, ACCENT));
-            let sign = Rect::from_center_size(pos2(x, clips.top() - 11.0), vec2(70.0, 18.0));
+            p.vline(x, cut.top() - 3.0..=cut.bottom() + 3.0, Stroke::new(1.5, ACCENT));
+            let sign = Rect::from_center_size(pos2(x, cut.top() - 11.0), vec2(70.0, 18.0));
             p.rect_filled(sign, 6.0, ACCENT);
             icon(&p, Icon::Scissors, sign.left_center() + vec2(12.0, 0.0), 12.0, BG);
             p.text(sign.right_center() - vec2(7.0, 0.0), Align2::RIGHT_CENTER, clock(t), FontId::proportional(11.0), BG);
             if ui.input(|i| i.pointer.primary_clicked()) {
-                act = Some(Act::CutAt(t));
+                self.strip = strip;
+                act = Some(Act::CutAt(strip, t));
             }
+        }
+        // C cuts this one.
+        if g.camera.is_some() {
+            let r = if self.strip == Strip::Camera { parts } else { clips };
+            p.rect_filled(Rect::from_x_y_ranges(all.left()..=all.left() + 3.0, r.y_range().shrink(3.0)), 1.5, ACCENT);
         }
         self.bar(ui, &p, row(all.height() - BAR, BAR).shrink2(vec2(SIDE, 0.0)), whole);
         self.last = g.now;
@@ -531,42 +553,48 @@ impl Timeline {
         }
     }
 
-    /// L5. The camera's views. Returns where one was clicked, or its new start.
+    /// L5. The camera's strip. Returns where a part was clicked, or a change.
     #[allow(clippy::too_many_arguments)]
-    fn views(&mut self, ui: &Ui, p: &egui::Painter, row: Rect, s: &Scale, g: &Given, track: &Track, snapping: bool) -> Option<Result<Pos2, Act>> {
+    fn parts(&mut self, ui: &Ui, p: &egui::Painter, row: Rect, s: &Scale, g: &Given, track: &Track, snapping: bool) -> Option<Result<Pos2, Act>> {
         let mut out = None;
         let line = row.shrink2(vec2(SIDE, 0.0));
-        let all = spans(track.views, g.cuts);
+        let all = spans(track.parts, g.cuts);
         for (i, span) in &all {
-            let view = track.views[*i].view;
-            let block = Rect::from_x_y_ranges(s.x(span.start)..=s.x(span.end), row.y_range()).shrink2(vec2(0.5, 2.0));
+            let view = track.parts[*i].view;
+            let block = Rect::from_x_y_ranges(s.x(span.start)..=s.x(span.end), row.y_range());
+            let block = block.shrink2(vec2(1.0_f32.min(block.width() / 4.0), 2.0));
             if !block.intersects(row) {
                 continue;
             }
-            let chosen = self.chosen == Some(Chosen::View(*i));
+            let chosen = self.chosen == Some(Chosen::Part(*i));
             let mut hover = false;
             if !self.scissors {
-                let r = ui.interact(block.intersect(row), ui.scope_id().with(("view", *i, span.start)), Sense::click());
-                named(&r, &format!("Camera view {} from {}: {}", i + 1, clock(span.start), camera::name(view)), Some(chosen));
+                let r = ui.interact(block.intersect(row), ui.scope_id().with(("part", *i, span.start)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                named(&r, &format!("Camera part {} from {}: {}", i + 1, clock(span.start), camera::name(view)), Some(chosen));
                 hover = r.hovered();
                 if r.clicked() {
-                    self.chosen = Some(Chosen::View(*i));
+                    self.strip = Strip::Camera;
+                    self.menu = (!chosen || self.menu != Some(*i)).then_some(*i);
+                    self.chosen = Some(Chosen::Part(*i));
                     out = Some(Ok(r.interact_pointer_pos().unwrap_or(block.center())));
                 }
             }
-            let color = if view == View::Screen { DIM } else { FILM };
-            p.rect(block, 5.0, color.gamma_multiply(if hover || chosen { 0.42 } else { 0.28 }), Stroke::new(1.0, color.gamma_multiply(0.8)), StrokeKind::Inside);
+            let hidden = view == View::Screen;
+            let color = if hidden { DIM } else { FILM };
+            let strength = if hidden { 0.05 } else { 0.3 } + if hover || chosen { 0.12 } else { 0.0 };
+            p.rect(block, 7.0, color.gamma_multiply(strength), Stroke::new(1.0, color.gamma_multiply(if hidden { 0.4 } else { 0.8 })), StrokeKind::Inside);
             if chosen {
-                p.rect_stroke(block, 5.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                p.rect_stroke(block, 7.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
             }
             let seen = block.intersect(line);
-            let text = p.layout_no_wrap(camera::name(view).into(), FontId::proportional(11.5), TEXT);
+            let ink = if hidden { DIM } else { TEXT };
+            let text = p.layout_no_wrap(if hidden { "Camera hidden" } else { camera::name(view) }.into(), FontId::proportional(12.0), ink);
             let full = text.size().x + 30.0;
             if seen.width() > full + 14.0 {
-                camera::pictogram(p, pos2(seen.center().x - full / 2.0 + 11.0, seen.center().y), view, TEXT);
-                p.galley(pos2(seen.center().x - full / 2.0 + 30.0, seen.center().y - text.size().y / 2.0), text, TEXT);
+                camera::pictogram(p, pos2(seen.center().x - full / 2.0 + 11.0, seen.center().y), view, ink);
+                p.galley(pos2(seen.center().x - full / 2.0 + 30.0, seen.center().y - text.size().y / 2.0), text, ink);
             } else if seen.width() > 32.0 {
-                camera::pictogram(p, seen.center(), view, TEXT);
+                camera::pictogram(p, seen.center(), view, ink);
             }
         }
         // Where the camera was not on, only the screen can show.
@@ -588,17 +616,35 @@ impl Timeline {
         if self.scissors {
             return out;
         }
+        // Closes when the mouse is pressed anywhere else, or when its part has
+        // gone. A click on a part above has just opened it.
+        if let Some(i) = self.menu {
+            let place = all.iter().filter(|a| a.0 == i).map(|a| Rect::from_x_y_ranges(s.x(a.1.start)..=s.x(a.1.end), row.y_range()).intersect(line)).find(|r| r.width() > 0.0);
+            match place.filter(|_| self.chosen == Some(Chosen::Part(i))) {
+                Some(r) => {
+                    let (view, over) = camera::menu(ui, r.center().x, row.top(), track.parts[i].view);
+                    if let Some(v) = view {
+                        out = Some(Err(Act::Show(i, v)));
+                    }
+                    let elsewhere = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !row.contains(at)));
+                    if view.is_some() || (elsewhere && !over) {
+                        self.menu = None;
+                    }
+                }
+                None => self.menu = None,
+            }
+        }
         // The borders between them, above everything else.
         for (n, w) in all.windows(2).enumerate() {
             let (i, t) = (w[1].0, w[1].1.start);
             let x = s.x(t);
             // A border that was cut away is not at its own moment any more.
-            if i == 0 || g.cuts.video(track.views[i].start) != Some(t) || !row.x_range().contains(x) {
+            if i == 0 || g.cuts.video(track.parts[i].start) != Some(t) || !row.x_range().contains(x) {
                 continue;
             }
             let grip = Rect::from_center_size(pos2(x, row.center().y), vec2(10.0, row.height()));
             let r = ui.interact(grip, ui.scope_id().with(("border", n)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Where the camera's view changes"));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Border between two camera parts"));
             if r.hovered() || r.dragged() {
                 p.rect_filled(grip.shrink2(vec2(3.0, 1.0)), 2.0, ACCENT);
             }
@@ -606,9 +652,9 @@ impl Timeline {
                 let to = s.t(at.x);
                 let goals = (0..g.cuts.clips().len()).map(|i| g.cuts.place(i).start).chain(g.markers.iter().filter_map(|m| g.cuts.video(m.t))).chain([g.now]);
                 let to = if snapping { snap(s, to, goals).unwrap_or(to) } else { to };
-                // Not past the views that show beside it.
+                // Not past the parts that show beside it.
                 let (least, most) = (w[0].1.start + CameraLook::LEAST, w[1].1.end - CameraLook::LEAST);
-                out = Some(Err(Act::View { before: w[0].0, i, to: g.cuts.recording(to.min(most).max(least)) }));
+                out = Some(Err(Act::Part { before: w[0].0, i, to: g.cuts.recording(to.min(most).max(least)) }));
             }
         }
         out
@@ -677,10 +723,10 @@ mod tests {
     }
 
     #[test]
-    fn l5_a_cut_inside_a_view_does_not_divide_it() {
+    fn l5_a_cut_in_the_video_does_not_divide_the_camera() {
         use swoomo_project::Clip;
-        let views = [(0, View::Small), (5, View::Full), (8, View::Split)].map(|v| ViewFrom { start: v.0 * S, view: v.1 });
-        let list = |cuts: &Cuts| spans(&views, cuts).into_iter().map(|(i, r)| (i, r.start / S, r.end / S)).collect::<Vec<_>>();
+        let parts = [(0, View::Small), (5, View::Full), (8, View::Full)].map(|v| CameraPart::new(v.0 * S, v.1));
+        let list = |cuts: &Cuts| spans(&parts, cuts).into_iter().map(|(i, r)| (i, r.start / S, r.end / S)).collect::<Vec<_>>();
         assert_eq!(list(&Cuts::new(&[], 10 * S)), [(0, 0, 5), (1, 5, 8), (2, 8, 10)]);
         let clip = |a: i64, b: i64, speed| Clip { start: a * S, end: b * S, speed };
         assert_eq!(list(&Cuts::new(&[clip(0, 2, 1.0), clip(3, 5, 2.0), clip(8, 10, 1.0)], 10 * S)), [(0, 0, 3), (2, 3, 5)]);

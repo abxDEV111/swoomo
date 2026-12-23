@@ -91,16 +91,15 @@ impl Panel {
         match *chosen {
             Some(Chosen::Clip(i)) if i < cuts.clips().len() => segment(ui, cuts, i, chosen),
             Some(Chosen::Marker(i)) if i < edit.markers.len() => self.marker(ui, edit, cuts, i, chosen),
-            Some(Chosen::View(i)) if i < edit.camera.views.len() && !camera::chosen(ui, &mut edit.camera, cuts, i) => *chosen = None,
             _ => {}
         }
     }
 
-    /// `camera` is there if a camera was recorded. See `camera::settings`.
-    pub fn show(&mut self, ui: &mut Ui, edit: &mut Edit, camera: Option<Option<i64>>) {
+    /// `camera` is there if a camera was recorded.
+    pub fn show(&mut self, ui: &mut Ui, edit: &mut Edit, cuts: &Cuts, camera: Option<camera::Shown>) {
         ui.spacing_mut().item_spacing = vec2(8.0, 9.0);
-        if let Some(now) = camera {
-            camera::settings(ui, &mut edit.camera, now);
+        if let Some(s) = camera {
+            camera::settings(ui, &mut edit.camera, cuts, &s);
             ui.add_space(12.0);
         }
         self.background(ui, edit);

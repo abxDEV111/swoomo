@@ -286,8 +286,8 @@ The new licence, x264 for exports, recording a camera (R5, R19), its views (L5, 
 - **OpenH264 still records, and exports where x264 does not start.** One tiny picture tests that before each export. `SWOOMO_NO_X264=1` forces OpenH264. A busy recording with a camera came out whole that way, at 44 pictures a second on battery.
 - **The camera's own JPEG pictures are saved unchanged**, in one file per section. `crates/camera` talks to the kernel directly (V4L2), without a library, and picks the largest smooth size up to full HD. Cameras without JPEG get theirs made by us. The kernel's times are used if they are on our clock. If not, the difference is measured.
 - **A missing, busy or unplugged camera costs only the camera.** One message says why, and the rest is recorded. A busy camera gets 1.5 s to become free.
-- **Views are stored in recording time**, like zooms. A change takes 0.5 s and ends at the chosen moment, so the new view is already there when the white line stands on it. `project.json` is now version 3 and `recording.json` version 2. Older ones still open.
-- **Zooms never move the camera.** The small box only shrinks, to 72% at 2× and closer, and this can be switched off. In the side-by-side and camera-only views, a zoom stays inside the screen's card. Side by side puts the camera on the side where its small box is.
+- **Views are stored in recording time**, like zooms. A change takes 0.5 s and ends at the chosen moment, so the new view is already there when the white line stands on it. `project.json` became version 3 and `recording.json` version 2. Older ones still open.
+- **Zooms never move the camera.** The small box only shrinks, to 72% at 2× and closer, and this can be switched off. In the side-by-side and camera-only views, a zoom stays inside the screen's card.
 - **The nearest camera picture shows, not the last one before.** With the last one, the camera came up to 41.5 ms after the sound (limit 40).
 - **Tests use a made-up camera**, `SWOOMO_FAKE_CAMERA=1`. `unplug:60` pulls its plug after 60 pictures, and `flash:FILE` makes it white at the times in a file. All box scripts set it, because programs in there can reach the laptop's camera. **That real one has not been opened yet.**
 - **A slow disk no longer costs pictures.** While another program writes a lot, Linux can hold up our writing for 0.8 s, because we push the files to the disk every 1.5 s. The recorder waited for that and lost pictures. Now a thread of its own writes all files, and up to 200 MB wait in memory. If even that is full, the camera gives up first, then the screen.
@@ -299,8 +299,18 @@ The new licence, x264 for exports, recording a camera (R5, R19), its views (L5, 
 - **The editor plans for the queue.** Finished pictures wait for the screen in a queue of the graphics card. The editor now asks for a queue of one picture and not two, which took 24 ms away and kept 60 pictures a second. It asks for each picture two frames earlier for the rest. No program can ask how long the queue is, so this number is measured, on one card.
 - **The bar listens as soon as someone uses it.** It waited for "Get started" on the welcome page, and one can use the whole bar without pressing that. The owner's meters stood still for that reason. Now whatever closes the page counts as having seen it. A meter that hears nothing for 4 s connects again.
 - **Microphones pop when they wake up.** The owner's is at full volume for 0.3 s and fades within 1 s, in each of four tries. The meter ignores that first second, or it would say "Too loud" each time. Because the bar now keeps the microphone awake, the pop is over before a recording starts.
-- **After a restart on Wayland, Swoomo waits for the recorder's last word.** Without that it sometimes said "This recording was interrupted" about a good one, and did not open the editor. It happened in 5 of 9 runs with three desktops at once, and in 0 of 6 since.
+- **After a restart on Wayland, Swoomo waits for the recorder's last word.** Without that it sometimes said "This recording was interrupted" about a good one, and did not open the editor. It happened in 14 of 19 runs with three desktops at once, and in 0 of 6 since.
 - **A busy graphics card is not a broken one.** With four test desktops starting at once, the window once waited over 4 s for the card, and the editor drew its preview without the card from then on. Now it keeps the card. It did not happen again in three runs before this change, so the change itself is untested.
+
+**The camera's strip, second design (L5, L6).** The owner could not cut the first one, and answered eight questions on 23 December 2026:
+
+- The strip is cut on its own: the scissors cut the strip under the mouse, and C cuts the one that was clicked last. An orange mark at its left side shows which one that is.
+- Each part has its own view, place, size and shape, and side by side its own side and width (15 to 60%). "Use for all parts" copies all of that, but not the view.
+- A click on a part opens the four views right above it. The settings and the keys 1 to 4 change the same part: the chosen one, or the one under the white line.
+- Delete hides the camera there. "Remove cut" gives a part's time to the one before.
+- Each part glides in, or comes at once. After a cut in the video, and where the camera was off, it always glides.
+- Two parts that look the same stay two. The first design made one of them, so a plain cut was impossible.
+- `project.json` is now version 4. In older files, every part gets the look that the whole video had.
 
 | Check | Result |
 | --- | --- |
@@ -313,10 +323,10 @@ The new licence, x264 for exports, recording a camera (R5, R19), its views (L5, 
 | Unplugged camera | **Pass** in the app, on X11 (two desktops) and Wayland: the rest is saved, all 95 pictures until then are kept, and one message appears |
 | Views | **Pass**: preview and finished file match in all four, also during every change. 134 of 330 pictures compared, with and without the card, at least 38.2 dB (limit 30, because the file is compressed). Card and processor draw the same in six cases with a camera (limit 45) |
 | Speed with a camera | Export on mains, 20 s of a busy screen: 67 pictures a second with only the screen, 63 with the small box, 68 side by side, 58 with only the camera. Preview at 1280×720 on battery, in the same order and before both files were read at the same time: 178, 163, 142 and 117 |
-| Used like a person | **Pass**: `scripts/test-editor.sh`, 27 checks of the tools and 11 of the camera on each of two desktops, 76 in all |
+| Used like a person | **Pass**: `scripts/test-editor.sh`, 27 checks of the tools and 14 of the camera on each of two desktops, 82 in all |
 | Recording bar | **Pass**: `scripts/test-bar.sh`, 53 steps on each X11 desktop and 9 on Wayland |
 | Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10: both packages open, record screen, sound and a made-up camera, export and edit. Command: `scripts/old-systems.sh` |
-| All checks | **Pass**: `scripts/check.sh x11` reports 158 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11. The 5 need a screen or play a tone: the X11 part runs them |
+| All checks | **Pass**: `scripts/check.sh x11` reports 160 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11. The 5 need a screen or play a tone: the X11 part runs them |
 | Real screen and speakers | **Pass**: picture and sound 4.9 to 21.6 ms apart in 40 s with 20 flashes (limit 40). Command: `scripts/real-test.sh`, with the owner's yes |
 | Real camera, recording | **Pass**: 1,205 pictures in 40 s, about 30 a second, none missed |
 | Real camera, against the screen | **Not measured**: its picture was one frozen grey without any noise, so it was covered or switched off. The owner has to look |

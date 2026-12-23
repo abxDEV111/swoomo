@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use swoomo_export::{Movie, in_video};
-use swoomo_project::{CameraLook, ClickEffect, Cuts, Edit, Effect, Project, View, ViewFrom};
+use swoomo_project::{CameraLook, ClickEffect, Cuts, Edit, Effect, Project};
 use timeline::{Act, Chosen, Given, Timeline, Track};
 
 pub const SIZE: Vec2 = vec2(1280.0, 860.0);
@@ -76,6 +76,10 @@ pub struct Editor {
     ahead: i64,
     /// The picture on the screen.
     shown: u64,
+    /// The camera part in the settings.
+    part_shown: Option<usize>,
+    /// What was chosen when the settings last scrolled to it.
+    scrolled: Option<Chosen>,
     /// Goes on after the timeline is let go.
     resume: bool,
     changed: Option<Instant>,
@@ -115,7 +119,7 @@ fn shown(e: &Edit, cropping: bool) -> Edit {
     if !cropping {
         return e;
     }
-    let camera = CameraLook { views: vec![ViewFrom { start: 0, view: View::Screen }], ..e.camera.clone() };
+    let camera = CameraLook::hidden();
     Edit { crop: None, frame: None, auto_zoom: false, camera, click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
 }
 
@@ -147,6 +151,8 @@ impl Editor {
             resized: None,
             ahead: 25_000_000,
             shown: 0,
+            part_shown: None,
+            scrolled: None,
             resume: false,
             changed: None,
             message,
@@ -298,7 +304,8 @@ impl Editor {
         let canvas = ui.interact(place, ui.scope_id().with("canvas"), Sense::click());
         // The box was drawn after the picture, so it gets the mouse first.
         let before = self.edit.camera.clone();
-        let on_box = small.is_some_and(|s| camera::over(ui, place, &movie, &mut self.edit, s));
+        let part = self.edit.camera.at(o.at());
+        let on_box = small.is_some_and(|s| camera::over(ui, place, &movie, &mut self.edit, part, s));
         if self.edit.camera != before {
             self.changed = Some(Instant::now());
             ui.ctx().request_repaint();
@@ -339,7 +346,7 @@ impl Editor {
         let (cuts, now) = (o.cuts.clone(), o.transport.now());
         let zooms = in_video(&self.preview.zooms(), &cuts);
         let filmed = movie.filmed(i64::from(self.edit.camera.delay) * 1_000_000);
-        let camera = movie.has_camera().then_some(Track { views: &self.edit.camera.views, filmed: &filmed });
+        let camera = movie.has_camera().then_some(Track { parts: &self.edit.camera.parts, filmed: &filmed });
         let act = self.timeline.show(ui, &Given { camera, cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, clicks: movie.clicks(), markers: &self.edit.markers });
         match act {
             Some(Act::To(t, true)) => {
@@ -353,7 +360,8 @@ impl Editor {
                     o.transport.stop(t);
                 }
             }
-            Some(Act::CutAt(t)) => self.cut_at(t),
+            Some(Act::CutAt(strip, t)) => self.cut_at(strip, t),
+            Some(Act::Show(i, view)) => self.edit.camera.parts[i].view = view,
             Some(Act::Edge { clip, start, to }) => {
                 let mut c = (*cuts).clone();
                 if start { c.set_start(clip, to) } else { c.set_end(clip, to) }
@@ -370,9 +378,9 @@ impl Editor {
                 self.set_cuts(c);
             }
             Some(Act::Marker(i, t)) => self.edit.markers[i].t = t,
-            Some(Act::View { before, i, to }) => {
+            Some(Act::Part { before, i, to }) => {
                 let now = self.edit.camera.move_start(before, i, to);
-                // Views in between have gone, so the numbers are others.
+                // Parts in between have gone, so the numbers are others.
                 if now != i {
                     self.timeline.chosen = None;
                 }
@@ -437,16 +445,30 @@ impl eframe::App for Editor {
         let fill = |c, x, y| egui::Frame::new().fill(c).inner_margin(egui::Margin::symmetric(x, y));
         egui::Panel::top("top").frame(fill(PANEL, 14, 8)).show(ui, |ui| self.top(ui));
         egui::Panel::bottom("bottom").frame(fill(PANEL, 14, 10)).show(ui, |ui| self.bottom(ui));
+        // While it plays, the settings stay with one part, or they would jump.
+        let playing = self.open.as_ref().is_some_and(|o| o.transport.playing());
+        if !playing || matches!(self.timeline.chosen, Some(Chosen::Part(_))) {
+            self.part_shown = self.part();
+        }
+        let part = self.part_shown;
+        let upright = self.open.as_ref().is_some_and(|o| { let c = o.movie.canvas(self.edit.crop); c.0 < c.1 });
         egui::Panel::right("settings").exact_size(PANEL_WIDTH).resizable(false).frame(fill(PANEL, 0, 0)).show(ui, |ui| {
             let Some(o) = &mut self.open else { return };
             let mut cuts = (*o.cuts).clone();
-            let one = matches!(self.timeline.chosen, Some(Chosen::View(_)));
-            let camera = o.movie.has_camera().then(|| (!one).then(|| o.at()));
+            let camera = part.map(|p| camera::Shown { part: p, chosen: matches!(self.timeline.chosen, Some(Chosen::Part(_))), upright });
+            // A part was just chosen, so its settings come into view.
+            let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+            if self.timeline.chosen != self.scrolled {
+                self.scrolled = self.timeline.chosen;
+                if matches!(self.scrolled, Some(Chosen::Part(_))) {
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+            }
             // The crop tool shows the plain recording, so nothing here would.
             ui.add_enabled_ui(self.cropping.is_none(), |ui| {
                 o.panel.chosen(ui, &mut self.edit, &mut cuts, &mut self.timeline.chosen);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| o.panel.show(ui, &mut self.edit, camera));
+                scroll.show(ui, |ui| {
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| o.panel.show(ui, &mut self.edit, &cuts, camera));
                 });
             });
             if cuts != *o.cuts {

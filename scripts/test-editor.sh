@@ -59,7 +59,8 @@ e = json.load(open(f)) if os.path.exists(f) else {"clips": [], "markers": [], "c
 c = [(round(c["start"] / 1e9, 1), round(c["end"] / 1e9, 1), c["speed"]) for c in e["clips"]]
 m = [(round(m["t"] / 1e9, 1), m["name"]) for m in e["markers"]]
 cam = e.get("camera", {})
-v = [(round(i["start"] / 1e9, 1), i["view"]) for i in cam.get("views", [])]
+v = [(round(i["start"] / 1e9, 1), i["view"]) for i in cam.get("parts", [])]
+at = lambda n: tuple(round(cam["parts"][n][k], 2) for k in ("x", "y", "size"))
 print(eval(sys.argv[2]))
 P
 }
@@ -147,30 +148,37 @@ is "the video is as long as the segments" "$(ffmpeg -i "$home/out.mp4" 2>&1 | gr
 t = input().split()[1].split(':'); print(round(float(t[1]) * 60 + float(t[2])))")" "$(get 'round(sum((i[1] - i[0]) / i[2] for i in c))')"
 
 else
-# L5, L6: a recording with a camera. Its timeline has one more row, so the rest
-# stands 24 higher. The picture goes from 14, 84 to 952, 612.
+# L5, L6: a recording with a camera. Its strip is 824 down, so the rest stands
+# 32 higher. The picture goes from 14, 80 to 952, 608.
 c() { s "$1" 8.02; }
-click "$(c 7)" 676; key Home; shot 12-camera
-key Right Right; key 2; key Right Right; key 1; key Right; key 4
-saved "keys change the camera's view from the white line on" 'v' "[(0.0, 'small'), (2.0, 'full'), (4.0, 'small'), (5.0, 'screen')]"
-pull "$(c 4)" 828 "$(c 3)" 828
-saved "a border between two views can be pulled" 'round(v[2][0]), len(v)' "(3, 4)"
-click "$(c 3.7)" 828; shot 13-view; key x
-saved "X deletes the chosen view, and the one before takes its time" 'v' "[(0.0, 'small'), (2.0, 'full'), (5.0, 'screen')]"
-key ctrl+z; saved "undo brings it back" 'len(v)' 4
-click "$(c 3.7)" 828; click 1155 125; saved "a button changes the chosen view" 'v[2][1]' split
-sleep .3; shot 14-split; key Escape
-key Home; sleep .4; pull 868 528 104 162; shot 15-moved
-saved "the small box can be dragged, and snaps to a corner" 'cam["x"], cam["y"]' "(0.0, 0.0)"
-pull 167 237 236 306; at 100 160; sleep .3; shot 16-larger
-saved "a corner makes it larger, and the other one stays" '0.36 < cam["size"] < 0.42, abs(cam["x"]) + abs(cam["y"]) < 0.01' "(True, True)"
-click 1027 206; saved "it can be a circle" 'cam["shape"]' circle
-at 700 400; sleep .3; shot 17-circle
-click "$(c 5)" 753; key c; click "$(c 6)" 753; key x; sleep .3; shot 18-cut
-saved "cuts leave the views at their moments" 'len(c), [round(i[0]) for i in v]' "(1, [0, 2, 3, 5])"
-x key --delay 25 $(printf "ctrl+z %.0s" $(seq 20)); sleep .4
-saved "all of it can be undone too" 'v, c, cam["size"], cam["shape"], cam["x"]' "([(0.0, 'small')], [], 0.26, 'square', 1.0)"
-x key --delay 25 $(printf "ctrl+shift+z %.0s" $(seq 20)); sleep .4
+click "$(c 7)" 745; key Home; shot 12-camera
+click "$(c 2)" 824; shot 13-menu; key c; key 2
+saved "C cuts the strip that was clicked last, and a key changes the new part" 'v, len(c)' "([(0.0, 'small'), (2.0, 'full')], 0)"
+key s; click "$(c 4)" 824; key Escape
+saved "the scissors cut the camera alone, into two equal parts" 'v, len(c)' "([(0.0, 'small'), (2.0, 'full'), (4.0, 'full')], 0)"
+click "$(c 5)" 824; click 980 767
+saved "the menu above a part changes it" 'v[2][1], len(c)' "('split', 0)"
+click 1050 165; pull 1101 201 1186 201; sleep .3; shot 14-split
+saved "side by side: the side and the width" 'e["camera"]["parts"][2]["first"], e["camera"]["parts"][2]["share"] > 0.5' "(True, True)"
+key ctrl+z ctrl+z
+pull "$(c 4)" 824 "$(c 3)" 824
+saved "a border between two parts can be pulled" 'round(v[2][0]), len(v)' "(3, 3)"
+click "$(c 5)" 824; key x; shot 15-hidden
+saved "X hides the camera there" 'v' "[(0.0, 'small'), (2.0, 'full'), (3.0, 'screen')]"
+click "$(c 5)" 824; click 758 767
+saved "a click on the hidden part brings it back" 'v[2][1]' small
+key Escape Home; sleep .4; pull 868 524 104 158; shot 16-moved
+saved "the small box can be dragged, and snaps to a corner" 'at(0)' "(0.0, 0.0, 0.26)"
+saved "other parts keep their place" 'at(2)' "(1.0, 1.0, 0.26)"
+pull 167 233 236 302; at 100 156; sleep .3; shot 17-larger
+saved "a corner makes it larger, and the other one stays" '0.36 < at(0)[2] < 0.42, abs(at(0)[0]) + abs(at(0)[1]) < 0.01' "(True, True)"
+click 1027 184; saved "it can be a circle" '[i["shape"] for i in cam["parts"]]' "['circle', 'square', 'square']"
+at 700 400; sleep .3; shot 18-circle
+click "$(c 5)" 745; key c; click "$(c 6)" 745; key x; sleep .3; shot 19-cut
+saved "cuts in the video leave the camera at its moments" 'len(c), [round(i[0]) for i in v]' "(1, [0, 2, 3])"
+x key --delay 25 $(printf "ctrl+z %.0s" $(seq 25)); sleep .4
+saved "all of it can be undone too" 'v, c, at(0), cam["parts"][0]["shape"]' "([(0.0, 'small')], [], (1.0, 1.0, 0.26), 'square')"
+x key --delay 25 $(printf "ctrl+shift+z %.0s" $(seq 25)); sleep .4
 key Home space; sleep 2; key space; kill -0 $app && is "it still runs with a camera" yes yes
 fi
 grep -i "panic\|error" "$home/log" && wrong=1

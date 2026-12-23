@@ -3,10 +3,10 @@
 use super::Editor;
 use super::camera::VIEWS;
 use super::crop::Cropping;
-use super::timeline::{Chosen, clock};
+use super::timeline::{Chosen, Strip, clock};
 use crate::theme::{self, BG, DIM, Icon, LINE, PANEL, dim, icon_button, tool};
 use eframe::egui::{self, Key, Modifiers, RichText, Stroke, Ui, vec2};
-use swoomo_project::{Cuts, Marker};
+use swoomo_project::{Cuts, Marker, View};
 
 /// Below this width, the tools show no names.
 const WIDE: f32 = 960.0;
@@ -20,14 +20,14 @@ const KEYS: [(&str, &str); 19] = [
     ("Space or K", "Play and pause"),
     ("← and →", "One second back and on"),
     (", and .", "One picture back and on"),
-    ("↑ and ↓", "The cut, marker or camera view before and after"),
+    ("↑ and ↓", "The cut, marker or camera part before and after"),
     ("Home and End", "Start and end"),
-    ("C", "Cut at the white line"),
+    ("C", "Cut the strip you clicked last, at the white line"),
     ("S", "Scissors: cut where you click"),
-    ("X or Delete", "Delete the segment, marker or camera view"),
+    ("X or Delete", "Delete the segment or marker, or hide the camera part"),
     ("[ and ]", "Segment slower and faster"),
     ("M", "Set or remove a marker at the white line"),
-    ("1, 2, 3 and 4", "Camera: small box, alone, side by side, screen only"),
+    ("1, 2, 3 and 4", "Camera part: small box, alone, side by side, hidden"),
     ("+ and −", "See the timeline closer and wider"),
     ("F", "See the whole timeline"),
     ("Mouse wheel", "Move along the timeline, with Ctrl closer"),
@@ -50,8 +50,31 @@ impl Editor {
         Some((i, (*o.cuts).clone()))
     }
 
-    pub(super) fn cut_at(&mut self, t: i64) {
+    /// L5. The camera part that a key means: the chosen one, or the one under
+    /// the white line.
+    pub(super) fn part(&self) -> Option<usize> {
+        let o = self.open.as_ref().filter(|o| o.movie.has_camera())?;
+        match self.timeline.chosen {
+            Some(Chosen::Part(i)) if i < self.edit.camera.parts.len() => Some(i),
+            _ => Some(self.edit.camera.at(o.at())),
+        }
+    }
+
+    /// `t` counts in the video.
+    pub(super) fn cut_at(&mut self, strip: Strip, t: i64) {
         let Some(o) = &self.open else { return };
+        if strip == Strip::Camera && o.movie.has_camera() {
+            if let Some(i) = self.edit.camera.cut(o.cuts.recording(t.min(o.cuts.length() - 1))) {
+                // The next keys are for what comes from here on.
+                (self.timeline.chosen, self.timeline.menu) = (Some(Chosen::Part(i)), None);
+                // The scissors can be far from the white line, and one should
+                // see what the settings change.
+                if !o.transport.playing() {
+                    self.jump(t);
+                }
+            }
+            return;
+        }
         let mut c = (*o.cuts).clone();
         if c.cut(t) {
             self.timeline.chosen = None;
@@ -66,11 +89,11 @@ impl Editor {
             }
             return;
         }
-        if let Some(Chosen::View(i)) = self.timeline.chosen.take_if(|c| matches!(c, Chosen::View(_))) {
-            if self.edit.camera.views.len() == 1 {
-                self.message = Some("This is the only camera view. Press 4 at the start to show only the screen.".into());
-            }
-            return self.edit.camera.remove(i);
+        let camera = matches!(self.timeline.chosen, Some(Chosen::Part(_))) || (self.timeline.chosen.is_none() && self.timeline.strip == Strip::Camera);
+        if let Some(i) = self.part().filter(|_| camera) {
+            self.edit.camera.parts[i].view = View::Screen;
+            self.timeline.menu = None;
+            return;
         }
         let Some((i, mut c)) = self.meant() else { return };
         if c.remove(i) {
@@ -130,8 +153,8 @@ impl Editor {
         let Some(o) = &self.open else { return };
         let (now, c) = (o.transport.now(), &o.cuts);
         let all = (0..c.clips().len()).map(|i| c.place(i).end).chain([0]).chain(self.edit.markers.iter().filter_map(|m| c.video(m.t)));
-        let views = self.edit.camera.views.iter().filter(|_| o.movie.has_camera()).filter_map(|v| c.video(v.start));
-        let all = all.chain(views);
+        let parts = self.edit.camera.parts.iter().filter(|_| o.movie.has_camera()).filter_map(|v| c.video(v.start));
+        let all = all.chain(parts);
         let to = if back { all.filter(|t| *t < now - 1_000_000).max() } else { all.filter(|t| *t > now + 1_000_000).min() };
         if let Some(t) = to {
             self.jump(t);
@@ -182,7 +205,7 @@ impl Editor {
             return;
         }
         if pressed(Key::C) {
-            self.cut_at(now);
+            self.cut_at(self.timeline.strip, now);
         }
         if pressed(Key::S) {
             self.timeline.scissors = !self.timeline.scissors;
@@ -193,13 +216,13 @@ impl Editor {
         if pressed(Key::M) {
             self.marker(false);
         }
-        // L5. From the white line on.
+        // L5.
         for (key, (view, ..)) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(VIEWS) {
             if pressed(key)
-                && let Some(o) = self.open.as_ref().filter(|o| o.movie.has_camera())
+                && let Some(i) = self.part()
             {
-                self.edit.camera.show(o.at(), view);
-                self.timeline.chosen = None;
+                self.edit.camera.parts[i].view = view;
+                self.timeline.menu = None;
             }
         }
         for (key, faster) in [(Key::OpenBracket, false), (Key::CloseBracket, true)] {
@@ -219,7 +242,7 @@ impl Editor {
             self.timeline.set_closeness(0.0, length, now);
         }
         if pressed(Key::Escape) {
-            (self.timeline.scissors, self.timeline.chosen) = (false, None);
+            (self.timeline.scissors, self.timeline.chosen, self.timeline.menu) = (false, None, None);
         }
     }
 
@@ -248,15 +271,15 @@ impl Editor {
                 }
             }
             split(ui);
-            if tool(ui, Icon::Split, "Cut", "Cut at the white line (C)", false, wide).clicked() {
-                self.cut_at(now);
+            if tool(ui, Icon::Split, "Cut", if self.timeline.strip == Strip::Camera { "Cut the camera at the white line (C)" } else { "Cut at the white line (C)" }, false, wide).clicked() {
+                self.cut_at(self.timeline.strip, now);
             }
             if tool(ui, Icon::Scissors, "Scissors", "Cut where you click (S)", self.timeline.scissors, wide).clicked() {
                 self.timeline.scissors = !self.timeline.scissors;
             }
             let can = several || matches!(self.timeline.chosen, Some(Chosen::Marker(_)))
-                || matches!(self.timeline.chosen, Some(Chosen::View(_))) && self.edit.camera.views.len() > 1;
-            if ui.add_enabled_ui(can, |ui| tool(ui, Icon::Bin, "Delete", "Delete the segment, marker or camera view (X)", false, wide)).inner.clicked() {
+                || matches!(self.timeline.chosen, Some(Chosen::Part(i)) if self.edit.camera.parts.get(i).is_some_and(|p| p.view != View::Screen));
+            if ui.add_enabled_ui(can, |ui| tool(ui, Icon::Bin, "Delete", "Delete the segment or marker, or hide the camera part (X)", false, wide)).inner.clicked() {
                 self.delete_chosen();
             }
             split(ui);

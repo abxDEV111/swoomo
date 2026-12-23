@@ -2,7 +2,7 @@
 //! view changes. Numbers are on the canvas, whose shorter side has 1080 pixels.
 
 use std::ops::Range;
-use swoomo_project::{BoxShape, CameraLook, Cuts, View};
+use swoomo_project::{BoxShape, CameraLook, CameraPart, Cuts, View};
 use swoomo_render::{Area, Shadow};
 
 /// A change takes this long. It ends at the moment that was chosen, so that
@@ -10,8 +10,6 @@ use swoomo_render::{Area, Shadow};
 const MOVE: i64 = 500_000_000;
 /// Between the small box and the edge, at rest.
 const MARGIN: f32 = 32.0;
-/// The camera's part of a split screen.
-const COLUMN: f32 = 0.28;
 /// The small box in the closest zooms.
 const SHRUNK: f32 = 0.72;
 
@@ -78,9 +76,9 @@ pub struct SmallBox {
 
 impl SmallBox {
     /// `aspect` is the width of the camera's picture divided by its height.
-    pub fn new(canvas: (f32, f32), aspect: f32, look: &CameraLook) -> Self {
-        let height = canvas.0.min(canvas.1) * look.size;
-        let width = if look.shape == BoxShape::Wide { height * aspect } else { height };
+    pub fn new(canvas: (f32, f32), aspect: f32, part: &CameraPart) -> Self {
+        let height = canvas.0.min(canvas.1) * part.size;
+        let width = if part.shape == BoxShape::Wide { height * aspect } else { height };
         let k = ((canvas.0 - 2.0 * MARGIN) / width).min((canvas.1 - 2.0 * MARGIN) / height).min(1.0);
         Self { canvas, size: (width * k, height * k) }
     }
@@ -101,13 +99,13 @@ impl SmallBox {
     /// The other way round: the settings for a left upper corner.
     pub fn place(&self, x: f32, y: f32, by: f32) -> (f32, f32) {
         let free = self.free(by);
-        let part = |v: f32, free: f32| if free < 1.0 { 0.5 } else { ((v - MARGIN) / free).clamp(*CameraLook::PLACES.start(), *CameraLook::PLACES.end()) };
+        let part = |v: f32, free: f32| if free < 1.0 { 0.5 } else { ((v - MARGIN) / free).clamp(*CameraPart::PLACES.start(), *CameraPart::PLACES.end()) };
         (part(x, free.0), part(y, free.1))
     }
 
-    pub fn corner(look: &CameraLook, a: &Area) -> f32 {
+    fn corner(part: &CameraPart, a: &Area) -> f32 {
         let most = a.width.min(a.height) / 2.0;
-        if look.shape == BoxShape::Circle { most } else { most * look.corners }
+        if part.shape == BoxShape::Circle { most } else { most * part.corners }
     }
 }
 
@@ -122,85 +120,89 @@ pub struct Framing {
 
 pub struct Stage {
     framing: Framing,
-    look: CameraLook,
-    small: SmallBox,
     aspect: f32,
-    /// What shows from when on, in video time.
-    views: Vec<(i64, View)>,
+    mirror: bool,
+    /// What shows from when on. Here, `start` counts in video time.
+    parts: Vec<CameraPart>,
 }
 
 impl Stage {
     /// `films` are the stretches of the recording that have camera pictures.
     pub fn new(framing: Framing, look: &CameraLook, aspect: f32, films: &[Range<i64>], cuts: &Cuts) -> Self {
-        Self { framing, small: SmallBox::new(framing.canvas, aspect, look), views: views(look, films, cuts), look: look.clone(), aspect }
+        Self { framing, aspect, mirror: look.mirror, parts: parts(look, films, cuts) }
     }
 
     /// Whether the camera shows at all.
     pub fn is_used(&self) -> bool {
-        self.views.iter().any(|v| v.1 != View::Screen)
+        self.parts.iter().any(|p| p.view != View::Screen)
+    }
+
+    fn number(&self, t: i64) -> usize {
+        self.parts.partition_point(|p| p.start <= t).max(1) - 1
     }
 
     /// Whether the small box shows, and does not change into something else.
     pub fn is_small(&self, t: i64) -> bool {
-        let i = self.views.partition_point(|v| v.0 <= t).max(1) - 1;
-        self.views[i].1 == View::Small && self.views.get(i + 1).is_none_or(|n| t <= n.0 - MOVE)
+        let i = self.number(t);
+        self.parts[i].view == View::Small && self.parts.get(i + 1).is_none_or(|n| !n.soft || t <= n.start - MOVE)
     }
 
     /// Everything at a moment of the video. `card` is the screen's usual place,
     /// and `level` how close the zoom is.
     pub fn at(&self, t: i64, card: Area, level: f32) -> Layout {
-        let i = self.views.partition_point(|v| v.0 <= t).max(1) - 1;
-        let now = self.views[i];
-        let Some(next) = self.views.get(i + 1) else { return self.layout(now.1, now.1, card, level) };
-        let time = MOVE.min(next.0 - now.0).max(1);
-        let v = ((t - (next.0 - time)) as f32 / time as f32).clamp(0.0, 1.0);
-        let from = self.layout(now.1, next.1, card, level);
-        if v == 0.0 { from } else { from.mix(&self.layout(next.1, now.1, card, level), v * v * v * (v * (v * 6.0 - 15.0) + 10.0)) }
+        let i = self.number(t);
+        let now = &self.parts[i];
+        let Some(next) = self.parts.get(i + 1).filter(|n| n.soft) else { return self.layout(now, now, card, level) };
+        let time = MOVE.min(next.start - now.start).max(1);
+        let v = ((t - (next.start - time)) as f32 / time as f32).clamp(0.0, 1.0);
+        let from = self.layout(now, next, card, level);
+        if v == 0.0 { from } else { from.mix(&self.layout(next, now, card, level), v * v * v * (v * (v * 6.0 - 15.0) + 10.0)) }
     }
 
-    /// `other` is the view on the other side of a change.
-    fn layout(&self, view: View, other: View, card: Area, level: f32) -> Layout {
+    /// `other` is the part on the other side of a change.
+    fn layout(&self, part: &CameraPart, other: &CameraPart, card: Area, level: f32) -> Layout {
         let f = &self.framing;
         let whole = Area::new(0.0, 0.0, f.canvas.0, f.canvas.1);
-        match view {
+        match part.view {
             View::Small => {
-                let by = if self.look.shrink { mix(1.0, SHRUNK, (level - 1.0).clamp(0.0, 1.0)) } else { 1.0 };
-                let camera = self.small.area(self.look.x, self.look.y, by);
-                let shadow = Shadow { strength: self.look.shadow, blur: 30.0, down: 9.0 };
-                Layout { screen: card, shade: 1.0, pointer: 1.0, inside: 0.0, camera, corner: SmallBox::corner(&self.look, &camera), alpha: 1.0, shadow }
+                let by = if part.shrink { mix(1.0, SHRUNK, (level - 1.0).clamp(0.0, 1.0)) } else { 1.0 };
+                let camera = SmallBox::new(f.canvas, self.aspect, part).area(part.x, part.y, by);
+                let shadow = Shadow { strength: part.shadow, blur: 30.0, down: 9.0 };
+                Layout { screen: card, shade: 1.0, pointer: 1.0, inside: 0.0, camera, corner: SmallBox::corner(part, &camera), alpha: 1.0, shadow }
             }
             // The screen hides behind the camera, a little smaller, so that
             // nothing of it looks out at the edges. A pointer still would.
             View::Full => Layout { screen: sized(card, 0.97), shade: 0.0, pointer: 0.0, inside: 1.0, camera: whole.shrink(f.padding), corner: f.corner, alpha: 1.0, shadow: f.shadow },
             View::Split => {
-                let (screen, camera) = self.split(card, whole);
+                let (screen, camera) = self.split(part, card, whole);
                 Layout { screen, shade: 1.0, pointer: 1.0, inside: 1.0, camera, corner: f.corner, alpha: 1.0, shadow: f.shadow }
             }
             // The camera fades where it was, or where it is about to be.
             View::Screen => {
-                let l = self.layout(if other == View::Screen { View::Small } else { other }, other, card, level);
-                let camera = sized(l.camera, if other == View::Full { 1.0 } else { 0.85 });
+                let near = if other.view == View::Screen { CameraPart::default() } else { other.clone() };
+                let l = self.layout(&near, other, card, level);
+                let camera = sized(l.camera, if other.view == View::Full { 1.0 } else { 0.85 });
                 Layout { screen: card, shade: 1.0, pointer: 1.0, inside: 0.0, camera, corner: l.corner * camera.height / l.camera.height, alpha: 0.0, ..l }
             }
         }
     }
 
-    /// The camera gets a column, or a row in upright videos, on the side
-    /// where its small box is.
-    fn split(&self, card: Area, whole: Area) -> (Area, Area) {
-        let gap = self.framing.padding * 0.5;
+    /// The camera gets a column, or a row in upright videos.
+    fn split(&self, part: &CameraPart, card: Area, whole: Area) -> (Area, Area) {
         let room = whole.shrink(self.framing.padding);
+        // A wide frame would leave no room for the screen beside the camera.
+        let gap = (self.framing.padding * 0.5).min(room.width.max(room.height) * 0.1);
         if whole.width >= whole.height {
-            let column = room.width * COLUMN;
+            let column = room.width * part.share;
             let s = fit((card.width, card.height), Area::new(0.0, room.y, room.width - gap - column, room.height));
             let left = room.x + (room.width - gap - column - s.width) / 2.0;
-            let (screen, camera) = if self.look.x < 0.5 { (left + column + gap, left) } else { (left, left + s.width + gap) };
+            let (screen, camera) = if part.first { (left + column + gap, left) } else { (left, left + s.width + gap) };
             (Area { x: screen, ..s }, Area::new(camera, s.y, column, s.height))
         } else {
-            let row = room.height * COLUMN;
+            let row = room.height * part.share;
             let s = fit((card.width, card.height), Area::new(room.x, 0.0, room.width, room.height - gap - row));
             let top = room.y + (room.height - gap - row - s.height) / 2.0;
-            let (screen, camera) = if self.look.y < 0.5 { (top + row + gap, top) } else { (top, top + s.height + gap) };
+            let (screen, camera) = if part.first { (top + row + gap, top) } else { (top, top + s.height + gap) };
             (Area { y: screen, ..s }, Area::new(s.x, camera, s.width, row))
         }
     }
@@ -214,30 +216,34 @@ impl Stage {
     }
 
     pub fn mirror(&self) -> bool {
-        self.look.mirror
+        self.mirror
     }
 }
 
-/// The views that are left after the cuts. Where nothing was filmed, only the
-/// screen shows.
-fn views(look: &CameraLook, films: &[Range<i64>], cuts: &Cuts) -> Vec<(i64, View)> {
+/// The parts that are left after the cuts. Where nothing was filmed, only the
+/// screen shows, and the camera comes and goes softly there.
+fn parts(look: &CameraLook, films: &[Range<i64>], cuts: &Cuts) -> Vec<CameraPart> {
     // Where the camera only begins, the first pictures are for the movement.
     let begins = |i: usize| films[i].start > i.checked_sub(1).map_or(0, |b| films[b].end);
     let films: Vec<Range<i64>> = films.iter().enumerate().map(|(i, f)| f.start + if begins(i) { MOVE } else { 0 }..f.end).collect();
-    let at = |t: i64| if films.iter().any(|f| f.contains(&t)) { look.views[look.at(t)].view } else { View::Screen };
-    let mut changes: Vec<i64> = look.views.iter().map(|v| v.start).chain(films.iter().flat_map(|f| [f.start, f.end])).collect();
+    let at = |t: i64| if films.iter().any(|f| f.contains(&t)) { look.parts[look.at(t)].clone() } else { CameraPart::new(t, View::Screen) };
+    let mut changes: Vec<i64> = look.parts.iter().map(|v| v.start).chain(films.iter().flat_map(|f| [f.start, f.end])).collect();
     changes.sort_unstable();
-    let mut out: Vec<(i64, View)> = vec![];
+    let mut out: Vec<CameraPart> = vec![];
     for (i, c) in cuts.clips().iter().enumerate() {
         for t in std::iter::once(c.start).chain(changes.iter().copied().filter(|t| c.start < *t && *t < c.end)) {
-            let (v, view) = (cuts.video_in(i, t), at(t));
-            if out.last().is_none_or(|l| l.1 != view) {
-                out.push((v, view));
+            let mut part = at(t);
+            // Only the start of a part can be a jump. Where the camera goes on
+            // after a gap, or after a cut in the video, it comes softly.
+            part.soft |= part.start != t;
+            part.start = cuts.video_in(i, t);
+            if out.last().is_none_or(|l| !l.looks_like(&part)) {
+                out.push(part);
             }
         }
     }
     if out.is_empty() {
-        out.push((0, View::Screen));
+        out.push(CameraPart::new(0, View::Screen));
     }
     out
 }
@@ -245,7 +251,7 @@ fn views(look: &CameraLook, films: &[Range<i64>], cuts: &Cuts) -> Vec<(i64, View
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swoomo_project::{Clip, ViewFrom};
+    use swoomo_project::Clip;
 
     const S: i64 = 1_000_000_000;
     const CARD: Area = Area { x: 60.0, y: 33.75, width: 1800.0, height: 1012.5 };
@@ -255,7 +261,7 @@ mod tests {
     }
 
     fn look(views: &[(i64, View)]) -> CameraLook {
-        CameraLook { views: views.iter().map(|v| ViewFrom { start: v.0 * S, view: v.1 }).collect(), ..CameraLook::default() }
+        CameraLook { parts: views.iter().map(|v| CameraPart::new(v.0 * S, v.1)).collect(), ..CameraLook::default() }
     }
 
     #[test]
@@ -263,13 +269,13 @@ mod tests {
         use View::*;
         let l = look(&[(0, Small), (10, Full), (20, Split)]);
         let all = Cuts::new(&[], 30 * S);
-        let list = |films: &[Range<i64>], cuts: &Cuts| views(&l, films, cuts).iter().map(|v| (v.0 / S, v.1)).collect::<Vec<_>>();
+        let list = |films: &[Range<i64>], cuts: &Cuts| parts(&l, films, cuts).iter().map(|v| (v.start / S, v.view)).collect::<Vec<_>>();
         assert_eq!(list(std::slice::from_ref(&(0..30 * S)), &all), [(0, Small), (10, Full), (20, Split)]);
         // The camera was unplugged at 15 s, and another part had none.
         assert_eq!(list(std::slice::from_ref(&(2 * S..15 * S)), &all), [(0, Screen), (2, Small), (10, Full), (15, Screen)]);
         // The camera has pictures before it moves in, and while it leaves.
-        let one = views(&l, std::slice::from_ref(&(2 * S..15 * S)), &all);
-        assert_eq!((one[1].0, one[3].0), (2 * S + MOVE, 15 * S));
+        let one = parts(&l, std::slice::from_ref(&(2 * S..15 * S)), &all);
+        assert_eq!((one[1].start, one[3].start), (2 * S + MOVE, 15 * S));
         assert_eq!(list(&[0..5 * S, 5 * S..30 * S], &all), [(0, Small), (10, Full), (20, Split)]);
         assert_eq!(list(&[], &all), [(0, Screen)]);
         let clip = |a: i64, b: i64, speed| Clip { start: a * S, end: b * S, speed };
@@ -308,12 +314,42 @@ mod tests {
     }
 
     #[test]
+    fn l5_each_part_has_its_own_box_and_comes_softly_or_at_once() {
+        let left = CameraPart { x: 0.0, size: 0.4, shape: BoxShape::Circle, ..CameraPart::new(5 * S, View::Small) };
+        let jump = CameraPart { first: true, share: 0.5, soft: false, ..CameraPart::new(10 * S, View::Split) };
+        // Cut, but not changed: nothing moves there.
+        let same = CameraPart { start: 15 * S, soft: true, ..jump.clone() };
+        let l = CameraLook { parts: vec![CameraPart::default(), left, jump, same], ..CameraLook::default() };
+        let film = 0..30 * S;
+        let films = std::slice::from_ref(&film);
+        let s = Stage::new(framing(), &l, 16.0 / 9.0, films, &Cuts::new(&[], 30 * S));
+        let at = |ms: i64| s.at(ms * 1_000_000, CARD, 1.0);
+        assert_eq!(at(5000).camera, Area::new(32.0, 1080.0 - 32.0 - 432.0, 432.0, 432.0));
+        assert!(at(4750).camera.x > 300.0 && at(4750).camera.x < 1200.0, "on its way");
+        assert!(!s.is_small(4_750_000_000) && s.is_small(4 * S) && s.is_small(9_999_000_000));
+        assert_eq!(at(9999), at(6000), "it waits for its moment");
+        let l = at(10_000);
+        assert!(l.camera.x < l.screen.x && (l.camera.width - 900.0).abs() < 0.1, "{l:?}");
+        assert_eq!(s.parts.len(), 3);
+        assert_eq!(at(14_800), at(20_000));
+        // After a cut in the video, it goes softly from what is left.
+        let clip = |a: i64, b: i64| Clip { start: a * S, end: b * S, speed: 1.0 };
+        let all = |clips: &[Clip]| parts(&l_of(&s), films, &Cuts::new(clips, 30 * S)).iter().map(|p| (p.start / S, p.soft)).collect::<Vec<_>>();
+        assert_eq!(all(&[clip(0, 8), clip(11, 30)]), [(0, true), (5, true), (8, true)]);
+        assert_eq!(all(&[clip(0, 8), clip(10, 30)]), [(0, true), (5, true), (8, false)]);
+    }
+
+    fn l_of(s: &Stage) -> CameraLook {
+        CameraLook { parts: s.parts.clone(), ..CameraLook::default() }
+    }
+
+    #[test]
     fn l5_l6_every_shape_of_video_has_room() {
         for canvas in [(1920.0, 1080.0), (1080.0, 1080.0), (1080.0, 1920.0), (4320.0, 1080.0), (1080.0, 9000.0)] {
             for padding in [0.0, 60.0, 400.0] {
-                for (shape, size, x, y) in [(BoxShape::Wide, 0.7, 1.2, -0.2), (BoxShape::Circle, 0.12, 0.0, 1.0), (BoxShape::Square, 0.7, 0.5, 0.3)] {
+                for (shape, size, x, y, share) in [(BoxShape::Wide, 0.7, 1.2, -0.2, 0.6), (BoxShape::Circle, 0.12, 0.0, 1.0, 0.15), (BoxShape::Square, 0.7, 0.5, 0.3, 0.28)] {
                     for view in [View::Small, View::Full, View::Split, View::Screen] {
-                        let l = CameraLook { shape, size, x, y, ..look(&[(0, view)]) };
+                        let l = CameraLook { parts: vec![CameraPart { shape, size, x, y, share, first: x < 0.5, ..CameraPart::new(0, view) }], ..CameraLook::default() };
                         let f = Framing { canvas, padding, ..framing() };
                         let s = Stage::new(f, &l, 4.0 / 3.0, std::slice::from_ref(&(0..S)), &Cuts::new(&[], S));
                         let card = Area::new(0.0, 0.0, canvas.0, canvas.1).shrink(padding);
@@ -329,7 +365,7 @@ mod tests {
             }
         }
         // Moving it with the mouse and reading its place give the same.
-        let b = SmallBox::new((1920.0, 1080.0), 1.5, &look(&[(0, View::Small)]));
+        let b = SmallBox::new((1920.0, 1080.0), 1.5, &CameraPart::default());
         let a = b.area(0.3, 0.9, 1.0);
         let (x, y) = b.place(a.x, a.y, 1.0);
         assert!((x - 0.3).abs() < 1e-4 && (y - 0.9).abs() < 1e-4);

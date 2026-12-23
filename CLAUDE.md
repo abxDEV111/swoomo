@@ -5,7 +5,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- Current phase: 3, in three parts. The editor's tools, and the camera with x264 and AGPL, are built and wait for the owner. Then comes the rest. Stop after each part. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
+- Current phase: 3, in three parts. The editor's tools, the camera with x264 and AGPL, and the new camera strip are built. What is open: `scripts/real-test.sh` with the camera uncovered. Then comes the rest, with a plan of its own. Stop after each part. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - For each check, show the command and its output. Record measurements in `docs/decisions.md`.
 - If a finding breaks the plan, stop and report it instead of working around it.
 - Never assume a desktop supports something. Ask at runtime and use the fallback in `plan.md`.

@@ -1,7 +1,7 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, Clip, Project, View, ViewFrom, write_atomic};
+use crate::{CameraLook, Clip, Project, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use swoomo_cursors::Style as CursorStyle;
@@ -10,7 +10,8 @@ use swoomo_motion::{Smoothing, Style};
 /// Raise this for every format change, and add a migration with a test.
 /// 2: `clips` instead of `trim`, and more settings for the pointer.
 /// 3: `camera`. Version 2 is the same without it.
-pub const EDIT_SCHEMA: u32 = 3;
+/// 4: `camera.parts` with a look of their own, instead of `views`.
+pub const EDIT_SCHEMA: u32 = 4;
 
 const EDIT: &str = "project.json";
 
@@ -169,7 +170,7 @@ impl Edit {
             cursor_blur: 0.0,
             click: ClickEffect { kind: Effect::None, ..ClickEffect::default() },
             click_dip: false,
-            camera: CameraLook { views: vec![ViewFrom { start: 0, view: View::Screen }], ..CameraLook::default() },
+            camera: CameraLook::hidden(),
             ..Self::default()
         }
     }
@@ -220,6 +221,11 @@ impl Project {
                     all["clips"] = serde_json::to_value([Clip { start, end, speed: 1.0 }])?;
                 }
             }
+            if v.schema_version < 4
+                && let Some(c) = all.get("camera").and_then(CameraLook::from_views)
+            {
+                all["camera"] = c;
+            }
             all["schema_version"] = EDIT_SCHEMA.into();
             Ok(serde_json::from_value(all)?)
         };
@@ -236,6 +242,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{BoxShape, View};
 
     #[test]
     fn settings_come_back_and_bad_ones_are_repaired() {
@@ -263,6 +270,11 @@ mod tests {
         assert_eq!((e.cursor_blur, e.hide_idle, e.markers[0].t), (1.0, Some(0.5), 3));
         write(r#"{"schema_version": 2, "crop": {"x": 0, "y": 0, "width": 1, "height": 1}}"#);
         assert_eq!(p.load_edit().unwrap().crop, None);
+        // One look for the whole video, as Phase 3, part 2 saved it.
+        write(r#"{"schema_version": 3, "camera": {"views": [{"start": 0, "view": "small"}, {"start": 5000000000, "view": "split"}], "x": 0.0, "size": 0.4, "shape": "circle", "mirror": true, "delay": 30}}"#);
+        let c = p.load_edit().unwrap().camera;
+        assert_eq!((c.parts.len(), c.mirror, c.delay, c.parts[1].start, c.parts[1].view), (2, true, 30, 5_000_000_000, View::Split));
+        assert!(c.parts.iter().all(|p| p.size == 0.4 && p.x == 0.0 && p.y == 1.0 && p.shape == BoxShape::Circle && p.first && p.soft), "{c:?}");
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));
         write("{");

@@ -9,7 +9,7 @@ use swoomo_cursors::{Shape, Style, draw};
 use swoomo_export::{Look, Mixer, Movie, Quality, Settings};
 use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, JpegEncoder, MkvReader, MkvWriter, Packet};
-use swoomo_project::{Backend, BoxShape, CameraLook, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track, View, ViewFrom};
+use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track, View};
 use swoomo_render::{Format, Renderer};
 use swoomo_recorder::{DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Options, Recorder, Sound};
 
@@ -252,7 +252,7 @@ fn film(path: &Path, seconds: i64, size: (u32, u32), image: impl Fn(i64) -> Imag
 }
 
 fn views(all: &[(i64, View)]) -> CameraLook {
-    CameraLook { views: all.iter().map(|v| ViewFrom { start: v.0 * 1_000_000, view: v.1 }).collect(), ..CameraLook::default() }
+    CameraLook { parts: all.iter().map(|v| CameraPart::new(v.0 * 1_000_000, v.1)).collect(), ..CameraLook::default() }
 }
 
 /// Flashes and beeps at the same moments, with a sound card that runs fast.
@@ -703,7 +703,11 @@ fn l5_the_preview_matches_the_export_in_every_view() {
     let dir = tempfile::tempdir().unwrap();
     let camera = swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, ..Default::default() });
     let p = record_with(dir.path(), Fake::default(), None, &[3500, 2000], Some(camera));
-    let look = CameraLook { shape: BoxShape::Circle, mirror: true, x: 0.0, ..views(&[(0, View::Small), (1000, View::Full), (2000, View::Split), (3000, View::Screen), (4200, View::Small)]) };
+    let mut look = CameraLook { mirror: true, ..views(&[(0, View::Small), (1000, View::Full), (2000, View::Split), (3000, View::Screen), (4200, View::Small)]) };
+    // Each part looks its own way, and one comes at once.
+    look.parts[0] = CameraPart { shape: BoxShape::Circle, x: 0.0, ..look.parts[0].clone() };
+    look.parts[2] = CameraPart { first: true, share: 0.45, soft: false, ..look.parts[2].clone() };
+    look.parts[4] = CameraPart { shape: BoxShape::Wide, size: 0.4, y: 0.5, ..look.parts[4].clone() };
     let edit = Edit { camera: look, ..Edit::default() };
     let settings = Settings { lines: Some(360), fps: 60, quality: Quality::High };
     let out = dir.path().join("views.mp4");
@@ -738,11 +742,11 @@ fn l5_the_preview_matches_the_export_in_every_view() {
     });
     println!("{seen} of {frames} pictures compared, the worst {worst:.1} dB");
     assert!(frames > 300 && seen > 130);
-    // The width of the camera at rest in each view. The box may be smaller
-    // during a zoom.
+    // The width of the camera at rest in each part: 600 is everything between
+    // the margins. The boxes may be smaller during a zoom.
     let wide = [400, 1400, 2400, 3500, 4700].map(|ms| look.scene(ms * 1_000_000, size).camera.map(|c| c.area.width.round()));
-    assert_eq!(wide[1..4], [Some(600.0), Some(168.0), None]);
-    assert!([wide[0], wide[4]].iter().all(|w| w.is_some_and(|w| (67.0..=94.0).contains(&w))), "{wide:?}");
+    assert_eq!(wide[1..4], [Some(600.0), Some(270.0), None]);
+    assert!(wide[0].is_some_and(|w| (67.0..=94.0).contains(&w)) && wide[4].is_some_and(|w| (184.0..=256.0).contains(&w)), "{wide:?}");
 }
 
 /// R5: a damaged camera file costs the camera and nothing else.
