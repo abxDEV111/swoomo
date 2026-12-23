@@ -105,6 +105,11 @@ pub enum Icon {
     Minus,
     Plus,
     Keys,
+    SecondBack,
+    SecondOn,
+    PictureBack,
+    PictureOn,
+    Auto,
 }
 
 /// Draws into a square around `c`, `s` pixels wide.
@@ -265,6 +270,31 @@ pub fn icon(p: &Painter, i: Icon, c: Pos2, s: f32, color: Color32) {
             p.line_segment([at(-4.5, -2.0), at(0.0, 2.5)], line);
             p.line_segment([at(0.0, 2.5), at(4.5, -2.0)], line);
         }
+        Icon::SecondBack | Icon::SecondOn => {
+            // An arrow that turns around a 1.
+            let m = if i == Icon::SecondBack { -1.0 } else { 1.0 };
+            let arc = (0..=28).map(|n| {
+                let a = -0.62 + 5.0 * n as f32 / 28.0;
+                at(a.cos() * 8.4 * m, 1.0 + a.sin() * 8.4)
+            });
+            p.add(egui::Shape::line(arc.collect(), line));
+            p.add(egui::Shape::line([(-2.4, -10.2), (0.4, -7.6), (-2.2, -4.8)].iter().map(|b| at(b.0 * m, b.1)).collect(), line));
+            p.add(egui::Shape::line(vec![at(-1.6, 0.0), at(0.6, -1.6), at(0.6, 5.0)], line));
+        }
+        Icon::PictureBack | Icon::PictureOn => {
+            let m = if i == Icon::PictureBack { -1.0 } else { 1.0 };
+            p.line_segment([at(-6.0 * m, -5.6), at(-6.0 * m, 5.6)], line);
+            p.add(egui::Shape::convex_polygon(vec![at(-2.4 * m, -5.4), at(6.4 * m, 0.0), at(-2.4 * m, 5.4)], color, Stroke::NONE));
+        }
+        Icon::Auto => {
+            // Two sparks, each made of two thin crossed shapes.
+            for (x, y, r) in [(-1.6, 1.4, 7.6), (6.2, -6.0, 3.6)] {
+                let w = r * 0.24;
+                p.add(egui::Shape::convex_polygon(vec![at(x, y - r), at(x + w, y), at(x, y + r), at(x - w, y)], color, Stroke::NONE));
+                p.add(egui::Shape::convex_polygon(vec![at(x - r, y), at(x, y - w), at(x + r, y), at(x, y + w)], color, Stroke::NONE));
+                p.circle_filled(at(x, y), w * 1.5 * k, color);
+            }
+        }
     }
 }
 
@@ -313,6 +343,25 @@ pub fn pulled(r: &Response, at: Pos2) -> Option<Pos2> {
     }
     r.ctx.data_mut(|d| d.insert_temp(id, (hold, true)));
     Some(now - hold)
+}
+
+/// For a button that can be held: true when it is pressed, and then again and
+/// again until it is let go.
+pub fn repeats(r: &Response) -> bool {
+    const FIRST: f64 = 0.4;
+    const NEXT: f64 = 0.1;
+    let (id, now) = (r.id.with("held"), r.ctx.input(|i| i.time));
+    let due: Option<f64> = r.ctx.data(|d| d.get_temp(id));
+    if !r.is_pointer_button_down_on() {
+        r.ctx.data_mut(|d| d.remove::<f64>(id));
+        // The keyboard, or a click too short to be seen as held.
+        return r.clicked() && due.is_none();
+    }
+    let on = due.is_none_or(|t| now >= t && r.contains_pointer());
+    let next = if on { now + if due.is_none() { FIRST } else { NEXT } } else { due.unwrap_or(now) };
+    r.ctx.data_mut(|d| d.insert_temp(id, next));
+    r.ctx.request_repaint_after(std::time::Duration::from_secs_f64((next - now).max(0.0)));
+    on
 }
 
 pub fn focus_ring(ui: &Ui, r: &Response, radius: u8) {

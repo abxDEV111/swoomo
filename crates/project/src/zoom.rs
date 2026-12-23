@@ -21,11 +21,14 @@ pub struct ZoomPart {
     /// Someone has set both ends. Otherwise they belong to the clicks it was
     /// made for, and cuts leave it its usual time to get there and to stay.
     pub exact: bool,
+    /// Z1. Made from the clicks, and never changed by hand. `Edit::auto_zoom`
+    /// switches all of these off and on.
+    pub auto: bool,
 }
 
 impl Default for ZoomPart {
     fn default() -> Self {
-        Self { start: 0, end: Self::LENGTH, level: 2.0, x: 0.5, y: 0.5, stay: false, at_once: false, exact: true }
+        Self { start: 0, end: Self::LENGTH, level: 2.0, x: 0.5, y: 0.5, stay: false, at_once: false, exact: true, auto: false }
     }
 }
 

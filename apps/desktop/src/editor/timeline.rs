@@ -2,6 +2,7 @@
 //! below. Everything here counts in video time, where cuts have closed up.
 
 use super::camera;
+use super::chosen::{Chosen, Thing};
 use super::zoom::{self, Change, Zooms};
 use crate::theme::{ACCENT, BG, DIM, HOVER, Icon, LINE, RAISED, TEXT, YELLOW, icon, named, pulled, strong};
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -22,18 +23,10 @@ const FILM: Color32 = Color32::from_rgb(84, 150, 206);
 const SIDE: f32 = 14.0;
 /// How near something must be to snap to it.
 const SNAP: f32 = 7.0;
+/// How wide the flag of a marker is without a name.
+const FLAG: f32 = 11.0;
 /// The closest look: this many seconds fill the row.
 const CLOSEST: f32 = 2.0;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Chosen {
-    Clip(usize),
-    Marker(usize),
-    /// L5. A part of the camera's strip.
-    Part(usize),
-    /// Z3. Its number among all zooms.
-    Zoom(usize),
-}
 
 /// The two rows that can be cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,8 +56,8 @@ pub enum Act {
     /// All zooms, after a change. The one with this number starts at another
     /// moment, so the camera looks for the pointer there.
     Zooms(Vec<ZoomPart>, Option<usize>),
-    /// Z3. Delete one.
-    NoZoom(usize),
+    /// Delete what is chosen.
+    Delete,
 }
 
 /// How high the timeline is.
@@ -91,6 +84,12 @@ pub struct Given<'a> {
     pub camera: Option<Track<'a>>,
 }
 
+impl Given<'_> {
+    fn parts(&self) -> &[CameraPart] {
+        self.camera.as_ref().map_or(&[], |c| c.parts)
+    }
+}
+
 /// Which part shows from when to when, in video time. A cut in the video does
 /// not divide it.
 fn spans(parts: &[CameraPart], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
@@ -111,6 +110,26 @@ fn spans(parts: &[CameraPart], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
     out
 }
 
+/// E17. Everything in the row of `like` that shows, in order, and from when to
+/// when. `parts` is empty without a camera.
+pub fn in_row(like: Thing, cuts: &Cuts, zooms: &Zooms, markers: &[Marker], parts: &[CameraPart]) -> Vec<(Thing, Range<i64>)> {
+    match like {
+        Thing::Clip(_) => (0..cuts.clips().len()).map(|i| (Thing::Clip(i), cuts.place(i))).collect(),
+        Thing::Marker(_) => markers.iter().enumerate().filter_map(|(i, m)| cuts.video(m.t).map(|t| (Thing::Marker(i), t..t))).collect(),
+        Thing::Part(_) => spans(parts, cuts).into_iter().map(|(i, r)| (Thing::Part(i), r)).collect(),
+        Thing::Zoom(_) => zooms.shown.iter().map(|(i, r)| (Thing::Zoom(*i), r.clone())).collect(),
+    }
+}
+
+/// E17. A box that is pulled over things to choose them.
+struct Band {
+    /// The moment and the height where it began.
+    t: i64,
+    y: f32,
+    /// What was chosen before, if it stays chosen.
+    before: Chosen,
+}
+
 /// The end of a segment that is being pulled. Meanwhile nothing is rescaled,
 /// and its other end stays where it is.
 struct Pull {
@@ -123,7 +142,7 @@ struct Pull {
 }
 
 pub struct Timeline {
-    pub chosen: Option<Chosen>,
+    pub chosen: Chosen,
     pub scissors: bool,
     /// The strip that was clicked last. C cuts it.
     pub strip: Strip,
@@ -134,6 +153,7 @@ pub struct Timeline {
     /// The moment at the left side, in seconds.
     left: f64,
     pull: Option<Pull>,
+    band: Option<Band>,
     /// All zooms as they were when one of them was taken.
     held: Option<Zooms>,
     /// Where the white line was in the last picture.
@@ -142,7 +162,7 @@ pub struct Timeline {
 
 impl Default for Timeline {
     fn default() -> Self {
-        Self { chosen: None, scissors: false, strip: Strip::Screen, menu: false, zoom: 1.0, left: 0.0, pull: None, held: None, last: 0 }
+        Self { chosen: Chosen::default(), scissors: false, strip: Strip::Screen, menu: false, zoom: 1.0, left: 0.0, pull: None, band: None, held: None, last: 0 }
     }
 }
 
@@ -226,6 +246,29 @@ impl Timeline {
         self.left = self.left.clamp(0.0, whole - whole / f64::from(self.zoom));
     }
 
+    /// Puts the scissors away and chooses nothing.
+    pub fn leave(&mut self) {
+        (self.scissors, self.menu) = (false, false);
+        self.chosen.clear();
+    }
+
+    /// E17. After a click on something. With Ctrl or Shift it joins what is
+    /// chosen, and nothing else happens. Returns whether it was a plain click.
+    fn choose(&mut self, ui: &Ui, g: &Given, t: Thing) -> bool {
+        let keys = ui.input(|i| i.modifiers);
+        self.menu = false;
+        if keys.command {
+            self.chosen.toggle(t);
+        } else if keys.shift {
+            let row = in_row(t, g.cuts, g.zooms, g.markers, g.parts());
+            self.chosen.reach(t, &row.into_iter().map(|r| r.0).collect::<Vec<_>>());
+        } else {
+            self.chosen.set(t);
+            return true;
+        }
+        false
+    }
+
     pub fn show(&mut self, ui: &mut Ui, g: &Given) -> Option<Act> {
         let (all, back) = ui.allocate_exact_size(vec2(ui.available_width(), height(g.camera.is_some())), Sense::click_and_drag());
         let line = all.shrink2(vec2(SIDE, 0.0));
@@ -258,19 +301,45 @@ impl Timeline {
         };
         let snapping = !ui.input(|i| i.modifiers.alt);
         let over = ui.input(|i| i.pointer.hover_pos()).filter(|at| (clips.contains(*at) || parts.contains(*at)) && back.contains_pointer());
+        let more = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+        let mut band = None;
         if !self.scissors {
-            if let Some(at) = back.interact_pointer_pos().filter(|_| back.clicked() || back.dragged()) {
+            // A free place between the strips begins a box, and with Ctrl or
+            // Shift every place does. The rest moves the white line.
+            if back.drag_started()
+                && let Some(from) = ui.input(|i| i.pointer.press_origin())
+                && (more || [flags, joins, zooms].iter().any(|r| r.contains(from)))
+            {
+                self.menu = false;
+                self.band = Some(Band { t: s.t(from.x), y: from.y - all.top(), before: if more { self.chosen.clone() } else { Chosen::default() } });
+            }
+            if let (Some(b), Some(at)) = (&self.band, back.interact_pointer_pos()) {
+                let area = Rect::from_two_pos(pos2(s.x(b.t), all.top() + b.y), at);
+                self.chosen = b.before.clone();
+                for (row, like) in [(flags, Thing::Marker(0)), (clips, Thing::Clip(0)), (zooms, Thing::Zoom(0)), (parts, Thing::Part(0))] {
+                    // A flag stands to the right of its moment.
+                    let wide = if row == flags { FLAG } else { 0.0 };
+                    let touched = |r: &Range<i64>| s.x(r.start) <= area.right() && s.x(r.end) + wide >= area.left();
+                    if row.y_range().intersects(area.y_range()) {
+                        self.chosen.add(in_row(like, g.cuts, g.zooms, g.markers, g.parts()).into_iter().filter(|t| touched(&t.1)).map(|t| t.0));
+                    }
+                }
+                band = Some(area.intersect(all));
+            } else if let Some(at) = back.interact_pointer_pos().filter(|_| back.dragged() || back.clicked() && !more) {
                 if back.clicked() {
-                    self.chosen = None;
+                    self.chosen.clear();
                 }
                 self.menu = false;
                 act = Some(Act::To(seek(at, snapping), back.dragged()));
             }
-            if back.drag_stopped() {
+            if back.drag_stopped() && self.band.is_none() {
                 act = Some(Act::To(g.now, false));
             }
+            if !back.dragged() {
+                self.band = None;
+            }
         }
-        act = self.clips(ui, &p, clips, s, g).map(|(i, at)| { (self.chosen, self.strip, self.menu) = (Some(Chosen::Clip(i)), Strip::Screen, false); Act::To(seek(at, snapping), false) }).or(act);
+        act = self.clips(ui, &p, clips, s, g).map(|at| Act::To(seek(at, snapping), false)).or(act);
         act = self.zooms(ui, &p, zooms, s, g, snapping).map(|a| match a {
             Ok(at) => Act::To(seek(at, snapping), false),
             Err(a) => a,
@@ -316,6 +385,9 @@ impl Timeline {
             p.rect_filled(Rect::from_x_y_ranges(all.left()..=all.left() + 3.0, r.y_range().shrink(3.0)), 1.5, ACCENT);
         }
         self.bar(ui, &p, row(all.height() - BAR, BAR).shrink2(vec2(SIDE, 0.0)), whole);
+        if let Some(b) = band {
+            p.rect(b, 3.0, ACCENT.gamma_multiply(0.12), Stroke::new(1.0, ACCENT.gamma_multiply(0.8)), StrokeKind::Inside);
+        }
         self.last = g.now;
         act
     }
@@ -369,8 +441,8 @@ impl Timeline {
         }
     }
 
-    /// Returns the segment that was clicked, and where.
-    fn clips(&mut self, ui: &Ui, p: &egui::Painter, row: Rect, s: &Scale, g: &Given) -> Option<(usize, Pos2)> {
+    /// Returns where a segment was clicked.
+    fn clips(&mut self, ui: &Ui, p: &egui::Painter, row: Rect, s: &Scale, g: &Given) -> Option<Pos2> {
         let mut clicked = None;
         let several = g.cuts.clips().len() > 1;
         for (i, c) in g.cuts.clips().iter().enumerate() {
@@ -380,7 +452,7 @@ impl Timeline {
                 continue;
             }
             let body = if several { body.shrink2(vec2(1.0_f32.min(body.width() / 4.0), 0.0)) } else { body };
-            let chosen = self.chosen == Some(Chosen::Clip(i));
+            let chosen = self.chosen.has(Thing::Clip(i));
             let text = format!("Segment {} of {}, {}, {} speed", i + 1, g.cuts.clips().len(), length(c.length()), times(c.speed));
             let mut hover = false;
             if !self.scissors {
@@ -388,7 +460,10 @@ impl Timeline {
                 named(&r, &text, Some(chosen));
                 hover = r.hovered();
                 if r.clicked() {
-                    clicked = Some((i, r.interact_pointer_pos().unwrap_or(body.center())));
+                    self.strip = Strip::Screen;
+                    if self.choose(ui, g, Thing::Clip(i)) {
+                        clicked = Some(r.interact_pointer_pos().unwrap_or(body.center()));
+                    }
                 }
             }
             let fast = c.speed != 1.0;
@@ -420,7 +495,7 @@ impl Timeline {
     }
 
     /// The ends of the segments. They show under the mouse and on the chosen
-    /// one, and always at both ends of the video.
+    /// ones, and always at both ends of the video.
     fn grips(&mut self, ui: &Ui, p: &egui::Painter, row: Rect, s: &Scale, g: &Given) -> Option<Act> {
         let mut act = None;
         let mut held = false;
@@ -442,7 +517,7 @@ impl Timeline {
                 let name = format!("{} of segment {}", if start { "Start" } else { "End" }, i + 1);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
                 let busy = r.hovered() || r.dragged();
-                if outer || busy || self.chosen == Some(Chosen::Clip(i)) {
+                if outer || busy || self.chosen.has(Thing::Clip(i)) {
                     p.rect_filled(grip.shrink2(vec2(0.0, if outer { 0.0 } else { 6.0 })), 4.0, if busy { ACCENT } else { ACCENT.gamma_multiply(0.75) });
                     p.vline(grip.center().x, grip.center().y - 6.0..=grip.center().y + 6.0, Stroke::new(1.5, BG));
                 }
@@ -522,12 +597,12 @@ impl Timeline {
             // A name that would run into the next flag is left out.
             let room = at.iter().flatten().map(|a| a.1 - x).filter(|d| *d > 0.0).fold(f32::MAX, f32::min);
             let named_here = !m.name.is_empty() && full + 2.0 < room;
-            let width = if named_here { full } else { 11.0 };
+            let width = if named_here { full } else { FLAG };
             let flag = Rect::from_min_size(pos2(x, row.top() + 1.0), vec2(width, 13.0));
             if !row.intersects(flag) {
                 continue;
             }
-            let chosen = self.chosen == Some(Chosen::Marker(i));
+            let chosen = self.chosen.has(Thing::Marker(i));
             let r = ui.interact(flag.expand(2.0), ui.scope_id().with(("flag", i)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::Grab);
             named(&r, &format!("Marker {} at {}", m.name, clock(t)), Some(chosen));
             let color = if chosen || r.hovered() || r.has_focus() { YELLOW } else { YELLOW.gamma_multiply(0.8) };
@@ -536,8 +611,10 @@ impl Timeline {
             if named_here {
                 p.galley(flag.left_center() + vec2(5.0, -name.size().y / 2.0), name, BG);
             }
-            if r.clicked() || r.drag_started() {
-                self.chosen = Some(Chosen::Marker(i));
+            if r.drag_started() {
+                self.chosen.set(Thing::Marker(i));
+            }
+            if r.drag_started() || r.clicked() && self.choose(ui, g, Thing::Marker(i)) {
                 act = Some(Act::To(t, false));
             }
             if let Some(at) = pulled(&r, pos2(x, 0.0)) {
@@ -560,12 +637,13 @@ impl Timeline {
         if !self.scissors {
             let r = ui.interact(line, ui.scope_id().with("zoom row"), Sense::click());
             named(&r, "Zooms. Click a free place to add one", None);
-            if self.menu && matches!(self.chosen, Some(Chosen::Zoom(_))) {
+            if self.menu && matches!(self.chosen.only(), Some(Thing::Zoom(_))) {
                 // The first click only closes the menu.
                 if r.clicked() {
-                    (self.chosen, self.menu) = (None, false);
+                    self.menu = false;
+                    self.chosen.clear();
                 }
-            } else if let Some(at) = r.interact_pointer_pos().or(r.hover_pos()).filter(|_| r.hovered() && !ui.input(|i| i.pointer.is_decidedly_dragging())) {
+            } else if let Some(at) = r.interact_pointer_pos().or(r.hover_pos()).filter(|_| r.hovered() && !ui.input(|i| i.modifiers.command || i.modifiers.shift || i.pointer.is_decidedly_dragging())) {
                 let t = s.t(at.x).clamp(0, whole - 1);
                 if let Some(new) = g.zooms.free(t, 0, whole) {
                     let b = block(&new);
@@ -586,7 +664,7 @@ impl Timeline {
             if !b.intersects(row) {
                 continue;
             }
-            let chosen = self.chosen == Some(Chosen::Zoom(*i));
+            let chosen = self.chosen.has(Thing::Zoom(*i));
             let mut lit = chosen;
             // What is pulled, and where to.
             let mut to = None;
@@ -595,8 +673,11 @@ impl Timeline {
                 named(&r, &format!("Zoom {} from {}: {}", n + 1, clock(place.start), times((z.level * 10.0).round() / 10.0)), Some(chosen));
                 lit |= r.hovered() || r.dragged() || r.has_focus();
                 if r.clicked() {
-                    (self.menu, self.chosen) = (!chosen || !self.menu, Some(Chosen::Zoom(*i)));
-                    out = Some(Ok(r.interact_pointer_pos().unwrap_or(b.center())));
+                    let open = self.menu && self.chosen.only() == Some(Thing::Zoom(*i));
+                    if self.choose(ui, g, Thing::Zoom(*i)) {
+                        self.menu = !open;
+                        out = Some(Ok(r.interact_pointer_pos().unwrap_or(b.center())));
+                    }
                 }
                 if r.drag_started() {
                     self.held = Some(g.zooms.clone());
@@ -635,7 +716,8 @@ impl Timeline {
             }
             if let (Some((to, starts)), Some(held)) = (to, &self.held) {
                 let (all, now) = held.moved(n, &to, g.cuts);
-                (self.chosen, self.menu) = (Some(Chosen::Zoom(now)), false);
+                self.chosen.set(Thing::Zoom(now));
+                self.menu = false;
                 out = Some(Err(Act::Zooms(all, starts.then_some(now))));
             }
             p.rect(b, 5.0, ACCENT.gamma_multiply(if lit { 0.36 } else { 0.24 }), Stroke::new(1.0, ACCENT.gamma_multiply(0.7)), StrokeKind::Inside);
@@ -660,10 +742,12 @@ impl Timeline {
             self.held = None;
         }
         if g.zooms.shown.is_empty() {
-            p.text(line.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "No zooms. Click here to add one", FontId::proportional(11.5), DIM);
+            let hidden = !g.zooms.auto && g.zooms.all.iter().any(|z| z.auto);
+            let text = if hidden { "The automatic zooms are off, Shift+Z brings them back. Click here to add your own" } else { "No zooms. Click here to add one" };
+            p.text(line.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(11.5), DIM);
         }
         if self.menu
-            && let Some(Chosen::Zoom(i)) = self.chosen
+            && let Some(Thing::Zoom(i)) = self.chosen.only()
         {
             let place = g.zooms.place(i).map(|r| block(r).intersect(line)).filter(|r| r.width() > 0.0);
             match place.zip(g.zooms.all.get(i)) {
@@ -674,7 +758,7 @@ impl Timeline {
                         self.menu = false;
                     }
                     match change {
-                        Some(Change::Delete) => out = Some(Err(Act::NoZoom(i))),
+                        Some(Change::Delete) => out = Some(Err(Act::Delete)),
                         Some(Change::To(mut new)) => {
                             // It stays with what shows right now, if it is there.
                             if new.stay && !z.stay
@@ -710,7 +794,7 @@ impl Timeline {
             if !block.intersects(row) {
                 continue;
             }
-            let chosen = self.chosen == Some(Chosen::Part(*i));
+            let chosen = self.chosen.has(Thing::Part(*i));
             let mut hover = false;
             if !self.scissors {
                 let r = ui.interact(block.intersect(row), ui.scope_id().with(("part", *i, span.start)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -718,9 +802,11 @@ impl Timeline {
                 hover = r.hovered();
                 if r.clicked() {
                     self.strip = Strip::Camera;
-                    self.menu = !chosen || !self.menu;
-                    self.chosen = Some(Chosen::Part(*i));
-                    out = Some(Ok(r.interact_pointer_pos().unwrap_or(block.center())));
+                    let open = self.menu && self.chosen.only() == Some(Thing::Part(*i));
+                    if self.choose(ui, g, Thing::Part(*i)) {
+                        self.menu = !open;
+                        out = Some(Ok(r.interact_pointer_pos().unwrap_or(block.center())));
+                    }
                 }
             }
             let hidden = view == View::Screen;
@@ -763,7 +849,7 @@ impl Timeline {
         // Closes when the mouse is pressed anywhere else, or when its part has
         // gone. A click on a part above has just opened it.
         if self.menu
-            && let Some(Chosen::Part(i)) = self.chosen
+            && let Some(Thing::Part(i)) = self.chosen.only()
         {
             let place = all.iter().filter(|a| a.0 == i).map(|a| Rect::from_x_y_ranges(s.x(a.1.start)..=s.x(a.1.end), row.y_range()).intersect(line)).find(|r| r.width() > 0.0);
             match place {

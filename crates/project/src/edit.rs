@@ -12,7 +12,8 @@ use swoomo_motion::{Smoothing, Style};
 /// 3: `camera`. Version 2 is the same without it.
 /// 4: `camera.parts` with a look of their own, instead of `views`.
 /// 5: `zooms`. Version 4 is the same without it.
-pub const EDIT_SCHEMA: u32 = 5;
+/// 6: `ZoomPart::auto`.
+pub const EDIT_SCHEMA: u32 = 6;
 
 const EDIT: &str = "project.json";
 
@@ -23,7 +24,7 @@ pub type Color = [u8; 3];
 #[serde(default)]
 pub struct Edit {
     pub schema_version: u32,
-    /// Z1. Zoom in on clicks.
+    /// Z1. Show the automatic zooms. Off, they are only hidden.
     pub auto_zoom: bool,
     /// Z3. All zooms, once one was changed by hand. None: the automatic ones.
     pub zooms: Option<Vec<ZoomPart>>,
@@ -179,6 +180,11 @@ impl Edit {
         }
     }
 
+    /// Z1. Whether a zoom is switched on.
+    pub fn shows(&self, z: &ZoomPart) -> bool {
+        self.auto_zoom || !z.auto
+    }
+
     /// Brings numbers into a range that can be drawn. The file may come from
     /// someone else, or be changed by hand.
     fn repair(&mut self) {
@@ -233,6 +239,14 @@ impl Project {
                 && let Some(c) = all.get("camera").and_then(CameraLook::from_views)
             {
                 all["camera"] = c;
+            }
+            // As far as one can tell which were never changed by hand.
+            if v.schema_version == 5 {
+                for z in all.get_mut("zooms").and_then(|z| z.as_array_mut()).into_iter().flatten().filter_map(|z| z.as_object_mut()) {
+                    let on = |k: &str| z.get(k).and_then(|v| v.as_bool());
+                    let auto = on("exact") == Some(false) && on("stay") != Some(true) && on("at_once") != Some(true);
+                    z.insert("auto".into(), auto.into());
+                }
             }
             all["schema_version"] = EDIT_SCHEMA.into();
             Ok(serde_json::from_value(all)?)
@@ -289,6 +303,11 @@ mod tests {
         write(r#"{"schema_version": 5, "zooms": [{"start": 900, "end": 990, "level": 99, "x": -3}, {"start": 7, "end": 7}, {"start": -4, "end": 7}, {"start": 5, "end": 70}]}"#);
         let z = p.load_edit().unwrap().zooms.unwrap();
         assert_eq!(z.iter().map(|z| (z.start, z.level, z.x)).collect::<Vec<_>>(), [(5, 2.0, 0.5), (900, 5.0, 0.0)]);
+        // Step 1 of part 3 did not write down which ones were automatic.
+        write(r#"{"schema_version": 5, "zooms": [{"start": 1, "end": 9, "exact": false}, {"start": 2, "end": 9, "exact": true}, {"start": 3, "end": 9, "exact": false, "stay": true}, {"start": 4, "end": 9, "exact": false, "at_once": true}, {"start": 5, "end": 9}]}"#);
+        assert_eq!(p.load_edit().unwrap().zooms.unwrap().iter().map(|z| z.auto).collect::<Vec<_>>(), [true, false, false, false, false]);
+        write(r#"{"schema_version": 6, "zooms": [{"start": 1, "end": 9, "exact": false}, {"start": 2, "end": 9, "exact": true, "auto": true}]}"#);
+        assert_eq!(p.load_edit().unwrap().zooms.unwrap().iter().map(|z| z.auto).collect::<Vec<_>>(), [false, true]);
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));
         write("{");

@@ -4,7 +4,7 @@
 use crate::picture::{SectionFilm, SectionVideo};
 use crate::stage::{Framing, Layout, SmallBox, Stage, fit, mix_area};
 use anyhow::{Context, ensure};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::BufReader;
 use std::ops::Range;
@@ -443,7 +443,8 @@ impl Placed {
         from_rests(&self.recorded.iter().flat_map(inside).collect::<Vec<_>>(), movie.length(), self.canvas)
     }
 
-    /// Z3. The zooms on the canvas, and as they are saved.
+    /// Z3. The zooms on the canvas, and as they are saved. Also those that are
+    /// switched off.
     fn zooms(&self, movie: &Movie, edit: &Edit) -> (Vec<Zoom>, Vec<ZoomPart>) {
         // The moment that decides which picture a zoom belongs to.
         let when = |start: i64, end: i64| (start + LEAD).min(start + (end - start) / 2);
@@ -454,10 +455,10 @@ impl Placed {
             };
             return (parts.iter().map(zoom).collect(), parts.clone());
         }
-        let zooms = if edit.auto_zoom { self.automatic(movie) } else { vec![] };
+        let zooms = self.automatic(movie);
         let part = |z: &Zoom| {
             let a = self.whole(when(z.start, z.end));
-            ZoomPart { start: z.start, end: z.end, level: z.level, x: (z.x - a.x) / a.width, y: (z.y - a.y) / a.height, stay: false, at_once: false, exact: false }
+            ZoomPart { start: z.start, end: z.end, level: z.level, x: (z.x - a.x) / a.width, y: (z.y - a.y) / a.height, stay: false, at_once: false, exact: false, auto: true }
         };
         let parts = zooms.iter().map(part).collect();
         (zooms, parts)
@@ -471,12 +472,11 @@ fn spread(whole: Area, part: Area, to: Area) -> Area {
 }
 
 impl Movie {
-    /// Z3. All zooms with these settings, in recording time. The automatic
-    /// ones, as long as none was changed by hand.
+    /// Z3. All zooms with these settings, in recording time, also those that are
+    /// switched off. The automatic ones, as long as none was changed by hand.
     pub fn zooms(&self, edit: &Edit) -> Vec<ZoomPart> {
         match &edit.zooms {
             Some(z) => z.clone(),
-            None if !edit.auto_zoom => vec![],
             None => Placed::new(self, edit).map_or(vec![], |p| p.zooms(self, edit).1),
         }
     }
@@ -526,6 +526,7 @@ impl Look {
         let frame = edit.frame.as_ref();
         let placed = Placed::new(movie, edit)?;
         let (zooms, parts) = placed.zooms(movie, edit);
+        let (zooms, parts): (Vec<_>, Vec<_>) = zooms.into_iter().zip(parts).filter(|z| edit.shows(&z.1)).unzip();
         let Placed { canvas, padding, cards, whole, recorded, clicks, .. } = placed;
         let length = cuts.length();
         let pointer_clicks: Vec<i64> = movie.clicks.iter().filter_map(|t| cuts.video(*t)).collect();
@@ -813,8 +814,13 @@ fn stretches(recorded: &[(Area, Vec<Place>, i64)], cuts: &Cuts) -> Vec<Stretch> 
 ///
 /// An automatic one stays with the clicks it was made for, and has its usual
 /// time to get there and to stay. One that was set by hand keeps its two ends.
+///
+/// One that someone made comes before an automatic one. Of that, the part
+/// before it stays if it is long enough, or else the part after it.
 pub fn in_video(zooms: &[ZoomPart], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
     const APART: i64 = 1_000_000_000;
+    /// If less than this is left of an automatic one, it would only flicker.
+    const LITTLE: i64 = 500_000_000;
     struct Left {
         i: usize,
         start: i64,
@@ -822,6 +828,7 @@ pub fn in_video(zooms: &[ZoomPart], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
         /// From its first click to its last one.
         clicks: Range<i64>,
         exact: bool,
+        auto: bool,
     }
     let clips = cuts.clips();
     let mut all: Vec<Left> = vec![];
@@ -841,27 +848,40 @@ pub fn in_video(zooms: &[ZoomPart], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
             let end = if untouched && z.end <= clips[i].end { cuts.video_in(i, z.end) } else { b + HOLD };
             (start.max(0), end.min(cuts.length()))
         };
-        all.push(Left { i: n, start, end, clicks: a..b, exact: z.exact });
+        all.push(Left { i: n, start, end, clicks: a..b, exact: z.exact, auto: z.auto });
     }
     all.sort_by_key(|z| z.clicks.start);
     let mut out: Vec<Left> = vec![];
-    for mut now in all {
+    let mut todo = VecDeque::from(all);
+    while let Some(mut now) = todo.pop_front() {
+        let mut rest = None;
         while let Some(l) = out.last_mut() {
+            let (first, least) = match (l.auto, now.auto) {
+                (true, false) => (true, LITTLE),
+                (false, true) => (false, LITTLE),
+                _ => (now.exact && !l.exact, 1),
+            };
             if !l.exact && !now.exact && now.start - l.end < APART {
                 // Move over directly, but not before that click.
                 now.start = now.start.max(l.clicks.end);
                 l.end = now.start;
-            } else if !l.exact && now.exact && now.start < l.end {
-                // What was set by hand comes first.
-                l.end = now.start;
-                if l.end <= l.start {
-                    out.pop();
+            } else if now.start < l.end && first {
+                if now.start - l.start < least {
+                    rest = out.pop().filter(|r| r.auto != now.auto && r.end - now.end >= LITTLE);
                     continue;
                 }
-            } else {
-                now.start = now.start.max(l.end);
+                l.end = now.start;
+            } else if now.start < l.end {
+                now.start = l.end;
+                if now.end - now.start < least {
+                    now.end = now.start;
+                }
             }
             break;
+        }
+        if let Some(mut r) = rest {
+            r.start = now.end;
+            todo.push_front(r);
         }
         if now.end > now.start {
             out.push(now);
@@ -1009,7 +1029,7 @@ mod tests {
     #[test]
     fn e1_zooms_stay_on_their_clicks() {
         let (all, whole) = (clicks(), 60 * S);
-        let zooms: Vec<ZoomPart> = from_clicks(&all, whole, CANVAS).iter().map(|z| ZoomPart { start: z.start, end: z.end, exact: false, ..ZoomPart::default() }).collect();
+        let zooms: Vec<ZoomPart> = from_clicks(&all, whole, CANVAS).iter().map(|z| ZoomPart { start: z.start, end: z.end, exact: false, auto: true, ..ZoomPart::default() }).collect();
         let same: Vec<_> = zooms.iter().enumerate().map(|(i, z)| (i, z.start..z.end)).collect();
         assert!(zooms.len() > 5);
         assert_eq!(in_video(&zooms, &Cuts::new(&[], whole)), same, "nothing was cut");
@@ -1086,6 +1106,41 @@ mod tests {
             }
         }
         assert!(left > 1000);
+    }
+
+    #[test]
+    fn z1_yours_come_before_automatic_ones() {
+        let zoom = |start: i64, end: i64, exact, auto| ZoomPart { start: start * S / 10, end: end * S / 10, exact, auto, ..ZoomPart::default() };
+        let left = |zooms: &[ZoomPart]| in_video(zooms, &Cuts::new(&[], 60 * S)).into_iter().map(|(i, r)| (i, r.start * 10 / S, r.end * 10 / S)).collect::<Vec<_>>();
+        for held in [false, true] {
+            let auto = |a, b| zoom(a, b, held, true);
+            // On its end, on its start, in its middle, over all of it.
+            assert_eq!(left(&[auto(100, 200), zoom(180, 230, true, false)]), [(0, 100, 180), (1, 180, 230)]);
+            assert_eq!(left(&[zoom(80, 120, true, false), auto(100, 200)]), [(0, 80, 120), (1, 120, 200)]);
+            assert_eq!(left(&[auto(100, 200), zoom(140, 160, true, false)]), [(0, 100, 140), (1, 140, 160)]);
+            assert_eq!(left(&[zoom(90, 210, true, false), auto(100, 200)]), [(0, 90, 210)]);
+            // The part before it would only flicker, so it is the part after it.
+            assert_eq!(left(&[auto(100, 200), zoom(103, 160, true, false)]), [(1, 103, 160), (0, 160, 200)]);
+            assert_eq!(left(&[auto(100, 200), zoom(103, 197, true, false)]), [(1, 103, 197)]);
+            assert_eq!(left(&[zoom(80, 197, true, false), auto(100, 200)]), [(0, 80, 197)]);
+        }
+        // Automatic ones never move one that was placed by hand.
+        let mut seed = 8u64;
+        let mut random = |most: i64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as i64 % most
+        };
+        for _ in 0..500 {
+            let mut all: Vec<ZoomPart> = (0..9).map(|i| { let a = i * 60 + random(20); zoom(a, a + 22 + random(18), random(2) == 0, true) }).collect();
+            all.extend((0..7).map(|i| { let a = i * 80 + random(30); zoom(a, a + 1 + random(49), true, false) }));
+            all.sort_by_key(|z| z.start);
+            let now = in_video(&all, &Cuts::new(&[], 60 * S));
+            assert!(now.windows(2).all(|w| w[0].1.end <= w[1].1.start), "in order");
+            assert!(now.iter().all(|z| z.1.end - z.1.start >= S / 2 || !all[z.0].auto), "nothing flickers");
+            for (i, z) in all.iter().enumerate().filter(|z| !z.1.auto) {
+                assert!(now.contains(&(i, z.start..z.end)), "{i}: {now:?}");
+            }
+        }
     }
 
     #[test]

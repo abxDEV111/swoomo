@@ -8,6 +8,7 @@ mod engine;
 mod eye;
 mod panels;
 mod picker;
+mod places;
 mod recent;
 mod settings;
 mod shortcuts;

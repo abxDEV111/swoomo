@@ -1,6 +1,7 @@
 //! The editor: one window for one recording, in a process of its own.
 
 mod camera;
+mod chosen;
 mod crop;
 mod export;
 mod history;
@@ -12,11 +13,12 @@ mod tools;
 mod zoom;
 
 use crate::theme::{self, ACCENT, BG, Icon, PANEL, RED, YELLOW, dim, icon_button, primary};
+use chosen::{Chosen, Thing};
 use crop::{Cropping, Done};
 use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2};
 use export::Export;
 use history::History;
-use panel::Panel;
+use panel::{Ask, Panel};
 use play::Transport;
 use preview::{Preview, Screen, Want};
 use std::path::Path;
@@ -24,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use swoomo_export::Movie;
 use swoomo_project::{CameraLook, ClickEffect, Crop, Cuts, Edit, Effect, Frame, Project, ZoomPart};
-use timeline::{Act, Chosen, Given, Timeline, Track};
+use timeline::{Act, Given, Timeline, Track};
 use zoom::Zooms;
 
 pub const SIZE: Vec2 = vec2(1280.0, 860.0);
@@ -57,7 +59,7 @@ impl Open {
 }
 
 /// What decides the automatic zooms.
-type Around = (bool, Option<Crop>, Option<Frame>);
+type Around = (Option<Crop>, Option<Frame>);
 
 pub struct Editor {
     project: Project,
@@ -90,7 +92,7 @@ pub struct Editor {
     /// The camera part in the settings.
     part_shown: Option<usize>,
     /// What was chosen when the settings last scrolled to it.
-    scrolled: Option<Chosen>,
+    scrolled: Chosen,
     /// Goes on after the timeline is let go.
     resume: bool,
     changed: Option<Instant>,
@@ -137,6 +139,7 @@ fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
 impl Editor {
     pub fn new(cc: &eframe::CreationContext, path: &Path) -> anyhow::Result<Self> {
         theme::style(&cc.egui_ctx);
+        crate::places::watch(&cc.egui_ctx);
         let project = Project::open(path)?;
         // Broken settings must not lock anyone out of a recording.
         let (edit, message) = match project.load_edit() {
@@ -166,7 +169,7 @@ impl Editor {
             ahead: 25_000_000,
             shown: 0,
             part_shown: None,
-            scrolled: None,
+            scrolled: Chosen::default(),
             resume: false,
             changed: None,
             message,
@@ -220,21 +223,21 @@ impl Editor {
     fn zooms(&mut self) -> Zooms {
         let Some(o) = &self.open else { return Zooms::default() };
         if let Some(z) = &self.edit.zooms {
-            return Zooms::new(z.clone(), &o.cuts);
+            return Zooms::new(z.clone(), self.edit.auto_zoom, &o.cuts);
         }
         let e = &self.edit;
-        let around = (e.auto_zoom, e.crop, e.frame.clone());
+        let around = (e.crop, e.frame.clone());
         if self.auto.as_ref().is_none_or(|a| a.0 != around) {
             self.auto = Some((around, o.movie.zooms(e)));
         }
-        Zooms::new(self.auto.as_ref().map_or(vec![], |a| a.1.clone()), &o.cuts)
+        Zooms::new(self.auto.as_ref().map_or(vec![], |a| a.1.clone()), e.auto_zoom, &o.cuts)
     }
 
     /// Z3. From here on, all zooms are as someone left them. If one starts at
     /// another moment, the camera first looks at where the pointer is then.
     fn set_zooms(&mut self, mut all: Vec<ZoomPart>, moved: Option<usize>) {
         if let (Some(i), Some(o)) = (moved, &self.open)
-            && let Some(place) = Zooms::new(all.clone(), &o.cuts).place(i)
+            && let Some(place) = Zooms::new(all.clone(), self.edit.auto_zoom, &o.cuts).place(i)
             && !all[i].stay
             && let Some(spot) = o.movie.pointer_at(o.cuts.recording(zoom::arrives(place)))
         {
@@ -245,7 +248,7 @@ impl Editor {
 
     /// Z2. The chosen zoom, if it stays at a spot and shows at the white line.
     fn aims(&mut self, playing: bool) -> Option<usize> {
-        let Some(Chosen::Zoom(i)) = self.timeline.chosen else { return None };
+        let Some(Thing::Zoom(i)) = self.timeline.chosen.only() else { return None };
         if playing || self.cropping.is_some() {
             return None;
         }
@@ -361,6 +364,7 @@ impl Editor {
             let before = *z;
             zoom::over(ui, place, &canvas, &g, z);
             if *z != before {
+                z.auto = false;
                 self.changed = Some(Instant::now());
                 ui.ctx().request_repaint();
             }
@@ -428,7 +432,7 @@ impl Editor {
             Some(Act::Show(i, view)) => self.edit.camera.parts[i].view = view,
             Some(Act::AddZoom(t)) => self.add_zoom(t, 0),
             Some(Act::Zooms(all, moved)) => self.set_zooms(all, moved),
-            Some(Act::NoZoom(i)) => self.delete_zoom(i),
+            Some(Act::Delete) => self.delete_chosen(),
             Some(Act::Edge { clip, start, to }) => {
                 let mut c = (*cuts).clone();
                 if start { c.set_start(clip, to) } else { c.set_end(clip, to) }
@@ -441,7 +445,7 @@ impl Editor {
             Some(Act::BringBack(i)) => {
                 let mut c = (*cuts).clone();
                 c.bring_back(i);
-                self.timeline.chosen = None;
+                self.timeline.chosen.clear();
                 self.set_cuts(c);
             }
             Some(Act::Marker(i, t)) => self.edit.markers[i].t = t,
@@ -449,7 +453,7 @@ impl Editor {
                 let now = self.edit.camera.move_start(before, i, to);
                 // Parts in between have gone, so the numbers are others.
                 if now != i {
-                    self.timeline.chosen = None;
+                    self.timeline.chosen.clear();
                 }
             }
             None => {}
@@ -514,51 +518,67 @@ impl eframe::App for Editor {
         egui::Panel::bottom("bottom").frame(fill(PANEL, 14, 10)).show(ui, |ui| self.bottom(ui));
         // While it plays, the settings stay with one part, or they would jump.
         let playing = self.open.as_ref().is_some_and(|o| o.transport.playing());
-        if !playing || matches!(self.timeline.chosen, Some(Chosen::Part(_))) {
+        let on_part = matches!(self.timeline.chosen.last(), Some(Thing::Part(_)));
+        if !playing || on_part {
             self.part_shown = self.part();
         }
         let part = self.part_shown;
         let upright = self.open.as_ref().is_some_and(|o| { let c = o.movie.canvas(self.edit.crop); c.0 < c.1 });
+        let mut ask = None;
         egui::Panel::right("settings").exact_size(PANEL_WIDTH).resizable(false).frame(fill(PANEL, 0, 0)).show(ui, |ui| {
             let Some(o) = &mut self.open else { return };
             let mut cuts = (*o.cuts).clone();
-            let camera = part.map(|p| camera::Shown { part: p, chosen: matches!(self.timeline.chosen, Some(Chosen::Part(_))), upright });
+            let camera = part.map(|p| camera::Shown { part: p, chosen: on_part, upright });
             // A part was just chosen, so its settings come into view.
             let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
             if self.timeline.chosen != self.scrolled {
-                self.scrolled = self.timeline.chosen;
-                if matches!(self.scrolled, Some(Chosen::Part(_))) {
+                self.scrolled = self.timeline.chosen.clone();
+                if on_part {
                     scroll = scroll.vertical_scroll_offset(0.0);
                 }
             }
-            let zooms = self.edit.zooms.clone();
+            let was = self.edit.clone();
             // The crop tool shows the plain recording, so nothing here would.
             ui.add_enabled_ui(self.cropping.is_none(), |ui| {
-                o.panel.chosen(ui, &mut self.edit, &mut cuts, &mut self.timeline.chosen);
+                ask = o.panel.chosen(ui, &mut self.edit, &mut cuts, &self.timeline.chosen);
                 scroll.show(ui, |ui| {
                     egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| o.panel.show(ui, &mut self.edit, &cuts, camera));
                 });
             });
-            // The numbers of the zooms are others now.
-            if self.edit.zooms != zooms {
-                (self.timeline.chosen, self.timeline.menu) = (None, false);
+            // The numbers are others now.
+            if self.edit.zooms != was.zooms {
+                self.timeline.chosen.retain(|t| !matches!(t, Thing::Zoom(_)));
+            }
+            if self.edit.camera.parts.len() != was.camera.parts.len() {
+                self.timeline.chosen.retain(|t| !matches!(t, Thing::Part(_)));
             }
             if cuts != *o.cuts {
                 self.set_cuts(cuts);
             }
+            if self.edit.auto_zoom != was.auto_zoom {
+                self.leave_hidden();
+            }
         });
+        match ask {
+            Some(Ask::Delete) => self.delete_chosen(),
+            Some(Ask::Cut(t)) => self.cut_there(&[t]),
+            Some(Ask::CutAtMarkers) => self.cut_at_markers(),
+            None => {}
+        }
         if self.edit != before {
             self.changed = Some(Instant::now());
             ctx.request_repaint_after(SAVE);
         }
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.text_edit_focused();
         if !busy && !self.edit.markers.is_sorted_by_key(|m| m.t) {
-            // One was pulled past another. The chosen one stays chosen.
-            let chosen = match self.timeline.chosen { Some(Chosen::Marker(i)) => self.edit.markers.get(i).cloned(), _ => None };
-            self.edit.markers.sort_by_key(|m| m.t);
-            if let Some(m) = chosen {
-                self.timeline.chosen = self.edit.markers.iter().position(|k| *k == m).map(Chosen::Marker);
-            }
+            // One was pulled past another. What is chosen stays chosen.
+            let mut all: Vec<_> = std::mem::take(&mut self.edit.markers).into_iter().enumerate().collect();
+            all.sort_by_key(|m| m.1.t);
+            self.timeline.chosen.renumber(|t| match t {
+                Thing::Marker(i) => Thing::Marker(all.iter().position(|m| m.0 == i).unwrap_or(i)),
+                other => other,
+            });
+            self.edit.markers = all.into_iter().map(|m| m.1).collect();
         }
         self.aiming = self.aims(playing);
         let look = shown(&self.edit, self.cropping.is_some(), self.aiming.is_some());

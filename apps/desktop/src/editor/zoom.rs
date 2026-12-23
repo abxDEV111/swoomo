@@ -18,6 +18,8 @@ pub struct Zooms {
     pub all: Vec<ZoomPart>,
     /// Their number in `all`, and from when to when they show in the video.
     pub shown: Vec<(usize, Range<i64>)>,
+    /// Z1. The automatic ones are switched on.
+    pub auto: bool,
 }
 
 /// Moves both ends to moments of the video.
@@ -26,9 +28,11 @@ fn set(z: &mut ZoomPart, to: &Range<i64>, cuts: &Cuts) {
 }
 
 impl Zooms {
-    pub fn new(all: Vec<ZoomPart>, cuts: &Cuts) -> Self {
-        let shown = in_video(&all, cuts);
-        Self { all, shown }
+    pub fn new(all: Vec<ZoomPart>, auto: bool, cuts: &Cuts) -> Self {
+        let on: Vec<usize> = (0..all.len()).filter(|i| auto || !all[*i].auto).collect();
+        let zooms: Vec<ZoomPart> = on.iter().map(|i| all[*i]).collect();
+        let shown = in_video(&zooms, cuts).into_iter().map(|(n, r)| (on[n], r)).collect();
+        Self { all, shown, auto }
     }
 
     /// Where number `i` shows.
@@ -66,7 +70,9 @@ impl Zooms {
     pub fn moved(&self, n: usize, to: &Range<i64>, cuts: &Cuts) -> (Vec<ZoomPart>, usize) {
         let mut all = self.all.clone();
         self.hold(&mut all, n, cuts);
-        set(&mut all[self.shown[n].0], to, cuts);
+        let own = &mut all[self.shown[n].0];
+        set(own, to, cuts);
+        own.auto = false;
         self.sorted(all, self.shown[n].0)
     }
 
@@ -79,15 +85,13 @@ impl Zooms {
         self.sorted(all, last)
     }
 
-    pub fn without(&self, i: usize, cuts: &Cuts) -> Vec<ZoomPart> {
+    pub fn without(&self, gone: &[usize], cuts: &Cuts) -> Vec<ZoomPart> {
         let mut all = self.all.clone();
-        if let Some(n) = self.shown.iter().position(|s| s.0 == i) {
+        for (n, _) in self.shown.iter().enumerate().filter(|s| gone.contains(&s.1.0)) {
             self.hold(&mut all, n, cuts);
         }
-        if i < all.len() {
-            all.remove(i);
-        }
-        all
+        let stays = |(i, z)| (!gone.contains(&i)).then_some(z);
+        all.into_iter().enumerate().filter_map(stays).collect()
     }
 
     /// Where an automatic zoom ends can depend on the one right beside it. That
@@ -95,17 +99,18 @@ impl Zooms {
     fn hold(&self, all: &mut [ZoomPart], n: usize, cuts: &Cuts) {
         let own = &self.shown[n].1;
         for (i, place) in &self.shown {
-            if !all[*i].exact && (place.end == own.start || place.start == own.end) {
+            if (!all[*i].exact || all[*i].auto) && (place.end == own.start || place.start == own.end) {
                 set(&mut all[*i], place, cuts);
             }
         }
     }
 
     /// In order, and without zooms in cut-out parts that number `i` now covers.
-    /// They would be in its way if someone brought those parts back.
+    /// They would be in its way if someone brought those parts back. Automatic
+    /// ones never are, because they give way by themselves.
     fn sorted(&self, all: Vec<ZoomPart>, i: usize) -> (Vec<ZoomPart>, usize) {
         let own = all[i].start..all[i].end;
-        let stays = |k: usize, z: &ZoomPart| k == i || k >= self.all.len() || self.place(k).is_some() || !own.contains(&(z.start + (z.end - z.start) / 2));
+        let stays = |k: usize, z: &ZoomPart| k == i || k >= self.all.len() || z.auto || self.place(k).is_some() || !own.contains(&(z.start + (z.end - z.start) / 2));
         let mut all: Vec<(usize, ZoomPart)> = all.into_iter().enumerate().filter(|(k, z)| stays(*k, z)).collect();
         all.sort_by_key(|z| z.1.start);
         let now = all.iter().position(|z| z.0 == i).unwrap_or(0);
@@ -144,7 +149,7 @@ pub fn menu(ui: &Ui, x: f32, bottom: f32, z: &ZoomPart) -> (Option<Change>, bool
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| delete = ui.button("Delete").on_hover_text("Delete or X").clicked());
             });
         });
-        if delete { Some(Change::Delete) } else { (new != *z).then_some(Change::To(new)) }
+        if delete { Some(Change::Delete) } else { (new != *z).then_some(Change::To(ZoomPart { auto: false, ..new })) }
     })
 }
 
@@ -218,7 +223,7 @@ mod tests {
     const S: i64 = 1_000_000_000;
 
     fn auto(start: i64, end: i64) -> ZoomPart {
-        ZoomPart { start: start * S / 10, end: end * S / 10, exact: false, ..ZoomPart::default() }
+        ZoomPart { start: start * S / 10, end: end * S / 10, exact: false, auto: true, ..ZoomPart::default() }
     }
 
     #[test]
@@ -232,7 +237,9 @@ mod tests {
         for clips in [vec![], vec![clip(0, 12, 1.0), clip(15, 30, 2.0), clip(30, 60, 1.0)], vec![clip(3, 20, 0.5), clip(26, 58, 4.0)]] {
             let cuts = Cuts::new(&clips, 60 * S);
             // Two that touch, some alone, and two in what was cut out.
-            let first = Zooms::new(vec![auto(20, 60), auto(60, 90), auto(105, 130), auto(135, 147), auto(210, 240), auto(400, 440), auto(500, 530)], &cuts);
+            let on = |all, cuts: &Cuts| Zooms::new(all, true, cuts);
+            let first = on(vec![auto(20, 60), auto(60, 90), auto(105, 130), auto(135, 147), auto(210, 240), auto(400, 440), auto(500, 530)], &cuts);
+            assert!(first.all.iter().all(|z| z.auto));
             for _ in 0..300 {
                 let n = random(first.shown.len() as i64) as usize;
                 let room = first.room(n, cuts.length());
@@ -240,7 +247,8 @@ mod tests {
                 let to = a..(a + ZoomPart::LEAST + random(4 * S)).min(room.end);
                 let (all, i) = first.moved(n, &to, &cuts);
                 assert!(all.is_sorted_by_key(|z| z.start) && all[i].exact);
-                let now = Zooms::new(all, &cuts);
+                assert_eq!(all.iter().filter(|z| !z.auto).count(), 1, "only this one is no longer automatic");
+                let now = on(all, &cuts);
                 // It did, and nothing else has moved.
                 assert_eq!(now.shown.len(), first.shown.len());
                 for (k, (was, is)) in first.shown.iter().zip(&now.shown).enumerate() {
@@ -248,7 +256,7 @@ mod tests {
                     assert!((want.start - is.1.start).abs() < 20 && (want.end - is.1.end).abs() < 20, "{k} {n}: {want:?} {:?}", is.1);
                 }
                 assert_eq!(now.shown[n].0, i);
-                let left = Zooms::new(first.without(first.shown[n].0, &cuts), &cuts);
+                let left = on(first.without(&[first.shown[n].0], &cuts), &cuts);
                 let others: Vec<_> = first.shown.iter().enumerate().filter(|s| s.0 != n).map(|s| &s.1.1).collect();
                 assert!(left.shown.len() == others.len() && left.shown.iter().zip(others).all(|(a, b)| (a.1.start - b.start).abs() < 20 && (a.1.end - b.end).abs() < 20));
             }
@@ -258,7 +266,7 @@ mod tests {
     #[test]
     fn z3_a_new_zoom_uses_the_room_there_is() {
         let cuts = Cuts::new(&[], 10 * S);
-        let z = Zooms::new([(20, 40), (42, 50), (60, 80)].map(|z| ZoomPart { exact: true, ..auto(z.0, z.1) }).to_vec(), &cuts);
+        let z = Zooms::new([(20, 40), (42, 50), (60, 80)].map(|z| ZoomPart { exact: true, ..auto(z.0, z.1) }).to_vec(), true, &cuts);
         assert_eq!(z.free(0, 0, 10 * S), Some(0..2 * S));
         assert_eq!(z.free(S, 0, 10 * S), Some(0..2 * S), "it moves to the left when it is in the way");
         assert_eq!(z.free(3 * S, 0, 10 * S), None, "one is there already");
@@ -274,12 +282,31 @@ mod tests {
     fn z3_a_cut_out_zoom_does_not_lie_under_another_one() {
         let clip = |start: i64, end: i64| Clip { start: start * S, end: end * S, speed: 1.0 };
         let cuts = Cuts::new(&[clip(0, 4), clip(8, 12)], 12 * S);
-        let z = Zooms::new(vec![auto(5, 20), auto(50, 70)], &cuts);
+        let mine = |start: i64, end: i64| ZoomPart { auto: false, ..auto(start, end) };
+        let z = Zooms::new(vec![mine(5, 20), mine(50, 70)], true, &cuts);
         assert_eq!(z.shown.len(), 1);
         // Pulled over the join, it covers the cut-out part and the zoom there.
         let (all, _) = z.moved(0, &(3 * S..5 * S), &cuts);
         assert_eq!(all.iter().map(|z| (z.start / S, z.end / S)).collect::<Vec<_>>(), [(3, 9)]);
         // Beside the join, it does not.
         assert_eq!(z.moved(0, &(S..4 * S), &cuts).0.len(), 2);
+    }
+
+    #[test]
+    fn z1_hidden_zooms_come_back_as_they_were() {
+        let cuts = Cuts::new(&[], 60 * S);
+        let first = Zooms::new(vec![auto(20, 60), auto(60, 90), auto(300, 340)], true, &cuts);
+        // Hidden, they are in nobody's way, and none is lost under a new one.
+        let off = Zooms::new(first.all.clone(), false, &cuts);
+        assert!(off.shown.is_empty() && off.free(3 * S, 0, 60 * S) == Some(3 * S..5 * S));
+        let (all, i) = off.with_new(&(29 * S..35 * S), &cuts);
+        assert_eq!((all.len(), all[i].auto, &all[..2]), (4, false, &first.all[..2]));
+        // Back again, the new one covers one of them. The others are the same.
+        let on = Zooms::new(all.clone(), true, &cuts);
+        assert_eq!(on.shown, [first.shown[0].clone(), first.shown[1].clone(), (i, 29 * S..35 * S)]);
+        assert_eq!(Zooms::new(on.without(&[i], &cuts), true, &cuts).shown, first.shown);
+        // Two that touch go together, and what was beside them stays.
+        let two = Zooms::new(first.without(&[0, 1], &cuts), true, &cuts);
+        assert_eq!(two.shown, [(0, first.shown[2].1.clone())]);
     }
 }

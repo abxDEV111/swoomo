@@ -809,6 +809,37 @@ fn z3_zooms_by_hand_show_what_was_chosen_when_it_was_chosen() {
     }
 }
 
+/// Z1: all automatic zooms go with one switch, and come back as they were.
+/// Those that someone made or changed stay.
+#[test]
+fn z1_automatic_zooms_go_and_come_back() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let p = record(dir.path(), Fake::default(), None, &[6000]);
+    let movie = Movie::open(&p).unwrap();
+    let first = Edit::default();
+    let made = movie.zooms(&first);
+    assert!(made.len() > 1 && made.iter().all(|z| z.auto), "{made:?}");
+    // The last one is mine now, and there is a new one.
+    let mut mixed = made.clone();
+    mixed.last_mut().unwrap().auto = false;
+    let mine: Vec<ZoomPart> = mixed.iter().copied().filter(|z| !z.auto).collect();
+    let (size, scenes) = (movie.size(&first, None), movie.length() * 60 / 1_000_000_000);
+    for (zooms, left) in [(None, vec![]), (Some(mixed), mine)] {
+        let on = Edit { zooms, ..first.clone() };
+        let off = Edit { auto_zoom: false, ..on.clone() };
+        assert_eq!(movie.zooms(&on), movie.zooms(&off), "none is lost");
+        let [on, off, only] = [on, off, Edit { zooms: Some(left), ..first.clone() }].map(|e| Look::new(&movie, &e).unwrap());
+        let mut changed = 0;
+        for n in 0..scenes {
+            let t = n * 1_000_000_000 / 60;
+            assert_eq!(off.scene(t, size), only.scene(t, size), "{t}");
+            changed += usize::from(on.scene(t, size) != off.scene(t, size));
+        }
+        assert!(changed > 60, "{changed}");
+    }
+}
+
 /// R5: a damaged camera file costs the camera and nothing else.
 #[test]
 fn r5_a_broken_camera_file_does_not_stop_the_export() {

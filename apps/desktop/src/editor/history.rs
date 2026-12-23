@@ -53,6 +53,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::chosen::{Chosen, Thing};
     use crate::editor::zoom::Zooms;
     use swoomo_project::{Crop, Cuts, Effect, Marker, ZoomPart};
 
@@ -68,19 +69,20 @@ mod tests {
         let mut edit = first.clone();
         let mut h = History::new(edit.clone());
         let mut steps = vec![first.clone()];
+        let mut together = 0;
         while steps.len() <= 1000 {
             let mut c = Cuts::new(&edit.clips, LENGTH);
             let i = random(c.clips().len() as i64) as usize;
             // The first change to a zoom takes over the automatic ones.
-            let auto = || (0..9).map(|i| ZoomPart { start: i * 9_000_000_000, end: i * 9_000_000_000 + 4_000_000_000, exact: false, ..ZoomPart::default() }).collect();
-            let zooms = Zooms::new(edit.zooms.clone().unwrap_or_else(auto), &c);
-            match random(16) {
+            let auto = || (0..9).map(|i| ZoomPart { start: i * 9_000_000_000, end: i * 9_000_000_000 + 4_000_000_000, exact: false, auto: true, ..ZoomPart::default() }).collect();
+            let zooms = Zooms::new(edit.zooms.clone().unwrap_or_else(auto), edit.auto_zoom, &c);
+            match random(24) {
                 0 | 1 => drop(c.cut(random(c.length()))),
                 2 => drop(c.remove(i)),
                 3 => c.set_speed(i, [0.5, 1.0, 2.0, 8.0][random(4) as usize]),
                 4 => c.set_end(i, random(LENGTH)),
                 5 => drop(c.bring_back(i)),
-                6 => edit.markers.push(Marker { t: random(LENGTH), name: format!("{}", random(99)) }),
+                6 | 21 | 22 => edit.markers.push(Marker { t: random(LENGTH), name: format!("{}", random(99)) }),
                 7 => drop(edit.markers.pop()),
                 8 => edit.crop = (random(3) > 0).then(|| Crop { x: random(50) as f32 / 100.0, y: 0.1, width: 0.5, height: 0.4 }),
                 9 => edit.click.kind = [Effect::None, Effect::Circle, Effect::Ripple, Effect::Rings][random(4) as usize],
@@ -101,7 +103,26 @@ mod tests {
                     (z.level, z.stay, z.at_once) = (1.1 + random(39) as f32 / 10.0, random(2) == 0, random(2) == 0);
                     edit.zooms = Some(all);
                 }
-                15 => edit.zooms = if random(4) == 0 || zooms.all.is_empty() { None } else { Some(zooms.without(random(zooms.all.len() as i64) as usize, &c)) },
+                15 => edit.zooms = if random(4) == 0 || zooms.all.is_empty() { None } else { Some(zooms.without(&[random(zooms.all.len() as i64) as usize], &c)) },
+                16 => edit.auto_zoom = !edit.auto_zoom,
+                17 => {
+                    for m in &edit.markers {
+                        c.cut_there(m.t);
+                    }
+                }
+                18..=20 => {
+                    // Several things at once are one step.
+                    let mut chosen = Chosen::default();
+                    chosen.add((0..c.clips().len()).map(Thing::Clip).filter(|_| random(3) == 0));
+                    chosen.add((0..edit.markers.len()).map(Thing::Marker).filter(|_| random(2) == 0));
+                    chosen.add(zooms.shown.iter().map(|z| Thing::Zoom(z.0)).filter(|_| random(3) == 0));
+                    let before = (edit.clone(), c.clone());
+                    if chosen.delete(&mut edit, &mut c, &zooms) {
+                        together += usize::from(chosen.len() > 1);
+                    } else {
+                        assert_eq!((&edit, &c), (&before.0, &before.1));
+                    }
+                }
                 10 => edit.hide_idle = (random(2) > 0).then_some(random(10) as f32),
                 _ => {
                     // A slider that is still held is not a step yet.
@@ -117,6 +138,7 @@ mod tests {
                 steps.push(edit.clone());
             }
         }
+        assert!(together > 50, "{together} times two things or more");
         for want in steps.iter().rev().skip(1) {
             assert!(h.can_undo(&edit) && h.undo(&mut edit));
             assert_eq!(edit, *want);

@@ -141,7 +141,16 @@ impl Cuts {
 
     /// Splits the part under a moment of the video. False too close to an end.
     pub fn cut(&mut self, t: i64) -> bool {
-        let (i, at) = (self.at(t), self.recording(t));
+        self.split(self.at(t), self.recording(t))
+    }
+
+    /// The same at a moment of the recording, if that was not cut out.
+    pub fn cut_there(&mut self, t: i64) -> bool {
+        let i = self.clips.partition_point(|c| c.start <= t);
+        i > 0 && t < self.clips[i - 1].end && self.split(i - 1, t)
+    }
+
+    fn split(&mut self, i: usize, at: i64) -> bool {
         let c = self.clips[i];
         if at - c.start < LEAST || c.end - at < LEAST {
             return false;
@@ -234,6 +243,18 @@ mod tests {
         c.remove(0);
         c.remove(0);
         assert!(!c.remove(0), "something has to stay");
+    }
+
+    #[test]
+    fn e1_a_cut_at_a_moment_of_the_recording_is_exact() {
+        let mut c = Cuts::new(&[clip(0, 10, 3.0), clip(15, 30, 0.7)], 30 * S);
+        assert!(c.cut_there(3_333_333_333) && c.cut_there(21_000_000_001));
+        assert_eq!(c.clips().iter().map(|c| (c.start, c.end)).collect::<Vec<_>>(), [(0, 3_333_333_333), (3_333_333_333, 10 * S), (15 * S, 21_000_000_001), (21_000_000_001, 30 * S)]);
+        let same = c.clone();
+        for t in [-5, 0, 3_333_333_333, 3_400_000_000, 10 * S, 12 * S, 15 * S, 30 * S, 99 * S] {
+            assert!(!c.cut_there(t), "{t} is cut out, an end, or too close to one");
+        }
+        assert_eq!(c, same);
     }
 
     #[test]

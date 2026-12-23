@@ -1,7 +1,8 @@
 //! The settings at the right of the editor.
 
 use super::camera;
-use crate::editor::timeline::{Chosen, clock, length, times};
+use super::chosen::{Chosen, Thing};
+use super::timeline::{clock, length, times};
 use crate::theme::{ACCENT, DIM, HOVER, RAISED, TEXT, dim, heading, named, segments, slider, switch};
 use eframe::egui::{self, Align2, Color32, ColorImage, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
 use swoomo_cursors::{Shape, Style as CursorStyle, draw};
@@ -38,6 +39,15 @@ const CURSORS: [(CursorStyle, &str); 6] = [
 
 /// For click effects. The first one is this app's own.
 const COLORS: [Color; 7] = [[255, 122, 69], [255, 205, 60], [70, 200, 120], [70, 140, 255], [235, 80, 150], [255, 255, 255], [20, 22, 28]];
+
+/// What a button here asks for. The keys for it do the same, in `tools.rs`.
+pub enum Ask {
+    /// Delete what is chosen.
+    Delete,
+    /// Cut at this moment of the recording.
+    Cut(i64),
+    CutAtMarkers,
+}
 
 pub struct Panel {
     /// Comes back when the background is switched on again.
@@ -86,12 +96,13 @@ impl Panel {
     }
 
     /// What is chosen on the timeline. It stands above the rest, which scrolls.
-    pub fn chosen(&mut self, ui: &mut Ui, edit: &mut Edit, cuts: &mut Cuts, chosen: &mut Option<Chosen>) {
+    pub fn chosen(&mut self, ui: &mut Ui, edit: &mut Edit, cuts: &mut Cuts, chosen: &Chosen) -> Option<Ask> {
         ui.spacing_mut().item_spacing = vec2(8.0, 9.0);
-        match *chosen {
-            Some(Chosen::Clip(i)) if i < cuts.clips().len() => segment(ui, cuts, i, chosen),
-            Some(Chosen::Marker(i)) if i < edit.markers.len() => self.marker(ui, edit, cuts, i, chosen),
-            _ => {}
+        match chosen.only() {
+            Some(Thing::Clip(i)) if i < cuts.clips().len() => segment(ui, cuts, i),
+            Some(Thing::Marker(i)) if i < edit.markers.len() => self.marker(ui, edit, cuts, i),
+            None if !chosen.is_empty() => several(ui, cuts, chosen),
+            _ => None,
         }
     }
 
@@ -109,9 +120,15 @@ impl Panel {
         clicks(ui, edit);
         ui.add_space(12.0);
         heading(ui, "ZOOM");
+        let any = edit.zooms.as_ref().is_none_or(|z| z.iter().any(|z| z.auto));
+        ui.add_enabled_ui(any, |ui| switch(ui, &mut edit.auto_zoom, if self.clicks { "Zoom in on clicks" } else { "Zoom in where the pointer rests" }));
+        if !self.clicks {
+            ui.label(dim("Clicks could not be recorded, so this is a guess."));
+        }
+        ui.label(dim("Shift+Z does the same. Zooms that you add or change always stay."));
         if let Some(z) = &edit.zooms {
             let (none, clicks) = (z.is_empty(), self.clicks);
-            ui.label(dim("You changed the zooms, so they all stay as you left them."));
+            ui.label(dim("You changed the zooms, so all of them stay as you left them."));
             ui.horizontal(|ui| {
                 let hint = if clicks { "Back to the automatic zooms, from the clicks" } else { "Back to the automatic zooms, from where the pointer rests" };
                 if ui.button("Make zooms again").on_hover_text(hint).clicked() {
@@ -121,18 +138,16 @@ impl Panel {
                 }
             });
         } else {
-            switch(ui, &mut edit.auto_zoom, if self.clicks { "Zoom in on clicks" } else { "Zoom in where the pointer rests" });
-            if !self.clicks {
-                ui.label(dim("Clicks could not be recorded, so this is a guess."));
-            }
             ui.label(dim("Click a zoom on the timeline to change it, or a free place there to add one."));
         }
-        ui.add_enabled_ui(edit.zooms.as_ref().map_or(edit.auto_zoom, |z| !z.is_empty()), |ui| {
+        ui.add_enabled_ui(edit.zooms.as_ref().map_or(edit.auto_zoom, |z| z.iter().any(|z| edit.shows(z))), |ui| {
             segments(ui, &mut edit.style, &[(Style::Focused, "Focused"), (Style::Smooth, "Smooth")]);
         });
     }
 
-    fn marker(&mut self, ui: &mut Ui, edit: &mut Edit, cuts: &Cuts, i: usize, chosen: &mut Option<Chosen>) {
+    fn marker(&mut self, ui: &mut Ui, edit: &mut Edit, cuts: &Cuts, i: usize) -> Option<Ask> {
+        let mut ask = None;
+        let several = edit.markers.len() > 1;
         card(ui, |ui| {
             let m = &mut edit.markers[i];
             ui.horizontal(|ui| {
@@ -146,11 +161,19 @@ impl Panel {
                 r.request_focus();
             }
             ui.label(dim("Only you see markers. They are never in the video."));
-            if ui.button("Delete marker").clicked() {
-                edit.markers.remove(i);
-                *chosen = None;
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Cut here").on_hover_text("Cuts the strip that you clicked last").clicked() {
+                    ask = Some(Ask::Cut(m.t));
+                }
+                if several && ui.button("Cut at all markers").on_hover_text("Shift+C").clicked() {
+                    ask = Some(Ask::CutAtMarkers);
+                }
+                if ui.button("Delete marker").on_hover_text("Delete or X").clicked() {
+                    ask = Some(Ask::Delete);
+                }
+            });
         });
+        ask
     }
 
     fn background(&mut self, ui: &mut Ui, edit: &mut Edit) {
@@ -243,32 +266,68 @@ pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn segment(ui: &mut Ui, cuts: &mut Cuts, i: usize, chosen: &mut Option<Chosen>) {
+fn segment(ui: &mut Ui, cuts: &mut Cuts, i: usize) -> Option<Ask> {
+    let mut ask = None;
     let (clip, count) = (cuts.clips()[i], cuts.clips().len());
     card(ui, |ui| {
         heading(ui, &format!("SEGMENT {} OF {count}", i + 1));
         let recorded = clip.end - clip.start;
         ui.label(if clip.speed == 1.0 { dim(length(recorded)) } else { dim(format!("{} in the video, {} recorded", length(clip.length()), length(recorded))) });
-        let mut speed = clip.speed;
-        segments(ui, &mut speed, &[(0.5, "0.5×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (4.0, "4×"), (8.0, "8×")]);
-        slider(ui, "Speed", &mut speed, SPEEDS, &times);
-        if speed != clip.speed {
-            // The slider stops at steps of 0.05.
-            cuts.set_speed(i, (speed * 20.0).round() / 20.0);
-        }
-        if speed > 4.0 {
-            ui.label(dim("Faster than 4×, the sound is off."));
-        }
+        speed(ui, cuts, &[i]);
         ui.horizontal(|ui| {
-            let same = cuts.clips().iter().all(|c| c.speed == speed);
+            let now = cuts.clips()[i].speed;
+            let same = cuts.clips().iter().all(|c| c.speed == now);
             if ui.add_enabled(count > 1 && !same, egui::Button::new("Same for all")).clicked() {
-                (0..count).for_each(|k| cuts.set_speed(k, speed));
+                (0..count).for_each(|k| cuts.set_speed(k, now));
             }
-            if ui.add_enabled(count > 1, egui::Button::new("Delete")).on_hover_text("Delete or X").clicked() && cuts.remove(i) {
-                *chosen = None;
+            if ui.add_enabled(count > 1, egui::Button::new("Delete")).on_hover_text("Delete or X").clicked() {
+                ask = Some(Ask::Delete);
             }
         });
     });
+    ask
+}
+
+/// E17. For several things at once.
+fn several(ui: &mut Ui, cuts: &mut Cuts, chosen: &Chosen) -> Option<Ask> {
+    let mut ask = None;
+    card(ui, |ui| {
+        heading(ui, &chosen.say().to_uppercase());
+        let clips = chosen.numbers(Thing::Clip);
+        if !clips.is_empty() {
+            let long = clips.iter().map(|i| cuts.clips()[*i].length()).sum();
+            ui.label(dim(format!("{} in the video", length(long))));
+            speed(ui, cuts, &clips);
+        }
+        let parts = chosen.numbers(Thing::Part).len();
+        if ui.button(if parts == chosen.len() { "Hide the camera there" } else { "Delete all of these" }).on_hover_text("Delete or X").clicked() {
+            ask = Some(Ask::Delete);
+        }
+        ui.label(dim("Click with Ctrl to add one or take one out."));
+    });
+    ask
+}
+
+/// The speed of these segments. There is at least one.
+fn speed(ui: &mut Ui, cuts: &mut Cuts, which: &[usize]) {
+    let first = cuts.clips()[which[0]].speed;
+    let same = which.iter().all(|i| cuts.clips()[*i].speed == first);
+    // If they differ, no button is lit.
+    let now = same.then_some(first);
+    let mut to = now;
+    segments(ui, &mut to, &[(Some(0.5), "0.5×"), (Some(1.0), "1×"), (Some(1.5), "1.5×"), (Some(2.0), "2×"), (Some(4.0), "4×"), (Some(8.0), "8×")]);
+    let mut pulled = first;
+    slider(ui, "Speed", &mut pulled, SPEEDS, &|v| if same { times(v) } else { "Mixed".into() });
+    if pulled != first {
+        // The slider stops at steps of 0.05.
+        to = Some((pulled * 20.0).round() / 20.0);
+    }
+    if let Some(v) = to.filter(|_| to != now) {
+        which.iter().for_each(|i| cuts.set_speed(*i, v));
+    }
+    if which.iter().any(|i| cuts.clips()[*i].speed > 4.0) {
+        ui.label(dim("Faster than 4×, the sound is off."));
+    }
 }
 
 fn clicks(ui: &mut Ui, edit: &mut Edit) {

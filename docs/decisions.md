@@ -360,6 +360,56 @@ Step 1 of 4: changing, adding, moving and deleting zooms (Z2, Z3, Z4). The owner
 | Old projects | **Pass**: all ten recordings of the owner open and have the same zooms as before |
 | All checks | **Pass**: `scripts/check.sh x11` reports 169 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11 |
 
+## Phase 3: the new order and the small copy
+
+On 23 December 2026 the owner put new things before the remaining steps of part 3: `plan.md` has the ten steps, and `docs/design/` the look they approved.
+
+**Jumping to a far moment is slow because a recording has a whole picture only every 2 seconds.** Everything in between must be decoded first. The owner suggested a small copy, as Blender makes them, so I measured different ones. Two 1080p recordings of the owner, 28.8 s with 900 pictures and 29.8 s with 619; only numbers were looked at. One thread, H.264 by OpenH264.
+
+| Copy | Making a picture | Space for a minute | Jump, middle and worst |
+| --- | --- | --- | --- |
+| None, as today | | 7 / 12 MB, the recording itself | 247 and 604 ms / 232 and 468 ms |
+| Full size, all whole, quality 26 | 20.5 / 18.8 ms | 283 / 141 MB | 14.9 and 23.2 / 11.1 and 18.2 ms |
+| Full size, all whole, quality 32 | 19.7 / 16.7 ms | 183 / 93 MB | 12.9 and 20.5 / 9.2 and 14.6 ms |
+| Full size, every 6th whole | 9.2 / 8.4 ms | 50 / 31 MB | 23.7 and 38.8 / 20.8 and 43.6 ms |
+| Full size, every 15th whole | 8.1 / 7.4 ms | 23 / 17 MB | 43.0 and 76.9 / 36.2 and 85.6 ms |
+| Half size, all whole, quality 24 | 6.9 / 5.7 ms | 113 / 57 MB | 4.6 and 6.2 / 3.3 and 5.2 ms |
+| **Half size, every 6th whole, quality 24** | **3.6 / 3.1 ms** | **20 / 13 MB** | **6.4 and 12.0 / 4.9 and 13.2 ms** |
+| Full size, JPEG | 9.7 ms | 466 MB | 7.7 and 14.7 ms |
+| Half size, JPEG | 3.9 ms | 185 MB | 2.2 and 2.8 ms |
+
+- **Chosen: half size, every 6th picture whole.** It is about 40 times faster than today, and hardly larger than the recording.
+- Decoding the recording adds 3.8 to 4.4 ms for each picture. So a minute at 60 pictures a second takes about 27 s of one processor core.
+- Showing the nearest picture first already takes only 10.5 and 26 ms today, and playing reaches 236 and 133 pictures a second. The copy helps the exact picture after a jump, and pulling the white line.
+- 4K recordings are not measured yet.
+
+**The light theme needs two darker colours than in the approved picture.** White on the orange `#ed5f27` has a contrast of 3.4 to 1, and the grey `#6a707d` on the ground 4.2. Text needs 4.5. `#c9470f` gives 4.8 and `#5f6571` 4.9.
+
+## Phase 3, step 1 of 10: small helpers
+
+One key for all automatic zooms (Z1), jump buttons (E7), cutting at markers (E1) and choosing several things (E17).
+
+- **Every zoom knows whether it is automatic** (`auto` in `project.json`, version 6). The switch hides only those, and the same ones come back. A change by hand makes a zoom one's own, so it always stays. Version 5 did not write this down. There, a zoom counts as automatic if its ends were never set by hand, it follows the mouse and does not jump.
+- **One's own zoom comes first** where an automatic one would show too. Of the automatic one, the part before it stays, or else the part after it, if that is at least half a second. Less would only flicker.
+- **Cutting at markers counts in the recording**, so it is exact also in fast and slow segments. Like `C`, it cuts the strip that was clicked last.
+- **A box begins in a free place between the strips.** On the ruler, the segments and the camera's strip, pulling still moves the white line. With Ctrl or Shift, a box begins anywhere.
+- **All or nothing:** if no segment would be left, nothing goes at all, and a message says why.
+- **A button does what its key does**, through the same code.
+- **The list of keys is half as high as the window** and scrolls (owner, 23 December 2026).
+- **Tests find controls by name now.** With `SWOOMO_PLACES`, the editor writes down what a screen reader would get. The new buttons had moved the old ones, and step 2 will move everything.
+- Not built: moving or changing several zooms together. Only deleting them, and the speed of several segments.
+
+| Check | Result |
+| --- | --- |
+| Off and on again | **Pass**: over 6 s, each of 360 pictures is the same as without any automatic zoom, or as with only one's own. On again, the same ones are back |
+| One's own zooms never move | **Pass**: 500 random mixtures with automatic ones |
+| Zooms stay at their moments | **Pass**: 300 random recordings with several segments deleted at once, ends at most 20 ns off |
+| Undo | **Pass**: 1,000 random changes, now also with several things deleted at once, cuts at markers and hidden zooms |
+| Old projects | **Pass**: six made-up ones give the same file, byte for byte, as the version before: untouched, without zooms, with cuts, with zooms by hand, with both, and with a camera. All 11 recordings of the owner have the same zooms |
+| Speed | **Pass**: the same 6 s exported six times, old and new in turns: 4.6, 4.9 and 5.0 s before, 4.7, 4.9 and 5.2 s now. The file is the same. `scripts/export-speed.sh` gave only 54 and 50 pictures a second, because the laptop had slowed down after the tests. Drawing and encoding did not change, so it was not repeated |
+| Used like a person | **Pass**: `scripts/test-editor.sh`, now 94 checks on each of two desktops, 188 in all |
+| All checks | **Pass**: `scripts/check.sh x11` reports 175 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11 |
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.
