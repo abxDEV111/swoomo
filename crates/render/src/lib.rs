@@ -60,7 +60,24 @@ pub struct Scene {
     pub source: Area,
     /// The part of the canvas that fills the output. Smaller means zoomed in.
     pub view: Area,
+    /// Around clicks, below the pointer. At most `MOST_RINGS` are drawn.
+    pub rings: Vec<Ring>,
     pub cursor: Option<CursorAt>,
+}
+
+pub const MOST_RINGS: usize = 8;
+
+/// A ring, or a dot when it is twice as wide as its radius.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ring {
+    pub x: f32,
+    pub y: f32,
+    /// To the outer edge.
+    pub radius: f32,
+    pub width: f32,
+    pub color: Rgb,
+    /// 0.0 to 1.0.
+    pub alpha: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -82,6 +99,23 @@ pub struct CursorAt {
     pub y: f32,
     /// Canvas pixels for each pixel of the image.
     pub scale: f32,
+    /// 0.0 to 1.0.
+    pub alpha: f32,
+    /// Z7. The way it moves while this frame is shown, with `x` and `y` in the
+    /// middle. It blurs along it.
+    pub trail: (f32, f32),
+}
+
+/// How often the pointer is drawn along its trail, at most.
+const MOST_COPIES: f32 = 32.0;
+
+impl CursorAt {
+    /// Copies along the trail, close enough to look like one.
+    fn copies(&self, zoom: f32) -> i32 {
+        let way = self.trail.0.hypot(self.trail.1) * zoom;
+        // Less than a pixel cannot be seen.
+        if way < 1.0 { 1 } else { (way / 1.5).ceil().clamp(2.0, MOST_COPIES) as i32 }
+    }
 }
 
 /// A pointer image. Colours are not multiplied by alpha.
@@ -185,7 +219,7 @@ fn check(scene: &Scene, recording: &Frame, cursors: usize) -> anyhow::Result<()>
     recording.check()?;
     let (width, height) = recording.size();
     ensure!(width <= LARGEST && height <= LARGEST, "the recording is too large");
-    ensure!(scene.cursor.is_none_or(|c| c.image < cursors && c.scale > 0.0), "unknown cursor image");
+    ensure!(scene.cursor.is_none_or(|c| c.image < cursors && c.scale > 0.0 && c.trail.0.is_finite() && c.trail.1.is_finite()), "unknown cursor image");
     Ok(())
 }
 

@@ -1,14 +1,15 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{Project, write_atomic};
+use crate::{Clip, Project, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use swoomo_cursors::Style as CursorStyle;
 use swoomo_motion::{Smoothing, Style};
 
 /// Raise this for every format change, and add a migration with a test.
-pub const EDIT_SCHEMA: u32 = 1;
+/// 2: `clips` instead of `trim`, and more settings for the pointer.
+pub const EDIT_SCHEMA: u32 = 2;
 
 const EDIT: &str = "project.json";
 
@@ -31,9 +32,61 @@ pub struct Edit {
     pub cursor_size: f32,
     /// L2. None shows the recording alone, edge to edge.
     pub frame: Option<Frame>,
-    /// Start and end of the part to keep, in nanoseconds of the recording
-    /// without its pauses.
-    pub trim: Option<(i64, i64)>,
+    /// C6. Take out trembling, and hold a resting pointer still.
+    pub steady: bool,
+    /// C4. Seconds without movement after which the pointer fades out.
+    pub hide_idle: Option<f32>,
+    /// Z7. How much a fast pointer blurs, from 0.0 to 1.0.
+    pub cursor_blur: f32,
+    /// C8.
+    pub click: ClickEffect,
+    /// Illustrated pointers get smaller for a moment with each click.
+    pub click_dip: bool,
+    /// E8. The part of the picture to show.
+    pub crop: Option<Crop>,
+    /// E1, E2. The parts to keep. Empty means everything. See `Cuts`.
+    pub clips: Vec<Clip>,
+    /// Notes on the timeline, in order. They never show in the video.
+    pub markers: Vec<Marker>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClickEffect {
+    pub kind: Effect,
+    pub color: Color,
+    /// 1.0 is the usual size.
+    pub size: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    None,
+    /// A soft dot that fades.
+    Circle,
+    /// A ring that grows.
+    Ripple,
+    /// Two rings, one after the other.
+    Rings,
+}
+
+/// Parts of the recording's width and height, from 0.0 to 1.0. That way it
+/// also fits sections of another size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Crop {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    /// In recording time, so that it stays on its moment.
+    pub t: i64,
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,8 +112,37 @@ impl Default for Edit {
             cursor_style: CursorStyle::Pop,
             cursor_size: 2.0,
             frame: Some(Frame::default()),
-            trim: None,
+            steady: true,
+            hide_idle: None,
+            cursor_blur: 0.4,
+            click: ClickEffect::default(),
+            click_dip: true,
+            crop: None,
+            clips: vec![],
+            markers: vec![],
         }
+    }
+}
+
+impl Default for ClickEffect {
+    fn default() -> Self {
+        Self { kind: Effect::Ripple, color: [255, 122, 69], size: 1.0 }
+    }
+}
+
+impl Crop {
+    /// Smaller parts could not be recognised, or not be saved as a video.
+    pub const LEAST: f32 = 0.05;
+
+    /// None when everything shows.
+    fn repaired(self) -> Option<Self> {
+        let all = [self.x, self.y, self.width, self.height];
+        if !all.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let (width, height) = (self.width.clamp(Self::LEAST, 1.0), self.height.clamp(Self::LEAST, 1.0));
+        let c = Self { x: self.x.clamp(0.0, 1.0 - width), y: self.y.clamp(0.0, 1.0 - height), width, height };
+        (c.width < 1.0 || c.height < 1.0).then_some(c)
     }
 }
 
@@ -73,7 +155,18 @@ impl Default for Frame {
 impl Edit {
     /// The recording as it is.
     pub fn plain() -> Self {
-        Self { auto_zoom: false, cursor: Smoothing::None, cursor_style: CursorStyle::Recorded, cursor_size: 1.0, frame: None, ..Self::default() }
+        Self {
+            auto_zoom: false,
+            cursor: Smoothing::None,
+            cursor_style: CursorStyle::Recorded,
+            cursor_size: 1.0,
+            frame: None,
+            steady: false,
+            cursor_blur: 0.0,
+            click: ClickEffect { kind: Effect::None, ..ClickEffect::default() },
+            click_dip: false,
+            ..Self::default()
+        }
     }
 
     /// Brings numbers into a range that can be drawn. The file may come from
@@ -87,9 +180,12 @@ impl Edit {
             within(&mut f.shadow, 1.0);
         }
         self.cursor_size = if self.cursor_size.is_finite() { self.cursor_size.clamp(0.5, 5.0) } else { 2.0 };
-        if self.trim.is_some_and(|(a, b)| a < 0 || a >= b) {
-            self.trim = None;
-        }
+        within(&mut self.cursor_blur, 1.0);
+        self.click.size = if self.click.size.is_finite() { self.click.size.clamp(0.3, 4.0) } else { 1.0 };
+        self.hide_idle = self.hide_idle.filter(|s| s.is_finite()).map(|s| s.clamp(0.5, 60.0));
+        self.crop = self.crop.and_then(Crop::repaired);
+        self.markers.sort_by_key(|m| m.t);
+        // `Cuts::new` looks after the clips, because it knows the length.
     }
 }
 
@@ -111,7 +207,15 @@ impl Project {
             if v.schema_version > EDIT_SCHEMA {
                 bail!("it was saved by a newer version of Swoomo");
             }
-            Ok(serde_json::from_slice(&bytes)?)
+            let mut all: serde_json::Value = serde_json::from_slice(&bytes)?;
+            if v.schema_version < 2 {
+                let trim = all.get("trim").and_then(|t| serde_json::from_value::<(i64, i64)>(t.clone()).ok());
+                if let Some((start, end)) = trim.filter(|(a, b)| *a >= 0 && a < b) {
+                    all["clips"] = serde_json::to_value([Clip { start, end, speed: 1.0 }])?;
+                }
+            }
+            all["schema_version"] = EDIT_SCHEMA.into();
+            Ok(serde_json::from_value(all)?)
         };
         let mut edit = parse().with_context(|| format!("cannot open {}", path.display()))?;
         edit.repair();
@@ -132,16 +236,26 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let p = Project::create(t.path(), "Demo").unwrap();
         assert_eq!(p.load_edit().unwrap(), Edit::default());
-        let edit = Edit { style: Style::Smooth, trim: Some((5, 90)), ..Edit::plain() };
+        let edit = Edit { style: Style::Smooth, clips: vec![Clip { start: 5, end: 90, speed: 2.0 }], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], ..Edit::plain() };
         p.save_edit(&edit).unwrap();
         assert_eq!(p.load_edit().unwrap(), edit);
 
         let write = |s: &str| std::fs::write(p.dir().join(EDIT), s).unwrap();
         write(r#"{"schema_version": 1, "cursor_size": -3, "trim": [9, 3], "frame": {"padding": 1e9, "shadow": -4}}"#);
         let e = p.load_edit().unwrap();
-        assert_eq!((e.trim, e.auto_zoom, e.cursor_size), (None, true, 0.5));
+        assert_eq!((e.clips.len(), e.auto_zoom, e.cursor_size, e.schema_version), (0, true, 0.5, EDIT_SCHEMA));
         let f = e.frame.unwrap();
         assert_eq!((f.padding, f.shadow, f.corners), (400.0, 0.0, 14.0));
+        // As Phase 2 saved it.
+        write(r#"{"schema_version": 1, "cursor_style": "mac", "cursor_size": 3, "trim": [2000000000, 9000000000]}"#);
+        let e = p.load_edit().unwrap();
+        assert_eq!((e.clips, e.cursor_style, e.cursor_size), (vec![Clip { start: 2_000_000_000, end: 9_000_000_000, speed: 1.0 }], CursorStyle::Classic, 3.0));
+        write(r#"{"schema_version": 2, "crop": {"x": 0.9, "y": -2, "width": 0.5, "height": 7}, "cursor_blur": 9, "hide_idle": 0, "markers": [{"t": 9}, {"t": 3}]}"#);
+        let e = p.load_edit().unwrap();
+        assert_eq!(e.crop, Some(Crop { x: 0.5, y: 0.0, width: 0.5, height: 1.0 }));
+        assert_eq!((e.cursor_blur, e.hide_idle, e.markers[0].t), (1.0, Some(0.5), 3));
+        write(r#"{"schema_version": 2, "crop": {"x": 0, "y": 0, "width": 1, "height": 1}}"#);
+        assert_eq!(p.load_edit().unwrap().crop, None);
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));
         write("{");

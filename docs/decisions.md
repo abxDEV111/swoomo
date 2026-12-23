@@ -171,11 +171,11 @@ Found on the way: the recorder kept two pictures 1 ns apart when the first ones 
 
 ## Phase 2: cursors
 
-Owner request, 22 December 2026: illustrated cursors that follow the real pointer, for example a caret over text and arrows at a window's edge, and one set in the manner of a Mac. This is C3, moved here from Phase 3.
+Owner request, 22 December 2026: illustrated cursors that follow the real pointer, for example a caret over text and arrows at a window's edge. This is C3, moved here from Phase 3.
 
 - A recording holds only pictures of the pointer. `crates/cursors` compares them with the cursor themes on the computer and learns 23 shapes. The recorder does this when a recording ends and saves `cursors/shapes.json`. Older recordings are looked up when they are opened.
 - The pointers built into every X server are in no theme. Their outlines come from the X.Org font `cursor`, whose licence reads "These glyphs are unencumbered".
-- Five styles are drawn as vectors, sharp at any zoom: Pop (the default), Comic, Mac-like, Dark and Light. All are our own drawings. "Original" shows the recorded pictures.
+- Five styles are drawn as vectors, sharp at any zoom: Pop (the default), Comic, Classic, Dark and Light. All are our own drawings. "Original" shows the recorded pictures.
 - A pointer that no theme knows, such as a brush in a drawing app, stays as it was recorded.
 - A shape that lasts under 0.1 s is left out (C6), so crossing an edge does not flicker. Illustrated pointers dip a little with each click.
 
@@ -247,6 +247,35 @@ Checked on invisible desktops with real clicks and keys, and a picture after eac
 | GNOME's window manager on X11, with the graphics card | **Pass** after one more fix: a list that became smaller stayed 111 pixels too high. The open bar takes 3.3% of one core with moving levels and 1.0% in silence |
 
 Not tested: a real Wayland session, KDE, and how the bar feels on the owner's own screen.
+
+## Phase 3, part 1: the editor's tools
+
+Segments (E1, E2), timeline (E6), crop (E8), undo (E14), markers, click effects, and the pointer's blur (the first part of Z7), shake removal and hiding.
+
+- **Two kinds of time.** Zooms, clicks and markers are stored in recording time, which never changes. The camera, the pointer and playback run in video time, after cuts and speeds. `Cuts` in `crates/project/src/cuts.rs` is the only place that turns one into the other.
+- **Undo keeps earlier copies of the settings.** The plan wanted a command and its reverse for each change. Copies are small, give the same result, and cannot go wrong for one single command. The list lasts while the editor is open.
+- **The pointer has its own path in each segment**, so at a cut it jumps and does not slide.
+- **Faster and slower sound keeps its pitch** (our own WSOLA, no library). Faster than 4×, a segment is silent. Each join fades for 4 ms.
+- **`project.json` is version 2.** A version 1 trim becomes one segment, and the old cursor name opens as Classic.
+- Blur for zooms (the rest of Z7) stays for part 3, because it costs much more drawing time.
+
+| Check | Result |
+| --- | --- |
+| Undo | **Pass**: 1,000 random changes undone and redone, each state equal |
+| Sound and picture in the export | **Pass**: at most 9.9 ms apart after 20 cuts at 0.5× to 4× (limit 40). Pictures are exact |
+| Crop | **Pass**: a magenta edge is at most 9 of 255 in the file (limit 12), also during zooms |
+| Pointer at clicks | **Pass**: under 0.05 px off as calculated, 2.0 px measured in the 1080p60 file (limit 2) |
+| Both ways of drawing | **Pass**: tests with effects, blur and fading (limit 45 dB) |
+| Old projects | **Pass**: copies of two recordings from Phase 2 open, and export with the same length |
+| Long recording | **Pass** with the card: 30 minutes with 60 cuts and 131 zooms plays at 58 to 60 pictures a second while the timeline zooms and scrolls. During ten cuts a second it drops to 24 to 32. New settings take 52 ms, opening 0.13 s |
+| Used like a person | **Pass**: `scripts/test-editor.sh`, 27 checks on each of two desktops |
+| Export speed | **Pass**: 88 fps for typing, 67 fps for scrolling. Measured over 30 s and not a minute as before |
+| Sound and picture in the window, without a card | **Pass**: the editor adds at most 28 ms (limit 40), with cuts and at 2× and 0.75× |
+| Sound and picture in the window, with the card | **Not passed**: the picture is 52 to 90 ms late on `gnome-box.sh`. It is late there without cuts too, also without a picture queue. That desktop runs inside another one, so this may be its own delay. **To be measured on a real screen** |
+| Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10: install, record, open the editor, play |
+| All checks | **Pass**: `scripts/check.sh x11`, 127 tests, and `scripts/test-bar.sh` |
+
+`scripts/editor-sync.sh` used to blame the editor for the delay that its test recording already had. It now takes that away. The editor also plans for the one frame that a desktop needs to put its windows together.
 
 ## Phase 0 checks
 

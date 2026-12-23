@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use swoomo_media::{Frame, Image, Yuv, bgrx_to_yuv};
-use swoomo_render::{Area, Cpu, CursorAt, CursorImage, Format, Gpu, Scene, Shadow};
+use swoomo_render::{Area, Cpu, CursorAt, CursorImage, Format, Gpu, Ring, Scene, Shadow};
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -26,6 +26,10 @@ fn cursors() -> Arc<Vec<CursorImage>> {
     Arc::new(vec![CursorImage { width: 24, height: 24, hot: (2.0, 1.0), rgba }])
 }
 
+fn at_rest(x: f32, y: f32, scale: f32) -> CursorAt {
+    CursorAt { image: 0, x, y, scale, alpha: 1.0, trail: (0.0, 0.0) }
+}
+
 fn scene() -> Scene {
     Scene {
         background: [[0.95, 0.45, 0.3], [0.3, 0.2, 0.7]],
@@ -36,7 +40,8 @@ fn scene() -> Scene {
         shadow: Shadow { strength: 0.5, blur: 24.0, down: 8.0 },
         source: Area::new(0.0, 0.0, 800.0, 450.0),
         view: Area::new(0.0, 0.0, W as f32, H as f32),
-        cursor: Some(CursorAt { image: 0, x: 300.3, y: 170.8, scale: 1.0 }),
+        rings: vec![],
+        cursor: Some(at_rest(300.3, 170.8, 1.0)),
     }
 }
 
@@ -93,8 +98,12 @@ fn both_ways_of_drawing_match() {
     }
     cases.push(("inset", Scene { inset: 12.5, view: zoomed(10.0, 5.0, 1.5), ..scene() }));
     cases.push(("part", Scene { source: Area::new(100.0, 60.0, 320.0, 180.0), ..scene() }));
-    cases.push(("big cursor", Scene { cursor: Some(CursorAt { image: 0, x: 600.0, y: 340.0, scale: 3.7 }), ..scene() }));
+    cases.push(("big cursor", Scene { cursor: Some(at_rest(600.0, 340.0, 3.7)), ..scene() }));
     cases.push(("full", Scene { card: Area::new(0.0, 0.0, W as f32, H as f32), corner: 0.0, shadow: Shadow::default(), cursor: None, ..scene() }));
+    let blurred = CursorAt { alpha: 0.6, trail: (60.0, -23.0), ..at_rest(320.0, 180.0, 1.4) };
+    cases.push(("fast cursor", Scene { cursor: Some(blurred), view: zoomed(200.0, 80.0, 2.0), ..scene() }));
+    let ring = |radius, width, alpha| Ring { x: 305.0, y: 171.5, radius, width, color: [1.0, 0.48, 0.27], alpha };
+    cases.push(("clicks", Scene { rings: vec![ring(30.0, 60.0, 0.3), ring(24.0, 3.5, 0.9), ring(400.0, 9.0, 0.7)], view: zoomed(100.0, 50.0, 1.5), ..scene() }));
     let mut gpu = match Gpu::new(W, H, Format::Bgrx, cursors()) {
         Ok(g) => g,
         Err(e) => return println!("no graphics card here: {e:#}"),
@@ -170,13 +179,35 @@ fn nothing_outside_the_chosen_area_shows() {
 }
 
 #[test]
+fn z7_c4_c8_blur_fading_and_clicks_look_right() {
+    let grey = Image { data: [100, 100, 100, 0].repeat(800 * 450), width: 800, height: 450 };
+    let plain = Scene { cursor: None, ..scene() };
+    let empty = cpu(&plain, &grey);
+    let sum = |i: &Image| i.data.iter().zip(&empty.data).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>() as f64;
+    let with = |c: CursorAt| cpu(&Scene { cursor: Some(c), ..scene() }, &grey);
+    let still = with(at_rest(300.0, 170.0, 1.0));
+    // Blur spreads the pointer out but takes nothing away.
+    let fast = with(CursorAt { trail: (40.0, 0.0), ..at_rest(300.0, 170.0, 1.0) });
+    assert!((sum(&fast) / sum(&still) - 1.0).abs() < 0.08, "{} {}", sum(&fast), sum(&still));
+    assert_ne!(at(&fast, 282, 175), at(&empty, 282, 175), "behind it");
+    assert_eq!(at(&still, 282, 175), at(&empty, 282, 175));
+    let half = with(CursorAt { alpha: 0.5, ..at_rest(300.0, 170.0, 1.0) });
+    assert!((sum(&half) / sum(&still) - 0.5).abs() < 0.03);
+    assert_eq!(with(CursorAt { alpha: 0.0, ..at_rest(300.0, 170.0, 1.0) }).data, empty.data);
+    // A ring is empty inside, a dot is not.
+    let ring = |width| cpu(&Scene { rings: vec![Ring { x: 300.0, y: 170.0, radius: 20.0, width, color: [1.0, 0.0, 0.0], alpha: 1.0 }], ..plain.clone() }, &grey);
+    assert_eq!([at(&ring(4.0), 318, 170), at(&ring(4.0), 300, 170), at(&ring(40.0), 300, 170)], [[255, 0, 0], at(&empty, 300, 170), [255, 0, 0]]);
+    assert_eq!(at(&ring(40.0), 322, 170), at(&empty, 322, 170));
+}
+
+#[test]
 fn impossible_scenes_are_refused() {
     let r = Frame::Bgrx(recording(800, 450));
     let mut c = Cpu::new(W, H, Format::Bgrx, cursors()).unwrap();
     let bad = [
         Scene { view: Area::new(0.0, 0.0, 0.0, 10.0), ..scene() },
         Scene { card: Area::new(f32::NAN, 0.0, 10.0, 10.0), ..scene() },
-        Scene { cursor: Some(CursorAt { image: 5, x: 0.0, y: 0.0, scale: 1.0 }), ..scene() },
+        Scene { cursor: Some(CursorAt { image: 5, ..at_rest(0.0, 0.0, 1.0) }), ..scene() },
     ];
     for s in bad {
         assert!(c.draw(&s, &r, true).is_err());

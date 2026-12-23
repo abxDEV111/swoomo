@@ -33,7 +33,7 @@ Swoomo, a screen recorder with smooth zooms
       --size 720|1080|4k|original
       --fps 24|30|60
       --quality high|medium|small
-      --cursor pop|comic|mac|dark|light|recorded
+      --cursor pop|comic|classic|dark|light|recorded
       --plain                    the recording as it is, without zooms and frame
       --force                    replace the file
   swoomo zooms PROJECT           list the automatic zooms
@@ -143,11 +143,11 @@ fn export(mut args: lexopt::Parser) -> anyhow::Result<()> {
                 cursor = Some(match args.value()?.string()?.as_str() {
                     "pop" => Style::Pop,
                     "comic" => Style::Comic,
-                    "mac" => Style::Mac,
+                    "classic" => Style::Classic,
                     "dark" => Style::Dark,
                     "light" => Style::Light,
                     "recorded" => Style::Recorded,
-                    other => bail!("unknown cursor {other:?}. Use pop, comic, mac, dark, light or recorded"),
+                    other => bail!("unknown cursor {other:?}. Use pop, comic, classic, dark, light or recorded"),
                 });
             }
             Long("fps") => {

@@ -24,8 +24,10 @@ pub enum Style {
     Pop,
     /// Cream with a thick outline and a hard shadow, like a comic.
     Comic,
-    /// Black arrows and white hands with thin edges, in the manner of a Mac.
-    Mac,
+    /// Black arrows and white hands with thin edges.
+    // Its name in projects saved before 23 December 2026.
+    #[serde(alias = "mac")]
+    Classic,
     /// Black with a white edge.
     Dark,
     /// White with a dark edge.
@@ -35,5 +37,5 @@ pub enum Style {
 }
 
 impl Style {
-    pub const ALL: [Self; 6] = [Self::Pop, Self::Comic, Self::Mac, Self::Dark, Self::Light, Self::Recorded];
+    pub const ALL: [Self; 6] = [Self::Pop, Self::Comic, Self::Classic, Self::Dark, Self::Light, Self::Recorded];
 }

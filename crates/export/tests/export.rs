@@ -6,10 +6,10 @@ use std::time::Duration;
 use swoomo_audio::{RATE, WavReader, WavWriter};
 use swoomo_capture::{Fake, read_marker};
 use swoomo_cursors::{Shape, Style, draw};
-use swoomo_export::{Look, Movie, Quality, Settings};
+use swoomo_export::{Look, Mixer, Movie, Quality, Settings};
 use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, MkvReader, MkvWriter, Packet};
-use swoomo_project::{Backend, ClickSource, Edit, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track};
+use swoomo_project::{Backend, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track};
 use swoomo_recorder::{DEFAULT_MIN_FREE, Options, Recorder, Sound};
 
 const FPS: i64 = 60;
@@ -318,7 +318,7 @@ fn flash_and_beep_stay_together() {
     // Trimmed, across the end of the first section: flashes at 147, 150 and
     // 153 s, and each beep still with its flash.
     let out = dir.path().join("cut.mp4");
-    let edit = Edit { trim: Some((146_500_000_000, 154_000_000_000)), ..Edit::plain() };
+    let edit = Edit { clips: vec![Clip { start: 146_500_000_000, end: 154_000_000_000, speed: 1.0 }], ..Edit::plain() };
     swoomo_export::export(&p, &edit, &Settings::plain(), &out, |_| true).unwrap();
     let (video, sound) = play(&out, dir.path());
     let bright: Vec<bool> = video.as_chunks::<{ 64 * 64 * 4 }>().0.iter().map(|f| f[1] > 127).collect();
@@ -327,6 +327,128 @@ fn flash_and_beep_stay_together() {
     assert!((sound.len() as i64 / 2 - 360_000).abs() < 1100, "{}", sound.len() / 2);
     let beep = (0..sound.len() / 2).find(|i| sound[i * 2].abs() > 3000).unwrap() as f64 / f64::from(RATE);
     assert!((beep - 0.5).abs() < 0.010, "{beep}");
+
+    // E1, E2: twenty cuts at every speed. Each part holds one flash, one
+    // second after its start, and leaves out what comes before the next.
+    let speeds = [1.0, 0.5, 2.0, 4.0, 1.5];
+    let clips: Vec<Clip> = (0..20).map(|i| {
+        let flash = (i + 2) * EVERY;
+        Clip { start: flash - 1_000_000_000, end: flash + 1_200_000_000, speed: speeds[i as usize % speeds.len()] }
+    }).collect();
+    let edit = Edit { clips: clips.clone(), ..Edit::plain() };
+    let out = dir.path().join("many.mp4");
+    swoomo_export::export(&p, &edit, &Settings::plain(), &out, |_| true).unwrap();
+    let (video, sound) = play(&out, dir.path());
+    let bright: Vec<bool> = video.as_chunks::<{ 64 * 64 * 4 }>().0.iter().map(|f| f[1] > 127).collect();
+    let flashes: Vec<f64> = (1..bright.len()).filter(|&i| bright[i] && !bright[i - 1]).map(|i| i as f64 / FPS as f64).collect();
+    let loud: Vec<usize> = (0..sound.len() / 2).filter(|i| sound[i * 2].abs() > 3000).collect();
+    let beeps: Vec<f64> = loud.iter().enumerate().filter(|(k, i)| *k == 0 || *i - loud[k - 1] > RATE as usize / 10).map(|(_, i)| *i as f64 / f64::from(RATE)).collect();
+    assert_eq!((flashes.len(), beeps.len()), (20, 20), "{flashes:?} {beeps:?}");
+    let mut at = 0.0;
+    let mut worst = (0f64, 0f64);
+    for (i, c) in clips.iter().enumerate() {
+        let ideal = at + 1.0 / f64::from(c.speed);
+        worst = (worst.0.max((flashes[i] - ideal).abs()), worst.1.max((beeps[i] - flashes[i]).abs()));
+        at += c.length() as f64 / 1e9;
+    }
+    println!("20 cuts at 0.5x to 4x: pictures at most {:.1} ms off, beep against flash {:.1} ms", worst.0 * 1e3, worst.1 * 1e3);
+    assert!(worst.0 < 0.0175 && worst.1 < 0.040, "{worst:?}");
+}
+
+/// E1: a cut in the middle of a loud tone makes no click, and nothing of what
+/// was cut out can be heard.
+#[test]
+fn e1_joins_are_silent_and_secrets_stay_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "Tone").unwrap();
+    let mut rec = Recording::new(Backend::Fake, source(None), 0);
+    rec.state = State::Finished;
+    rec.sections.push(Section { start_ns: 0, end_ns: Some(6_000_000_000), width: 64, height: 64, screen: "a.mkv".into(), microphone: Some("m.wav".into()), system: None });
+    p.save(&rec).unwrap();
+    p.event_writer().unwrap().sync().unwrap();
+    // A low tone, with a high one from 2 to 3 seconds: the secret.
+    let mut w = WavWriter::create(&p.media("m.wav").unwrap(), 1, RATE).unwrap();
+    let tone = |n: i32, hz: f64| ((f64::from(n) / f64::from(RATE) * hz * std::f64::consts::TAU).sin() * 9_000.0) as i16;
+    let samples: Vec<i16> = (0..6 * RATE as i32).map(|n| tone(n, if (2 * RATE as i32..3 * RATE as i32).contains(&n) { 3000.0 } else { 200.0 })).collect();
+    w.write(&samples).unwrap();
+    w.finish().unwrap();
+    let movie = Movie::open(&p).unwrap();
+    let s = 1_000_000_000;
+    let hear = |clips: Vec<Clip>| {
+        let cuts = movie.cuts(&Edit { clips, ..Edit::plain() });
+        let mut all = vec![0; (cuts.length() * i64::from(RATE) / s) as usize * 2 + 4000];
+        let n = Mixer::open(&movie, &cuts, 0).unwrap().unwrap().read(&mut all).unwrap();
+        assert!((n as i64 / 2 - cuts.length() * i64::from(RATE) / s).abs() <= 1);
+        all[..n].iter().step_by(2).map(|v| i32::from(*v)).collect::<Vec<i32>>()
+    };
+    // 3000 Hz moves by up to 3500 from one sample to the next, 200 Hz by 236.
+    let most = |v: &[i32]| v.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap();
+    assert!(most(&hear(vec![])) > 3000);
+    for speed in [1.0, 0.5, 2.0, 4.0] {
+        let out = hear(vec![Clip { start: 0, end: 2 * s, speed }, Clip { start: 3 * s, end: 6 * s, speed: 1.0 }]);
+        assert!(most(&out) < 420, "{speed}: {}", most(&out));
+    }
+    // A cut that removes nothing changes nothing.
+    assert_eq!(hear(vec![Clip { start: 0, end: s, speed: 1.0 }, Clip { start: s, end: 6 * s, speed: 1.0 }]), hear(vec![]));
+    // Too fast to be understood.
+    assert!(hear(vec![Clip { start: 0, end: 6 * s, speed: 8.0 }]).iter().all(|v| *v == 0));
+}
+
+/// E8: what is cropped away is nowhere in the video, also while it zooms.
+#[test]
+fn e8_nothing_outside_the_crop_can_be_seen() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create(dir.path(), "Crop").unwrap();
+    let mut rec = Recording::new(Backend::Fake, source(None), 0);
+    (rec.clicks, rec.state) = (ClickSource::X11, State::Finished);
+    rec.sections.push(Section { start_ns: 0, end_ns: Some(6_000_000_000), width: 1280, height: 720, screen: "a.mkv".into(), microphone: None, system: None });
+    p.save(&rec).unwrap();
+    // Grey, with a magenta frame of 128 by 72 pixels all around.
+    let mut img = Image { data: [90, 90, 90, 0].repeat(1280 * 720), width: 1280, height: 720 };
+    for (i, d) in img.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % 1280, i / 1280);
+        if !(128..1152).contains(&x) || !(72..648).contains(&y) {
+            *d = [255, 0, 255, 0];
+        }
+    }
+    let mut e = H264Encoder::new(H264Settings { width: 1280, height: 720, fps: 60.0, qp: 12, threads: 4, careful: false }).unwrap();
+    let (data, key) = e.encode(&img.as_picture(), 0).unwrap();
+    let mut f = MkvWriter::create(&p.media("a.mkv").unwrap(), Codec::H264, e.private(), 1280, 720).unwrap();
+    f.write(&Packet { t: 0, key, data }).unwrap();
+    f.finish(6_000_000_000).unwrap();
+    let mut events = p.event_writer().unwrap();
+    // A click right in the corner of the crop, and one outside of it.
+    events.write(&Event::CursorImage { image: 1, width: 8, height: 8, hot_x: 0, hot_y: 0 }).unwrap();
+    let mut png = png::Encoder::new(std::fs::File::create(p.cursor_image(1)).unwrap(), 8, 8);
+    png.set_color(png::ColorType::Rgba);
+    png.write_header().unwrap().write_image_data(&[255; 8 * 8 * 4]).unwrap();
+    for (ms, x, y) in [(0, 600.0, 300.0), (2000, 150.0, 90.0), (4000, 60.0, 700.0)] {
+        events.write(&Event::Cursor { t: ms * 1_000_000, x, y, image: 1 }).unwrap();
+        if ms > 0 {
+            events.write(&Event::Click { t: (ms + 100) * 1_000_000, button: 1 }).unwrap();
+        }
+    }
+    events.sync().unwrap();
+    drop(events);
+    let crop = Crop { x: 0.11, y: 0.11, width: 0.78, height: 0.78 };
+    let edit = Edit { crop: Some(crop), frame: None, cursor_style: Style::Recorded, ..Edit::default() };
+    let movie = Movie::open(&p).unwrap();
+    let look = Look::new(&movie, &edit).unwrap();
+    assert_eq!(look.zooms().len(), 1, "the click outside does not count");
+    let size = movie.size(&edit, None);
+    assert_eq!(size, (998, 562));
+    assert!(look.scene(1_000_000_000, size).cursor.is_some());
+    assert!(look.scene(5_900_000_000, size).cursor.is_none(), "the pointer is outside");
+    let out = dir.path().join("crop.mp4");
+    swoomo_export::export(&p, &edit, &Settings::plain(), &out, |_| true).unwrap();
+    let mut worst = 0;
+    each_picture(&out, (998, 562), |_, frame| {
+        // Magenta has much blue and little green.
+        worst = worst.max(frame.as_chunks::<4>().0.iter().map(|p| i32::from(p[0].min(p[2])) - i32::from(p[1])).max().unwrap());
+    });
+    println!("most magenta in the cropped video: {worst} of 255");
+    assert!(worst < 12, "{worst}");
 }
 
 /// Z1, C1, C2, L2: a made-up recording in which a green square marks the true
@@ -407,7 +529,17 @@ fn the_pointer_hits_every_click_in_the_finished_video() {
         }
         (left as f32, top as f32, right as f32 + 1.0 - left as f32)
     };
-    let edit = Edit { cursor: Smoothing::Smooth, cursor_style: Style::Recorded, ..Edit::default() };
+    // Blur and effects would hide the exact place.
+    let click = ClickEffect { kind: Effect::None, ..ClickEffect::default() };
+    let edit = Edit { cursor: Smoothing::Smooth, cursor_style: Style::Recorded, cursor_blur: 0.0, click, ..Edit::default() };
+    // The exact numbers, before any pixels are drawn.
+    let look = Look::new(&movie, &edit).unwrap();
+    for (t, x, y) in clicks {
+        let s = look.scene(t * 1_000_000, (1920, 1080));
+        let (c, k) = (s.cursor.unwrap(), s.card.width / 1280.0);
+        let off = (c.x - s.card.x - x * k).hypot(c.y - s.card.y - y * k) * 1920.0 / s.view.width;
+        assert!(off < 0.05, "{off} at {t} ms");
+    }
     for (lines, fps) in [(1080, 60), (720, 30)] {
         let settings = Settings { lines: Some(lines), fps, quality: Quality::High };
         let out = dir.path().join(format!("{lines}.mp4"));
@@ -423,6 +555,7 @@ fn the_pointer_hits_every_click_in_the_finished_video() {
             let plain = lines as f32 / 720.0;
             assert!(scale > plain * 1.2, "not zoomed in at {t} ms: {scale}");
             let middle = square.2 / 2.0;
+            // The soft edge of the pointer alone looks like 1 pixel here.
             let off = (tip.0 - square.0 - middle).abs().max((tip.1 - square.1 - middle).abs());
             worst = worst.max(off);
             seen += 1;

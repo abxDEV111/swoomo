@@ -39,7 +39,8 @@ fn scene(n: usize) -> Scene {
         shadow: Shadow { strength: 0.5, blur: 40.0, down: 14.0 },
         source: Area::new(0.0, 0.0, W as f32, H as f32),
         view: Area::new((W as f32 - w) * part(2.3), (H as f32 - h) * part(4.1), w, h),
-        cursor: Some(CursorAt { image: 0, x: 960.0 + 700.0 * (t * 0.9).sin(), y: 540.0 + 400.0 * (t * 1.3).cos(), scale: 0.9 }),
+        rings: vec![],
+        cursor: Some(CursorAt { image: 0, alpha: 1.0, trail: (8.0, 6.0), x: 960.0 + 700.0 * (t * 0.9).sin(), y: 540.0 + 400.0 * (t * 1.3).cos(), scale: 0.9 }),
     }
 }
 

@@ -1,0 +1,238 @@
+//! E8. Hides the edges of the picture. While this is open, the preview shows
+//! the whole recording, with what will be hidden in the dark.
+
+use crate::theme::{self, ACCENT, dim, primary, segments};
+use eframe::egui::{self, Color32, CursorIcon, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use swoomo_project::Crop;
+
+const WHOLE: Crop = Crop { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
+
+/// Width by height. None is free.
+const SHAPES: [(&str, Option<f32>); 6] = [("Free", None), ("Original", Some(0.0)), ("16:9", Some(16.0 / 9.0)), ("1:1", Some(1.0)), ("4:5", Some(0.8)), ("9:16", Some(9.0 / 16.0))];
+
+pub struct Cropping {
+    crop: Crop,
+    shape: usize,
+}
+
+pub enum Done {
+    Keep(Option<Crop>),
+    Cancel,
+}
+
+/// Moves an edge or a corner: `side` is -1, 0 or 1 across and down. `form` is
+/// the width by the height to keep, both as parts of the recording's size.
+fn resized(c: Crop, side: (i8, i8), to: (f32, f32), form: Option<f32>) -> Crop {
+    const LEAST: f32 = Crop::LEAST;
+    let axis = |side: i8, at: f32, size: f32, to: f32| match side {
+        -1 => { let a = to.clamp(0.0, at + size - LEAST); (a, at + size - a) }
+        1 => (at, (to - at).clamp(LEAST, 1.0 - at)),
+        _ => (at, size),
+    };
+    let (x, width) = axis(side.0, c.x, c.width, to.0);
+    let (y, height) = axis(side.1, c.y, c.height, to.1);
+    let Some(form) = form else { return Crop { x, y, width, height } };
+    // The room there is, seen from the point that stays where it is.
+    let room = |side: i8, at: f32, size: f32| match side {
+        -1 => at + size,
+        1 => 1.0 - at,
+        _ => { let middle = at + size / 2.0; 2.0 * middle.min(1.0 - middle) }
+    };
+    let (across, down) = (room(side.0, c.x, c.width), room(side.1, c.y, c.height));
+    let want = if side.0 == 0 { height * form } else if side.1 == 0 { width } else { width.max(height * form) };
+    let width = want.min(across).min(down * form).max(LEAST.max(LEAST * form)).min(1.0f32.min(form));
+    let height = width / form;
+    let place = |side: i8, at: f32, old: f32, new: f32| {
+        let a = match side { -1 => at + old - new, 1 => at, _ => at + (old - new) / 2.0 };
+        a.clamp(0.0, 1.0 - new)
+    };
+    Crop { x: place(side.0, c.x, c.width, width), y: place(side.1, c.y, c.height, height), width, height }
+}
+
+/// The largest part of `c` in this form, with the same middle.
+fn fitted(c: Crop, form: f32) -> Crop {
+    let width = c.width.min(c.height * form).max(Crop::LEAST.max(Crop::LEAST * form)).min(1.0f32.min(form));
+    let height = width / form;
+    let place = |at: f32, old: f32, new: f32| (at + (old - new) / 2.0).clamp(0.0, 1.0 - new);
+    Crop { x: place(c.x, c.width, width), y: place(c.y, c.height, height), width, height }
+}
+
+impl Cropping {
+    pub fn new(now: Option<Crop>) -> Self {
+        Self { crop: now.unwrap_or(WHOLE), shape: 0 }
+    }
+
+    fn form(&self, (w, h): (f32, f32)) -> Option<f32> {
+        SHAPES[self.shape].1.map(|r| if r == 0.0 { 1.0 } else { r * h / w })
+    }
+
+    fn result(&self) -> Done {
+        let c = self.crop;
+        Done::Keep((c.width < 0.999 || c.height < 0.999).then_some(c))
+    }
+
+    /// The handles, over the picture at `place`. `size` is the recording's.
+    pub fn over(&mut self, ui: &mut Ui, place: Rect, size: (f32, f32)) {
+        let to_screen = |x: f32, y: f32| pos2(place.left() + x * place.width(), place.top() + y * place.height());
+        let part = |p: Pos2| ((p.x - place.left()) / place.width(), (p.y - place.top()) / place.height());
+        let rect = |c: Crop| Rect::from_min_max(to_screen(c.x, c.y), to_screen(c.x + c.width, c.y + c.height));
+        let now = rect(self.crop);
+        let form = self.form(size);
+
+        // First the inside, so that the handles get the mouse before it.
+        let inside = ui.interact(now, ui.scope_id().with("inside"), Sense::drag()).on_hover_cursor(CursorIcon::Move);
+        if inside.dragged() {
+            let by = inside.drag_delta() / place.size();
+            let c = &mut self.crop;
+            (c.x, c.y) = ((c.x + by.x).clamp(0.0, 1.0 - c.width), (c.y + by.y).clamp(0.0, 1.0 - c.height));
+        }
+        let sides = [(0, -1), (0, 1), (-1, 0), (1, 0), (-1, -1), (1, 1), (1, -1), (-1, 1)];
+        for side in sides {
+            let at = |s: i8, from: f32, to: f32| match s { -1 => from, 1 => to, _ => (from + to) / 2.0 };
+            let middle = pos2(at(side.0, now.left(), now.right()), at(side.1, now.top(), now.bottom()));
+            let reach = |s: i8, size: f32| if s == 0 { (size - 28.0).max(12.0) } else { 22.0 };
+            let zone = Rect::from_center_size(middle, vec2(reach(side.0, now.width()), reach(side.1, now.height())));
+            let look = match side {
+                (0, _) => CursorIcon::ResizeVertical,
+                (_, 0) => CursorIcon::ResizeHorizontal,
+                (a, b) if a == b => CursorIcon::ResizeNwSe,
+                _ => CursorIcon::ResizeNeSw,
+            };
+            let r = ui.interact(zone, ui.scope_id().with(side), Sense::drag()).on_hover_cursor(look);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Edge of the crop"));
+            if r.dragged()
+                && let Some(p) = r.interact_pointer_pos()
+            {
+                self.crop = resized(self.crop, side, part(p), form);
+            }
+        }
+
+        let (now, p) = (rect(self.crop), ui.painter());
+        let dark = Color32::from_black_alpha(165);
+        for r in [
+            Rect::from_min_max(place.min, pos2(place.right(), now.top())),
+            Rect::from_min_max(pos2(place.left(), now.bottom()), place.max),
+            Rect::from_min_max(pos2(place.left(), now.top()), now.left_bottom()),
+            Rect::from_min_max(now.right_top(), pos2(place.right(), now.bottom())),
+        ] {
+            p.rect_filled(r, 0.0, dark);
+        }
+        let thin = Stroke::new(1.0, Color32::from_white_alpha(70));
+        for k in [1.0 / 3.0, 2.0 / 3.0] {
+            p.vline(now.left() + now.width() * k, now.y_range(), thin);
+            p.hline(now.x_range(), now.top() + now.height() * k, thin);
+        }
+        p.rect_stroke(now, 0.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Middle);
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (c, dx, dy) = (pos2(if x == 0 { now.left() } else { now.right() }, if y == 0 { now.top() } else { now.bottom() }), 1.0 - 2.0 * x as f32, 1.0 - 2.0 * y as f32);
+            let thick = Stroke::new(4.0, ACCENT);
+            p.line_segment([c - vec2(2.0 * dx, 0.0), c + vec2(16.0 * dx, 0.0)], thick);
+            p.line_segment([c - vec2(0.0, 2.0 * dy), c + vec2(0.0, 16.0 * dy)], thick);
+        }
+    }
+
+    /// Shape, exact numbers and the buttons.
+    pub fn controls(&mut self, ui: &mut Ui, size: (f32, f32)) -> Option<Done> {
+        let mut done = None;
+        ui.horizontal(|ui| {
+            theme::title(ui, "Crop");
+            ui.label(dim("Pull the edges. What is dark will not be in your video."));
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let before = self.shape;
+            ui.scope(|ui| {
+                ui.set_max_width(410.0);
+                let all: Vec<(usize, &str)> = SHAPES.iter().enumerate().map(|(i, s)| (i, s.0)).collect();
+                segments(ui, &mut self.shape, &all);
+            });
+            if self.shape != before
+                && let Some(f) = self.form(size)
+            {
+                self.crop = fitted(self.crop, f);
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            // Or the first label stands higher than the others.
+            ui.set_height(34.0);
+            // Recorded pixels, as the rest of the world counts them.
+            let form = self.form(size);
+            let c = self.crop;
+            let mut numbers = [c.width * size.0, c.height * size.1, c.x * size.0, c.y * size.1].map(f32::round);
+            let old = numbers;
+            for (i, name) in ["Width", "Height", "Left", "Top"].into_iter().enumerate() {
+                let most = if i % 2 == 0 { size.0 } else { size.1 };
+                let least = if i < 2 { (most * Crop::LEAST).ceil() } else { 0.0 };
+                ui.label(dim(name));
+                ui.add(egui::DragValue::new(&mut numbers[i]).range(least..=most).speed(1.0).max_decimals(0)).labelled_by(ui.scope_id().with(name));
+                ui.add_space(6.0);
+            }
+            if numbers != old {
+                let [w, h, x, y] = numbers;
+                if (w, h) != (old[0], old[1]) {
+                    let side = (i8::from(w != old[0]), i8::from(h != old[1]));
+                    self.crop = resized(c, side, (c.x + w / size.0, c.y + h / size.1), form);
+                } else {
+                    (self.crop.x, self.crop.y) = ((x / size.0).min(1.0 - c.width), (y / size.1).min(1.0 - c.height));
+                }
+            }
+            if ui.add_enabled(self.crop != WHOLE, egui::Button::new("Show everything")).clicked() {
+                (self.crop, self.shape) = (WHOLE, 0);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary(ui, "Done").on_hover_text("Enter").clicked() {
+                    done = Some(self.result());
+                }
+                if ui.button("Cancel").on_hover_text("Esc").clicked() {
+                    done = Some(Done::Cancel);
+                }
+            });
+        });
+        // Enter in a number field only finishes the number.
+        if !ui.ctx().text_edit_focused() {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+                done = Some(self.result());
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                done = Some(Done::Cancel);
+            }
+        }
+        done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crop(x: f32, y: f32, width: f32, height: f32) -> Crop {
+        Crop { x, y, width, height }
+    }
+
+    fn near(a: Crop, b: Crop) -> bool {
+        [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height].iter().all(|v| v.abs() < 1e-4)
+    }
+
+    #[test]
+    fn e8_edges_move_alone_and_stop_at_the_picture() {
+        let c = crop(0.2, 0.2, 0.6, 0.6);
+        assert!(near(resized(c, (-1, 0), (0.4, 0.9), None), crop(0.4, 0.2, 0.4, 0.6)));
+        assert!(near(resized(c, (1, 1), (1.7, 0.5), None), crop(0.2, 0.2, 0.8, 0.3)));
+        assert!(near(resized(c, (-1, -1), (-3.0, 0.99), None), crop(0.0, 0.75, 0.8, 0.05)));
+    }
+
+    #[test]
+    fn e8_a_fixed_shape_stays_fixed() {
+        // A square on a wide screen.
+        let form = 9.0 / 16.0;
+        let mut c = fitted(WHOLE, form);
+        assert!(near(c, crop(0.21875, 0.0, 0.5625, 1.0)));
+        for (side, to) in [((1, 1), (0.6, 0.4)), ((-1, 0), (0.0, 0.0)), ((0, 1), (0.5, 1.5)), ((-1, -1), (0.9, 0.9)), ((1, -1), (2.0, -2.0)), ((0, -1), (0.1, 0.3))] {
+            c = resized(c, side, to, Some(form));
+            assert!((c.width / c.height - form).abs() < 1e-3, "{side:?} {c:?}");
+            assert!(c.x >= 0.0 && c.y >= 0.0 && c.x + c.width <= 1.0001 && c.y + c.height <= 1.0001, "{side:?} {c:?}");
+            assert!(c.width >= Crop::LEAST * form && c.height >= Crop::LEAST - 1e-4, "{side:?} {c:?}");
+        }
+    }
+}

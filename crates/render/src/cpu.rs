@@ -1,6 +1,6 @@
 //! Drawing without a graphics card. The same formulas are in scene.wgsl.
 
-use crate::{Area, CursorImage, Format, LARGEST, Plan, Scene, check};
+use crate::{Area, CursorImage, Format, LARGEST, MOST_RINGS, Plan, Scene, check};
 use anyhow::Context;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -212,6 +212,7 @@ impl Painter<'_> {
             out[x * 4..][..4].copy_from_slice(&[b, g, r, 255]);
             x += 1;
         }
+        self.rings(y, out);
         self.cursor(y, out);
     }
 
@@ -257,40 +258,82 @@ impl Painter<'_> {
         }
     }
 
-    fn cursor(&self, y: usize, out: &mut [u8]) {
-        let Some(c) = self.s.cursor else { return };
-        let (image, zoom) = (&self.cursors[c.image], self.plan.zoom);
-        let (left, top) = (c.x - image.hot.0 * c.scale, c.y - image.hot.1 * c.scale);
-        let qy = (self.s.view.y + (y as f32 + 0.5) / zoom - top) / c.scale - 0.5;
-        if qy <= -1.0 || qy >= image.height as f32 {
-            return;
-        }
-        let column = |canvas: f32| ((canvas - self.s.view.x) * zoom).clamp(-2.0, self.width as f32 + 2.0);
-        let from = (column(left - c.scale).floor().max(0.0)) as usize;
-        let to = (column(left + (image.width as f32 + 1.0) * c.scale).ceil().max(0.0) as usize).min(self.width);
-        for x in from..to {
-            let qx = (self.s.view.x + (x as f32 + 0.5) / zoom - left) / c.scale - 0.5;
-            if qx <= -1.0 || qx >= image.width as f32 {
+    /// Output columns around a part of the canvas.
+    fn columns(&self, from: f32, to: f32) -> std::ops::Range<usize> {
+        let column = |canvas: f32| ((canvas - self.s.view.x) * self.plan.zoom).clamp(-2.0, self.width as f32 + 2.0);
+        column(from).floor().max(0.0) as usize..(column(to).ceil().max(0.0) as usize).min(self.width)
+    }
+
+    /// The canvas position in the middle of an output pixel.
+    fn canvas(&self, x: usize, y: usize) -> (f32, f32) {
+        (self.s.view.x + (x as f32 + 0.5) / self.plan.zoom, self.s.view.y + (y as f32 + 0.5) / self.plan.zoom)
+    }
+
+    fn rings(&self, y: usize, out: &mut [u8]) {
+        let zoom = self.plan.zoom;
+        for r in self.s.rings.iter().take(MOST_RINGS) {
+            let reach = r.radius.max(r.width - r.radius) + 1.0 / zoom;
+            if (self.canvas(0, y).1 - r.y).abs() > reach {
                 continue;
             }
-            let (ix, iy) = (qx.floor(), qy.floor());
-            let (px, py) = (qx - ix, qy - iy);
-            let mut sum = [0f32; 4];
-            for (dx, dy, part) in [(0, 0, (1. - px) * (1. - py)), (1, 0, px * (1. - py)), (0, 1, (1. - px) * py), (1, 1, px * py)] {
-                let (tx, ty) = (ix as i32 + dx, iy as i32 + dy);
-                if tx < 0 || ty < 0 || tx >= image.width as i32 || ty >= image.height as i32 {
-                    continue;
+            for x in self.columns(r.x - reach, r.x + reach) {
+                let (cx, cy) = self.canvas(x, y);
+                let away = ((cx - r.x) * (cx - r.x) + (cy - r.y) * (cy - r.y)).sqrt();
+                let off = (away - r.radius + r.width * 0.5).abs() - r.width * 0.5;
+                let part = (0.5 - off * zoom).clamp(0.0, 1.0) * r.alpha;
+                if part > 0.0 {
+                    for (o, c) in out[x * 4..][..3].iter_mut().zip([r.color[2], r.color[1], r.color[0]]) {
+                        *o = (f32::from(*o) * (1.0 - part) + c * 255.0 * part + 0.5) as u8;
+                    }
                 }
-                let p = &image.rgba[(ty as usize * image.width as usize + tx as usize) * 4..][..4];
-                let a = f32::from(p[3]) / 255.0 * part;
-                for i in 0..3 {
-                    sum[i] += f32::from(p[i]) * a;
-                }
-                sum[3] += a;
             }
+        }
+    }
+
+    fn cursor(&self, y: usize, out: &mut [u8]) {
+        let Some(c) = self.s.cursor else { return };
+        let image = &self.cursors[c.image];
+        let (left, top) = (c.x - image.hot.0 * c.scale, c.y - image.hot.1 * c.scale);
+        let way = (c.trail.0 / c.scale, c.trail.1 / c.scale);
+        let half = (way.0.abs() * 0.5, way.1.abs() * 0.5);
+        let qy = (self.canvas(0, y).1 - top) / c.scale - 0.5;
+        if qy <= -1.0 - half.1 || qy >= image.height as f32 + half.1 {
+            return;
+        }
+        let copies = c.copies(self.plan.zoom);
+        let (from, to) = (left - (1.0 + half.0) * c.scale, left + (image.width as f32 + 1.0 + half.0) * c.scale);
+        for x in self.columns(from, to) {
+            let qx = (self.canvas(x, y).0 - left) / c.scale - 0.5;
+            let mut sum = [0f32; 4];
+            for i in 0..copies {
+                let on = (i as f32 + 0.5) / copies as f32 - 0.5;
+                add(image, qx - way.0 * on, qy - way.1 * on, &mut sum);
+            }
+            let sum = sum.map(|v| v * c.alpha / copies as f32);
             for (o, s) in out[x * 4..][..3].iter_mut().zip([sum[2], sum[1], sum[0]]) {
                 *o = (f32::from(*o) * (1.0 - sum[3]) + s + 0.5) as u8;
             }
         }
+    }
+}
+
+/// Adds the pointer at a place between its pixels, multiplied by its alpha.
+fn add(image: &CursorImage, qx: f32, qy: f32, sum: &mut [f32; 4]) {
+    if qx <= -1.0 || qy <= -1.0 || qx >= image.width as f32 || qy >= image.height as f32 {
+        return;
+    }
+    let (ix, iy) = (qx.floor(), qy.floor());
+    let (px, py) = (qx - ix, qy - iy);
+    for (dx, dy, part) in [(0, 0, (1. - px) * (1. - py)), (1, 0, px * (1. - py)), (0, 1, (1. - px) * py), (1, 1, px * py)] {
+        let (tx, ty) = (ix as i32 + dx, iy as i32 + dy);
+        if tx < 0 || ty < 0 || tx >= image.width as i32 || ty >= image.height as i32 {
+            continue;
+        }
+        let p = &image.rgba[(ty as usize * image.width as usize + tx as usize) * 4..][..4];
+        let a = f32::from(p[3]) / 255.0 * part;
+        for i in 0..3 {
+            sum[i] += f32::from(p[i]) * a;
+        }
+        sum[3] += a;
     }
 }

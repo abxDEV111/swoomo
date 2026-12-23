@@ -94,6 +94,15 @@ pub enum Icon {
     Grip,
     Timer,
     Recent,
+    Undo,
+    Redo,
+    Scissors,
+    Split,
+    Flag,
+    Crop,
+    Minus,
+    Plus,
+    Keys,
 }
 
 /// Draws into a square around `c`, `s` pixels wide.
@@ -196,6 +205,50 @@ pub fn icon(p: &Painter, i: Icon, c: Pos2, s: f32, color: Color32) {
             p.add(egui::Shape::line(vec![at(-7.4, -7.2), at(-6.6, -2.6), at(-2.2, -3.4)], line));
             p.add(egui::Shape::line(vec![at(0.4, -3.8), at(0.4, 0.4), at(3.4, 2.0)], line));
         }
+        Icon::Undo | Icon::Redo => {
+            let m = if i == Icon::Undo { 1.0 } else { -1.0 };
+            p.add(egui::Shape::line([(-6.5, -2.5), (2.5, -2.5)].iter().map(|b| at(b.0 * m, b.1)).collect(), line));
+            let arc = (0..=12).map(|n| {
+                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * n as f32 / 12.0;
+                at((2.5 + a.cos() * 4.4) * m, 1.9 + a.sin() * 4.4)
+            });
+            p.add(egui::Shape::line(arc.collect(), line));
+            p.line_segment([at(2.5 * m, 6.3), at(-2.0 * m, 6.3)], line);
+            p.add(egui::Shape::line([(-3.0, -6.2), (-6.8, -2.5), (-3.0, 1.2)].iter().map(|b| at(b.0 * m, b.1)).collect(), line));
+        }
+        Icon::Scissors => {
+            for y in [-1.0, 1.0f32] {
+                p.circle_stroke(at(-5.2, y * 4.4), 2.6 * k, line);
+                p.line_segment([at(-3.0, y * 3.0), at(7.5, y * -4.6)], line);
+            }
+        }
+        Icon::Split => {
+            p.line_segment([at(0.0, -8.0), at(0.0, 8.0)], line);
+            p.add(egui::Shape::line([(-3.2, -5.0), (-7.8, -5.0), (-7.8, 5.0), (-3.2, 5.0)].iter().map(|b| at(b.0, b.1)).collect(), line));
+            p.add(egui::Shape::line([(3.2, -5.0), (7.8, -5.0), (7.8, 5.0), (3.2, 5.0)].iter().map(|b| at(b.0, b.1)).collect(), line));
+        }
+        Icon::Flag => {
+            p.line_segment([at(-5.0, -7.5), at(-5.0, 8.0)], line);
+            p.add(egui::Shape::closed_line([(-5.0, -7.0), (6.5, -7.0), (3.5, -2.8), (6.5, 1.4), (-5.0, 1.4)].iter().map(|b| at(b.0, b.1)).collect(), line));
+        }
+        Icon::Crop => {
+            p.add(egui::Shape::line([(-4.5, -8.5), (-4.5, 4.5), (8.5, 4.5)].iter().map(|b| at(b.0, b.1)).collect(), line));
+            p.add(egui::Shape::line([(-8.5, -4.5), (4.5, -4.5), (4.5, 8.5)].iter().map(|b| at(b.0, b.1)).collect(), line));
+        }
+        Icon::Minus => {
+            p.line_segment([at(-5.5, 0.0), at(5.5, 0.0)], line);
+        }
+        Icon::Plus => {
+            p.line_segment([at(-5.5, 0.0), at(5.5, 0.0)], line);
+            p.line_segment([at(0.0, -5.5), at(0.0, 5.5)], line);
+        }
+        Icon::Keys => {
+            p.rect_stroke(rect(-9.0, -5.5, 9.0, 5.5), round(2.0), line, StrokeKind::Middle);
+            for x in [-5.4, -1.8, 1.8, 5.4] {
+                p.circle_filled(at(x, -1.8), 0.95 * k, color);
+            }
+            p.line_segment([at(-4.0, 2.4), at(4.0, 2.4)], line);
+        }
         Icon::Down => {
             p.line_segment([at(-4.5, -2.0), at(0.0, 2.5)], line);
             p.line_segment([at(0.0, 2.5), at(4.5, -2.0)], line);
@@ -222,10 +275,29 @@ pub fn icon_button(ui: &mut Ui, i: Icon, text: &str) -> Response {
     if r.hovered() {
         ui.painter().rect_filled(rect, 8.0, HOVER);
     }
-    icon(ui.painter(), i, rect.center(), 17.0, if r.hovered() { TEXT } else { DIM });
+    let color = if !ui.is_enabled() { DIM.gamma_multiply(0.4) } else if r.hovered() { TEXT } else { DIM };
+    icon(ui.painter(), i, rect.center(), 17.0, color);
     named(&r, text, None);
     focus_ring(ui, &r, 8);
     r.on_hover_text(text)
+}
+
+/// A small button with an icon and, if there is room, its name. `on` keeps it lit.
+pub fn tool(ui: &mut Ui, i: Icon, name: &str, hint: &str, on: bool, wide: bool) -> Response {
+    let color = if !ui.is_enabled() { DIM.gamma_multiply(0.4) } else if on { ACCENT } else { TEXT };
+    let text = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.5), color);
+    let width = if wide { text.size().x + 40.0 } else { 32.0 };
+    let (rect, r) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    if on || r.hovered() {
+        ui.painter().rect_filled(rect, 8.0, if on { ACCENT.gamma_multiply(0.18) } else { HOVER });
+    }
+    icon(ui.painter(), i, rect.left_center() + vec2(16.0, 0.0), 15.0, color);
+    if wide {
+        ui.painter().galley(rect.left_center() + vec2(30.0, -text.size().y / 2.0), text, color);
+    }
+    named(&r, name, on.then_some(true));
+    focus_ring(ui, &r, 8);
+    r.on_hover_text(hint)
 }
 
 /// The one main action.

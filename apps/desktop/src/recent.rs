@@ -5,7 +5,7 @@ use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use swoomo_export::{Look, Movie};
-use swoomo_project::Project;
+use swoomo_project::{Cuts, Project};
 use swoomo_render::{Cpu, Format};
 
 /// The shorter side, twice as large as shown, for sharp screens.
@@ -48,8 +48,8 @@ pub fn load(ctx: &Context) -> Shared<Option<Vec<Old>>> {
 fn read(path: &Path) -> Option<Old> {
     let project = Project::open(path).ok()?;
     let r = project.load().ok()?;
-    let trim = project.load_edit().ok().and_then(|e| e.trim);
-    let length = trim.map_or_else(|| r.duration_ns(r.start_ns), |(a, b)| b - a);
+    let clips = project.load_edit().map(|e| e.clips).unwrap_or_default();
+    let length = Cuts::new(&clips, r.duration_ns(r.start_ns)).length();
     let changed = path.join("recording.json").metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
     Some(Old {
         path: path.to_owned(),
@@ -65,14 +65,13 @@ fn picture(path: &Path) -> anyhow::Result<ColorImage> {
     let project = Project::open(path)?;
     let edit = project.load_edit()?;
     let movie = Movie::open(&project)?;
-    let (from, to) = edit.trim.unwrap_or((0, movie.length()));
-    let t = from + (to - from) / 3;
     let look = Look::new(&movie, &edit)?;
-    let size = movie.size(Some(LINES));
+    let t = look.cuts().length() / 3;
+    let size = movie.size(&edit, Some(LINES));
     let mut cpu = Cpu::new(size.0, size.1, Format::Bgrx, look.cursors(size))?;
     let mut player = movie.player();
     // One key frame is near enough, and quick.
-    let (frame, ..) = player.approach(t, 1)?;
+    let (frame, ..) = player.approach(look.cuts().recording(t), 1)?;
     cpu.draw(&look.scene(t, size), frame, true)?;
     let mut out = vec![];
     cpu.take(&mut out)?;

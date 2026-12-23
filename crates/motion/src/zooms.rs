@@ -20,9 +20,9 @@ const PAUSE: i64 = ms(3000);
 /// camera would only rush back and forth.
 const RUSH: i64 = ms(1200);
 /// The camera leaves this long before the first click, to be there in time.
-const LEAD: i64 = ms(600);
+pub const LEAD: i64 = ms(600);
 /// It stays this long after the last one.
-const HOLD: i64 = ms(1600);
+pub const HOLD: i64 = ms(1600);
 /// With less than this between two zooms, the camera moves over directly.
 const APART: i64 = ms(1000);
 const LEVEL: f32 = 2.0;

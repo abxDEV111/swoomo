@@ -1,11 +1,12 @@
 //! The settings at the right of the editor.
 
-use crate::theme::{ACCENT, DIM, HOVER, RAISED, TEXT, heading, named, segments, slider, switch};
+use crate::editor::timeline::{Chosen, clock, length, times};
+use crate::theme::{ACCENT, DIM, HOVER, RAISED, TEXT, dim, heading, named, segments, slider, switch};
 use eframe::egui::{self, Align2, Color32, ColorImage, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
 use swoomo_cursors::{Shape, Style as CursorStyle, draw};
 use swoomo_export::Movie;
 use swoomo_motion::{Smoothing, Style};
-use swoomo_project::{Edit, Frame};
+use swoomo_project::{Color, Cuts, Edit, Effect, Frame, SPEEDS};
 
 type Pair = ([u8; 3], [u8; 3]);
 
@@ -28,15 +29,22 @@ const BACKGROUNDS: [Pair; 12] = [
 const CURSORS: [(CursorStyle, &str); 6] = [
     (CursorStyle::Pop, "Pop"),
     (CursorStyle::Comic, "Comic"),
-    (CursorStyle::Mac, "Mac-like"),
+    (CursorStyle::Classic, "Classic"),
     (CursorStyle::Dark, "Dark"),
     (CursorStyle::Light, "Light"),
     (CursorStyle::Recorded, "Original"),
 ];
 
+/// For click effects. The first one is this app's own.
+const COLORS: [Color; 7] = [[255, 122, 69], [255, 205, 60], [70, 200, 120], [70, 140, 255], [235, 80, 150], [255, 255, 255], [20, 22, 28]];
+
 pub struct Panel {
     /// Comes back when the background is switched on again.
     frame: Frame,
+    /// Seconds until the pointer hides, also while that is off.
+    rest: f32,
+    /// The marker whose name gets the keyboard.
+    naming: Option<usize>,
     swatches: Vec<TextureHandle>,
     /// An arrow, a caret and a hand for each style, and their size on screen.
     pointers: Vec<Vec<(TextureHandle, Vec2)>>,
@@ -66,7 +74,22 @@ impl Panel {
             let all = [Shape::Arrow, Shape::Text, Shape::Hand].into_iter();
             all.filter_map(|s| draw(s, *style, FINE * 0.85, 0)).map(|d| texture(d.width, d.height, &d.rgba, FINE)).collect()
         });
-        Self { frame: edit.frame.clone().unwrap_or_default(), swatches: swatches.collect(), pointers: pointers.collect() }
+        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, swatches: swatches.collect(), pointers: pointers.collect() }
+    }
+
+    /// The next picture puts the keyboard into this marker's name.
+    pub fn name_marker(&mut self, i: usize) {
+        self.naming = Some(i);
+    }
+
+    /// What is chosen on the timeline. It stands above the rest, which scrolls.
+    pub fn chosen(&mut self, ui: &mut Ui, edit: &mut Edit, cuts: &mut Cuts, chosen: &mut Option<Chosen>) {
+        ui.spacing_mut().item_spacing = vec2(8.0, 9.0);
+        match *chosen {
+            Some(Chosen::Clip(i)) if i < cuts.clips().len() => segment(ui, cuts, i, chosen),
+            Some(Chosen::Marker(i)) if i < edit.markers.len() => self.marker(ui, edit, cuts, i, chosen),
+            _ => {}
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui, edit: &mut Edit) {
@@ -75,10 +98,33 @@ impl Panel {
         ui.add_space(12.0);
         self.cursor(ui, edit);
         ui.add_space(12.0);
+        clicks(ui, edit);
+        ui.add_space(12.0);
         heading(ui, "ZOOM");
         switch(ui, &mut edit.auto_zoom, "Zoom in on clicks");
         ui.add_enabled_ui(edit.auto_zoom, |ui| {
             segments(ui, &mut edit.style, &[(Style::Focused, "Focused"), (Style::Smooth, "Smooth")]);
+        });
+    }
+
+    fn marker(&mut self, ui: &mut Ui, edit: &mut Edit, cuts: &Cuts, i: usize, chosen: &mut Option<Chosen>) {
+        card(ui, |ui| {
+            let m = &mut edit.markers[i];
+            ui.horizontal(|ui| {
+                heading(ui, "MARKER");
+                if let Some(t) = cuts.video(m.t) {
+                    ui.label(dim(clock(t)));
+                }
+            });
+            let r = ui.add(egui::TextEdit::singleline(&mut m.name).hint_text("Name, if you like").char_limit(60).desired_width(f32::INFINITY));
+            if self.naming.take() == Some(i) {
+                r.request_focus();
+            }
+            ui.label(dim("Only you see markers. They are never in the video."));
+            if ui.button("Delete marker").clicked() {
+                edit.markers.remove(i);
+                *chosen = None;
+            }
         });
     }
 
@@ -115,7 +161,7 @@ impl Panel {
         self.frame = f.clone();
     }
 
-    fn cursor(&self, ui: &mut Ui, edit: &mut Edit) {
+    fn cursor(&mut self, ui: &mut Ui, edit: &mut Edit) {
         heading(ui, "CURSOR");
         egui::Grid::new("cursors").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
             for (i, (style, name)) in CURSORS.iter().enumerate() {
@@ -148,5 +194,78 @@ impl Panel {
         slider(ui, "Size", &mut edit.cursor_size, 1.0..=4.0, &|v| format!("{v:.1}×"));
         ui.label(crate::theme::dim("Movement"));
         segments(ui, &mut edit.cursor, &[(Smoothing::Smooth, "Smooth"), (Smoothing::Medium, "Medium"), (Smoothing::Rapid, "Rapid"), (Smoothing::None, "Exact")]);
+        ui.add_enabled_ui(edit.cursor != Smoothing::None, |ui| switch(ui, &mut edit.steady, "Remove shaking"));
+        slider(ui, "Blur", &mut edit.cursor_blur, 0.0..=1.0, &|v| if v < 0.005 { "Off".into() } else { format!("{:.0}%", v * 100.0) });
+        let mut hide = edit.hide_idle.is_some();
+        if switch(ui, &mut hide, "Hide when it does not move") {
+            edit.hide_idle = hide.then_some(self.rest);
+        }
+        if let Some(s) = &mut edit.hide_idle {
+            slider(ui, "After", s, 1.0..=10.0, &|v| format!("{v:.1} s"));
+            self.rest = *s;
+        }
     }
+}
+
+/// A box that stands out at the top.
+fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let frame = egui::Frame::new().fill(Color32::from_rgb(26, 27, 31)).stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.5)));
+    egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 10, bottom: 0 }).show(ui, |ui| {
+        frame.corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+    });
+}
+
+fn segment(ui: &mut Ui, cuts: &mut Cuts, i: usize, chosen: &mut Option<Chosen>) {
+    let (clip, count) = (cuts.clips()[i], cuts.clips().len());
+    card(ui, |ui| {
+        heading(ui, &format!("SEGMENT {} OF {count}", i + 1));
+        let recorded = clip.end - clip.start;
+        ui.label(if clip.speed == 1.0 { dim(length(recorded)) } else { dim(format!("{} in the video, {} recorded", length(clip.length()), length(recorded))) });
+        let mut speed = clip.speed;
+        segments(ui, &mut speed, &[(0.5, "0.5×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (4.0, "4×"), (8.0, "8×")]);
+        slider(ui, "Speed", &mut speed, SPEEDS, &times);
+        if speed != clip.speed {
+            // The slider stops at steps of 0.05.
+            cuts.set_speed(i, (speed * 20.0).round() / 20.0);
+        }
+        if speed > 4.0 {
+            ui.label(dim("Faster than 4×, the sound is off."));
+        }
+        ui.horizontal(|ui| {
+            let same = cuts.clips().iter().all(|c| c.speed == speed);
+            if ui.add_enabled(count > 1 && !same, egui::Button::new("Same for all")).clicked() {
+                (0..count).for_each(|k| cuts.set_speed(k, speed));
+            }
+            if ui.add_enabled(count > 1, egui::Button::new("Delete")).on_hover_text("Delete or X").clicked() && cuts.remove(i) {
+                *chosen = None;
+            }
+        });
+    });
+}
+
+fn clicks(ui: &mut Ui, edit: &mut Edit) {
+    heading(ui, "CLICKS");
+    segments(ui, &mut edit.click.kind, &[(Effect::None, "Off"), (Effect::Circle, "Circle"), (Effect::Ripple, "Ripple"), (Effect::Rings, "Rings")]);
+    if edit.click.kind != Effect::None {
+        ui.horizontal(|ui| {
+            for (i, c) in COLORS.iter().enumerate() {
+                let (r, b) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                let on = edit.click.color == *c;
+                ui.painter().circle(r.center(), 10.0, Color32::from_rgb(c[0], c[1], c[2]), Stroke::new(1.0, Color32::from_white_alpha(50)));
+                if on || b.hovered() || b.has_focus() {
+                    ui.painter().circle_stroke(r.center(), 12.5, Stroke::new(2.0, if on { ACCENT } else { DIM }));
+                }
+                named(&b, &format!("Click colour {}", i + 1), Some(on));
+                if b.clicked() {
+                    edit.click.color = *c;
+                }
+            }
+            ui.color_edit_button_srgb(&mut edit.click.color).on_hover_text("Another colour");
+        });
+        slider(ui, "Size", &mut edit.click.size, 0.5..=2.5, &|v| format!("{v:.1}×"));
+    }
+    ui.add_enabled_ui(edit.cursor_style != CursorStyle::Recorded, |ui| switch(ui, &mut edit.click_dip, "Cursor shrinks with a click"));
 }

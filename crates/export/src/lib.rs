@@ -3,8 +3,9 @@
 mod movie;
 mod picture;
 mod sound;
+mod stretch;
 
-pub use movie::{Look, Movie, Player};
+pub use movie::{Look, Movie, Player, in_video};
 pub use sound::Mixer;
 
 use anyhow::{Context, bail, ensure};
@@ -60,14 +61,13 @@ pub fn export(project: &Project, edit: &Edit, settings: &Settings, out: &Path, m
     let movie = Movie::open(project)?;
     let look = Look::new(&movie, edit)?;
     let ffmpeg = ffmpeg()?;
-    let cut = part_to_keep(&movie, edit)?;
 
     // Everything is prepared beside the result, then moved in place, so a
     // cancelled export never leaves half a video.
     let work = Work::new(project)?;
     let (video, sound, done) = (work.0.join("video.mkv"), work.0.join("sound.wav"), work.0.join("done.mp4"));
-    let has_sound = sound::mix(&movie, cut, &sound)?;
-    let job = Job { movie: &movie, look: &look, settings, cut, size: movie.size(settings.lines), path: &video };
+    let has_sound = sound::mix(&movie, look.cuts(), &sound)?;
+    let job = Job { movie: &movie, look: &look, settings, part: (0, look.cuts().length()), size: movie.size(edit, settings.lines), path: &video };
     let renderer = job.renderer()?;
     let on_card = matches!(renderer, Renderer::Gpu(_));
     let finished = match job.run(renderer, &mut progress) {
@@ -109,19 +109,18 @@ pub struct Estimate {
 pub fn estimate(movie: &Movie, edit: &Edit, settings: &Settings, go_on: &dyn Fn() -> bool) -> anyhow::Result<Option<Estimate>> {
     const SAMPLE: i64 = 700_000_000;
     let look = Look::new(movie, edit)?;
-    let cut = part_to_keep(movie, edit)?;
-    let (length, size) = (cut.1 - cut.0, movie.size(settings.lines));
+    let (length, size) = (look.cuts().length(), movie.size(edit, settings.lines));
     // Short videos are measured whole.
     let parts: Vec<(i64, i64)> = if length <= 3 * SAMPLE {
-        vec![cut]
+        vec![(0, length)]
     } else {
-        [1, 3, 5].map(|n| cut.0 + (length - SAMPLE) * n / 6).map(|a| (a, a + SAMPLE)).into()
+        [1, 3, 5].map(|n| (length - SAMPLE) * n / 6).map(|a| (a, a + SAMPLE)).into()
     };
     let work = Work::new(&movie.project)?;
     let (mut keys, mut rest, mut time, mut frames) = ((0, 0), 0, 0.0, 0);
-    for (i, cut) in parts.into_iter().enumerate() {
+    for (i, part) in parts.into_iter().enumerate() {
         let path = work.0.join(format!("{i}.mkv"));
-        let job = Job { movie, look: &look, settings, cut, size, path: &path };
+        let job = Job { movie, look: &look, settings, part, size, path: &path };
         let renderer = job.renderer()?;
         let start = std::time::Instant::now();
         if !job.run(renderer, &mut |_| go_on())? {
@@ -142,23 +141,16 @@ pub fn estimate(movie: &Movie, edit: &Edit, settings: &Settings, go_on: &dyn Fn(
     // A whole picture is much larger than a change, and comes every 2 seconds.
     let whole = (all / f64::from(settings.fps * 2)).ceil();
     let video = keys.0 as f64 / f64::from(keys.1.max(1)) * whole + rest as f64 / f64::from((frames - keys.1).max(1)) * (all - whole).max(0.0);
-    let sound = if Mixer::open(movie, 0)?.is_some() { length as f64 / 1e9 * 24_000.0 } else { 0.0 };
+    let sound = if Mixer::open(movie, look.cuts(), 0)?.is_some() { length as f64 / 1e9 * 24_000.0 } else { 0.0 };
     Ok(Some(Estimate { bytes: (video + sound) as u64, seconds: time * all / f64::from(frames.max(1)) }))
-}
-
-fn part_to_keep(movie: &Movie, edit: &Edit) -> anyhow::Result<(i64, i64)> {
-    let length = movie.length();
-    let cut = edit.trim.map_or((0, length), |(a, b)| (a.clamp(0, length), b.clamp(0, length)));
-    ensure!(cut.0 < cut.1, "nothing is left after trimming");
-    Ok(cut)
 }
 
 struct Job<'a> {
     movie: &'a Movie,
     look: &'a Look,
     settings: &'a Settings,
-    /// The part to keep.
-    cut: (i64, i64),
+    /// The part of the video to draw.
+    part: (i64, i64),
     size: (u32, u32),
     path: &'a Path,
 }
@@ -183,7 +175,7 @@ impl Job<'_> {
     /// Draws and encodes every frame. Returns false when cancelled.
     fn run(&self, mut renderer: Renderer, progress: &mut impl FnMut(f64) -> bool) -> anyhow::Result<bool> {
         let (width, height) = self.size;
-        let frames = ((self.cut.1 - self.cut.0) * i64::from(self.settings.fps) / 1_000_000_000).max(1);
+        let frames = ((self.part.1 - self.part.0) * i64::from(self.settings.fps) / 1_000_000_000).max(1);
         // Reading, drawing and encoding side by side. Empty pictures travel
         // back for reuse.
         let (ready, to_encode) = sync_channel::<Yuv>(3);
@@ -196,8 +188,8 @@ impl Job<'_> {
                     if n % 15 == 0 && !progress(n as f64 / frames as f64) {
                         return Ok(false);
                     }
-                    let t = self.cut.0 + self.time(n);
-                    let (picture, new) = player.show(t)?;
+                    let t = self.part.0 + self.time(n);
+                    let (picture, new) = player.show(self.look.cuts().recording(t))?;
                     renderer.draw(&self.look.scene(t, self.size), picture, new)?;
                     while renderer.is_full() || (n + 1 == frames && renderer.waiting() > 0) {
                         let mut out = spare.try_recv().unwrap_or_default();

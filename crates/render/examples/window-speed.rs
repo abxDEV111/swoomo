@@ -28,6 +28,7 @@ fn main() -> anyhow::Result<()> {
             shadow: Shadow { strength: 0.5, blur: 27.0, down: 9.0 },
             source: Area::new(0.0, 0.0, 1920.0, 1080.0),
             view: Area::new((w as f32 - vw) / 2.0, (h as f32 - vh) / 2.0, vw, vh),
+            rings: vec![],
             cursor: None,
         };
         let start = Instant::now();

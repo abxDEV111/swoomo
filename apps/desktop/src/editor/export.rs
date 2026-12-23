@@ -195,7 +195,7 @@ impl Export {
                 self.start_guess(movie, edit, ui.ctx());
             }
         }
-        let (w, h) = movie.size(self.settings.lines);
+        let (w, h) = movie.size(edit, self.settings.lines);
         let known = self.guess.as_ref().filter(|g| g.settings == self.settings).and_then(|g| lock(&g.result).clone());
         ui.add_space(2.0);
         ui.horizontal(|ui| {

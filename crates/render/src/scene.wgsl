@@ -11,7 +11,9 @@ struct Frame {
     cursor: vec4f,        // x and y of the image's corner, scale, 1 to draw it
     corners: vec4f,       // card, picture, zoom, unused
     shadow: vec4f,        // strength, blur, down, unused
-    counts: vec4i,        // weights per column and row, unused
+    counts: vec4i,        // weights per column and row, rings, copies of the pointer
+    trail: vec4f,         // x and y of the pointer's way, its alpha, unused
+    rings: array<vec4f, 16>, // x, y, radius, width; then colour and alpha
 }
 
 @group(0) @binding(0) var<uniform> f: Frame;
@@ -59,6 +61,15 @@ fn dot_of(p: vec2i, size: vec2i) -> vec4f {
     return vec4f(c.rgb * c.a, c.a);
 }
 
+// The pointer at a place between its pixels.
+fn copy_at(q: vec2f, size: vec2i) -> vec4f {
+    if any(q <= vec2f(-1.0)) || any(q >= vec2f(size)) { return vec4f(0.0); }
+    let i = vec2i(floor(q));
+    let part = q - floor(q);
+    return mix(mix(dot_of(i, size), dot_of(i + vec2i(1, 0), size), part.x),
+               mix(dot_of(i + vec2i(0, 1), size), dot_of(i + vec2i(1, 1), size), part.x), part.y);
+}
+
 fn paint(at: vec4f) -> vec4f {
     let zoom = f.corners.z;
     let p = f.view.xy + at.xy / zoom;
@@ -76,15 +87,24 @@ fn paint(at: vec4f) -> vec4f {
     if picture > 0.0 {
         c = mix(c, sharp(vec2i(at.xy)), picture);
     }
+    for (var i = 0; i < f.counts.z; i++) {
+        let r = f.rings[i * 2];
+        let color = f.rings[i * 2 + 1];
+        let off = abs(length(p - r.xy) - r.z + r.w * 0.5) - r.w * 0.5;
+        c = mix(c, color.rgb, clamp(0.5 - off * zoom, 0.0, 1.0) * color.a);
+    }
     if f.cursor.w > 0.0 {
-        let q = (p - f.cursor.xy) / f.cursor.z - 0.5;
         let size = vec2i(textureDimensions(pointer));
-        if all(q > vec2f(-1.0)) && all(q < vec2f(size)) {
-            let i = vec2i(floor(q));
-            let part = q - floor(q);
-            let s = mix(mix(dot_of(i, size), dot_of(i + vec2i(1, 0), size), part.x),
-                        mix(dot_of(i + vec2i(0, 1), size), dot_of(i + vec2i(1, 1), size), part.x), part.y);
-            c = c * (1.0 - s.a) + s.rgb;
+        let q = (p - f.cursor.xy) / f.cursor.z - 0.5;
+        let way = f.trail.xy / f.cursor.z;
+        let half = abs(way) * 0.5;
+        if all(q > vec2f(-1.0) - half) && all(q < vec2f(size) + half) {
+            var sum = vec4f(0.0);
+            for (var i = 0; i < f.counts.w; i++) {
+                sum += copy_at(q - way * ((f32(i) + 0.5) / f32(f.counts.w) - 0.5), size);
+            }
+            sum *= f.trail.z / f32(f.counts.w);
+            c = c * (1.0 - sum.a) + sum.rgb;
         }
     }
     return vec4f(c, 1.0);

@@ -1,36 +1,87 @@
-//! The recording as a bar with its zooms below. Its two ends can be dragged.
+//! E6. The video as a row of segments, with its markers above and its zooms
+//! below. Everything here counts in video time, where cuts have closed up.
 
-use crate::theme::{ACCENT, BG, DIM, LINE, RAISED, TEXT};
-use eframe::egui::{Align2, Color32, CursorIcon, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use crate::theme::{ACCENT, BG, DIM, HOVER, Icon, LINE, RAISED, TEXT, YELLOW, icon, named, strong};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use swoomo_motion::Zoom;
+use swoomo_project::{Cuts, Marker};
 
-/// The shortest video that can be left.
-pub const LEAST: i64 = 300_000_000;
-const RULER: f32 = 18.0;
-const CLIP: f32 = 36.0;
-const ZOOMS: f32 = 24.0;
-const GRIP: f32 = 12.0;
+const NUMBERS: f32 = 15.0;
+const FLAGS: f32 = 16.0;
+const CLIPS: f32 = 46.0;
+const JOINS: f32 = 18.0;
+const ZOOMS: f32 = 22.0;
+const BAR: f32 = 10.0;
+pub const HEIGHT: f32 = NUMBERS + FLAGS + CLIPS + JOINS + ZOOMS + BAR;
+/// Free space at both sides, for the grips at the very ends.
+const SIDE: f32 = 14.0;
+/// How near something must be to snap to it.
+const SNAP: f32 = 7.0;
+/// The closest look: this many seconds fill the row.
+const CLOSEST: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Moved {
-    /// Show this moment. The flag is set while the mouse is still down.
-    To(i64, bool),
-    Start(i64),
-    End(i64),
+pub enum Chosen {
+    Clip(usize),
+    Marker(usize),
 }
 
-pub struct Timeline<'a> {
-    pub length: i64,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Act {
+    /// Show this moment. The flag is set while the mouse is still down.
+    To(i64, bool),
+    CutAt(i64),
+    /// Move an end of a segment to this moment of the recording.
+    Edge { clip: usize, start: bool, to: i64 },
+    BringBack(usize),
+    /// Move a marker to this moment of the recording.
+    Marker(usize, i64),
+}
+
+pub struct Given<'a> {
+    pub cuts: &'a Cuts,
     pub now: i64,
-    pub trim: (i64, i64),
+    pub playing: bool,
+    /// In video time.
     pub zooms: &'a [Zoom],
+    /// In recording time.
     pub clicks: &'a [i64],
+    pub markers: &'a [Marker],
+}
+
+/// The end of a segment that is being pulled. Meanwhile nothing is rescaled,
+/// and its other end stays where it is.
+struct Pull {
+    clip: usize,
+    start: bool,
+    /// Screen position of the end that stays, from the left side of the row.
+    fixed: f32,
+    /// Pixels for each second.
+    scale: f32,
+}
+
+pub struct Timeline {
+    pub chosen: Option<Chosen>,
+    pub scissors: bool,
+    /// 1.0 shows the whole video.
+    zoom: f32,
+    /// The moment at the left side, in seconds.
+    left: f64,
+    pull: Option<Pull>,
+    /// Where the white line was in the last picture.
+    last: i64,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self { chosen: None, scissors: false, zoom: 1.0, left: 0.0, pull: None, last: 0 }
+    }
 }
 
 /// Seconds between two numbers on the ruler.
 fn step(seconds: f32, width: f32) -> f32 {
-    let steps = [0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0];
-    steps.into_iter().find(|s| s / seconds.max(0.1) * width >= 64.0).unwrap_or(7200.0)
+    let steps = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0];
+    steps.into_iter().find(|s| s / seconds.max(0.01) * width >= 64.0).unwrap_or(7200.0)
 }
 
 pub fn clock(ns: i64) -> String {
@@ -38,93 +89,430 @@ pub fn clock(ns: i64) -> String {
     format!("{:02}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
-impl Timeline<'_> {
-    pub fn show(&self, ui: &mut Ui) -> Option<Moved> {
-        let size = vec2(ui.available_width(), RULER + CLIP + 6.0 + ZOOMS);
-        let (all, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        let line = all.shrink2(vec2(GRIP + 2.0, 0.0));
-        let length = self.length.max(1) as f32;
-        let x = |t: i64| line.left() + t as f32 / length * line.width();
-        let t = |x: f32| (f64::from(((x - line.left()) / line.width()).clamp(0.0, 1.0)) * self.length as f64) as i64;
-        let p = ui.painter().clone();
+/// "8.1 s" or "2:05"
+pub fn length(ns: i64) -> String {
+    let s = ns as f64 / 1e9;
+    if s < 59.95 { format!("{s:.1} s") } else { let s = s.round() as i64; format!("{}:{:02}", s / 60, s % 60) }
+}
 
-        let seconds = length / 1e9;
-        let step = step(seconds, line.width());
-        for n in 0..=(seconds / step) as u32 {
-            let s = n as f32 * step;
-            let at = line.left() + s / seconds * line.width();
-            if at + 30.0 > all.right() {
+pub fn times(speed: f32) -> String {
+    let s = format!("{speed:.2}");
+    format!("{}×", s.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// Between seconds and pixels.
+#[derive(Clone, Copy)]
+struct Scale {
+    row: Rect,
+    left: f64,
+    /// Pixels for each second.
+    k: f32,
+}
+
+impl Scale {
+    fn x(&self, t: i64) -> f32 {
+        self.row.left() + ((t as f64 / 1e9 - self.left) * f64::from(self.k)) as f32
+    }
+
+    fn t(&self, x: f32) -> i64 {
+        ((f64::from(x - self.row.left()) / f64::from(self.k) + self.left) * 1e9) as i64
+    }
+}
+
+/// The place in `to` that is near enough to `t` to snap to.
+fn snap(s: &Scale, t: i64, to: impl Iterator<Item = i64>) -> Option<i64> {
+    to.map(|m| ((s.x(m) - s.x(t)).abs(), m)).filter(|v| v.0 <= SNAP).min_by(|a, b| a.0.total_cmp(&b.0)).map(|v| v.1)
+}
+
+impl Timeline {
+    /// From 0.0 for the whole video to 1.0 for the closest look.
+    pub fn closeness(&self, length: i64) -> f32 {
+        let most = Self::most(length);
+        if most <= 1.0 { 0.0 } else { self.zoom.ln() / most.ln() }
+    }
+
+    fn most(length: i64) -> f32 {
+        (length as f32 / 1e9 / CLOSEST).max(1.0)
+    }
+
+    /// Zooms around the white line if it can be seen, or else the middle.
+    pub fn set_closeness(&mut self, to: f32, length: i64, now: i64) {
+        let zoom = Self::most(length).powf(to.clamp(0.0, 1.0));
+        let shown = length as f64 / 1e9 / f64::from(self.zoom);
+        let at = Some((now as f64 / 1e9 - self.left) / shown).filter(|v| (0.0..=1.0).contains(v)).unwrap_or(0.5);
+        self.zoom_to(zoom, at, length);
+    }
+
+    /// `at` is the part of the row that stays where it is.
+    fn zoom_to(&mut self, zoom: f32, at: f64, length: i64) {
+        let whole = length as f64 / 1e9;
+        let still = self.left + whole / f64::from(self.zoom) * at;
+        self.zoom = zoom.clamp(1.0, Self::most(length));
+        self.left = still - whole / f64::from(self.zoom) * at;
+        self.keep(length);
+    }
+
+    fn keep(&mut self, length: i64) {
+        let whole = length as f64 / 1e9;
+        self.zoom = self.zoom.clamp(1.0, Self::most(length));
+        self.left = self.left.clamp(0.0, whole - whole / f64::from(self.zoom));
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, g: &Given) -> Option<Act> {
+        let (all, back) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click_and_drag());
+        let line = all.shrink2(vec2(SIDE, 0.0));
+        let whole = g.cuts.length();
+        if self.pull.is_none() {
+            self.scroll(ui, &back, line, g);
+        }
+        let scale = match &self.pull {
+            Some(p) => {
+                let still = if p.start { g.cuts.place(p.clip).end } else { g.cuts.place(p.clip).start };
+                Scale { row: line, left: still as f64 / 1e9 - f64::from(p.fixed / p.scale), k: p.scale }
+            }
+            None => Scale { row: line, left: self.left, k: line.width() * self.zoom / (whole as f32 / 1e9) },
+        };
+        let s = &scale;
+        let mut p = ui.painter().clone();
+        p.set_clip_rect(p.clip_rect().intersect(all));
+        let row = |top: f32, height: f32| Rect::from_min_size(pos2(all.left(), all.top() + top), vec2(all.width(), height));
+        let (flags, clips) = (row(NUMBERS, FLAGS), row(NUMBERS + FLAGS, CLIPS));
+        let (joins, zooms) = (row(NUMBERS + FLAGS + CLIPS, JOINS), row(NUMBERS + FLAGS + CLIPS + JOINS, ZOOMS));
+        let mut act = None;
+
+        self.ruler(&p, all, s, whole);
+        // The rest is pulled over the ruler, so it gets the mouse first.
+        let seek = |at: Pos2, snapping: bool| {
+            let t = s.t(at.x).clamp(0, whole);
+            let to = (0..=g.cuts.clips().len()).map(|i| if i == 0 { 0 } else { g.cuts.place(i - 1).end }).chain(g.markers.iter().filter_map(|m| g.cuts.video(m.t)));
+            if snapping { snap(s, t, to).unwrap_or(t) } else { t }
+        };
+        let snapping = !ui.input(|i| i.modifiers.alt);
+        let over = ui.input(|i| i.pointer.hover_pos()).filter(|at| clips.contains(*at) && back.contains_pointer());
+        if !self.scissors {
+            if let Some(at) = back.interact_pointer_pos().filter(|_| back.clicked() || back.dragged()) {
+                if back.clicked() {
+                    self.chosen = None;
+                }
+                act = Some(Act::To(seek(at, snapping), back.dragged()));
+            }
+            if back.drag_stopped() {
+                act = Some(Act::To(g.now, false));
+            }
+        }
+        act = self.clips(ui, &p, clips, s, g).map(|(i, at)| { self.chosen = Some(Chosen::Clip(i)); Act::To(seek(at, snapping), false) }).or(act);
+        self.zooms(&p, zooms, s, g.zooms);
+        if !self.scissors {
+            act = self.grips(ui, &p, clips, s, g).or(act);
+        }
+        // Behind the numbers and flags, or it would hide them.
+        let head = s.x(g.now);
+        p.vline(head, all.top() + 6.0..=zooms.bottom(), Stroke::new(2.0, Color32::WHITE));
+        p.circle_filled(pos2(head, all.top() + 7.0), 5.0, Color32::WHITE);
+        act = self.joins(ui, &p, joins, clips, s, g).map(Act::BringBack).or(act);
+        act = self.flags(ui, &p, flags, clips, s, g, snapping).or(act);
+
+        if self.scissors
+            && let Some(at) = over
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            let mut to = (g.markers.iter().filter_map(|m| g.cuts.video(m.t))).chain([g.now]);
+            let t = s.t(at.x).clamp(0, whole);
+            let t = if snapping { snap(s, t, &mut to).unwrap_or(t) } else { t };
+            let x = s.x(t);
+            p.vline(x, clips.top() - 3.0..=clips.bottom() + 3.0, Stroke::new(1.5, ACCENT));
+            let sign = Rect::from_center_size(pos2(x, clips.top() - 11.0), vec2(70.0, 18.0));
+            p.rect_filled(sign, 6.0, ACCENT);
+            icon(&p, Icon::Scissors, sign.left_center() + vec2(12.0, 0.0), 12.0, BG);
+            p.text(sign.right_center() - vec2(7.0, 0.0), Align2::RIGHT_CENTER, clock(t), FontId::proportional(11.0), BG);
+            if ui.input(|i| i.pointer.primary_clicked()) {
+                act = Some(Act::CutAt(t));
+            }
+        }
+        self.bar(ui, &p, row(HEIGHT - BAR, BAR).shrink2(vec2(SIDE, 0.0)), whole);
+        self.last = g.now;
+        act
+    }
+
+    /// The wheel moves along, and with Ctrl it zooms. Playing turns the page.
+    fn scroll(&mut self, ui: &Ui, back: &Response, line: Rect, g: &Given) {
+        let whole = g.cuts.length();
+        let seconds = whole as f64 / 1e9;
+        self.keep(whole);
+        if back.contains_pointer() {
+            let (wheel, zoom, at) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.pointer.hover_pos()));
+            if zoom != 1.0
+                && let Some(at) = at
+            {
+                self.zoom_to(self.zoom * zoom, f64::from(((at.x - line.left()) / line.width()).clamp(0.0, 1.0)), whole);
+            }
+            let by = if wheel.x.abs() > wheel.y.abs() { wheel.x } else { wheel.y };
+            self.left -= f64::from(by / line.width()) * seconds / f64::from(self.zoom);
+        }
+        let shown = seconds / f64::from(self.zoom);
+        let now = g.now as f64 / 1e9;
+        if g.now != self.last && !(self.left..=self.left + shown).contains(&now) {
+            self.left = if g.playing { now - shown * 0.05 } else { now - shown * 0.5 };
+        }
+        // Pulling the white line to a side goes on there.
+        if back.dragged()
+            && let Some(at) = back.interact_pointer_pos()
+        {
+            let past = (at.x - line.right()).max(0.0) - (line.left() - at.x).max(0.0);
+            self.left += f64::from(past / line.width()) * shown * 0.1;
+            if past != 0.0 {
+                ui.ctx().request_repaint();
+            }
+        }
+        self.keep(whole);
+    }
+
+    fn ruler(&self, p: &egui::Painter, all: Rect, s: &Scale, whole: i64) {
+        let seconds = whole as f32 / 1e9;
+        let step = step(s.row.width() / s.k, s.row.width());
+        let first = (s.left / f64::from(step)).floor().max(0.0) as u32;
+        for n in first..=(seconds / step) as u32 {
+            let at = n as f32 * step;
+            let x = s.x((f64::from(n) * f64::from(step) * 1e9) as i64);
+            if x + 30.0 > all.right() {
                 break;
             }
-            p.vline(at, all.top() + 13.0..=all.top() + RULER, Stroke::new(1.0, LINE));
-            let text = if step < 1.0 { format!("{}:{:04.1}", s as u32 / 60, s % 60.0) } else { format!("{}:{:02}", s as u32 / 60, s as u32 % 60) };
-            p.text(pos2(at + 4.0, all.top()), Align2::LEFT_TOP, text, FontId::proportional(10.5), DIM);
+            p.vline(x, all.top() + NUMBERS - 4.0..=all.top() + NUMBERS + 1.0, Stroke::new(1.0, LINE));
+            let text = if step < 1.0 { format!("{}:{:04.1}", at as u32 / 60, at % 60.0) } else { format!("{}:{:02}", at as u32 / 60, at as u32 % 60) };
+            p.text(pos2(x + 4.0, all.top()), Align2::LEFT_TOP, text, FontId::proportional(10.5), DIM);
         }
+    }
 
-        let clip = Rect::from_min_size(pos2(line.left(), all.top() + RULER), vec2(line.width(), CLIP));
-        p.rect_filled(clip, 7.0, RAISED.gamma_multiply(0.7));
-        let kept = Rect::from_x_y_ranges(x(self.trim.0)..=x(self.trim.1), clip.y_range());
-        p.rect_filled(kept, 7.0, Color32::from_rgb(58, 62, 72));
-        for c in self.clicks {
-            let on = (self.trim.0..=self.trim.1).contains(c);
-            p.circle_filled(pos2(x(*c), clip.center().y), 2.0, if on { TEXT } else { LINE });
-        }
-
-        let row = Rect::from_min_size(pos2(line.left(), clip.bottom() + 6.0), vec2(line.width(), ZOOMS));
-        p.rect_filled(row, 6.0, RAISED.gamma_multiply(0.45));
-        for z in self.zooms {
-            let block = Rect::from_x_y_ranges(x(z.start)..=x(z.end), row.y_range()).shrink2(vec2(0.5, 2.0));
-            p.rect(block, 5.0, ACCENT.gamma_multiply(0.24), Stroke::new(1.0, ACCENT.gamma_multiply(0.7)), StrokeKind::Inside);
-            if block.width() > 34.0 {
-                p.text(block.center(), Align2::CENTER_CENTER, format!("{:.1}×", z.level).replace(".0", ""), FontId::proportional(11.5), TEXT);
+    /// Returns the segment that was clicked, and where.
+    fn clips(&mut self, ui: &Ui, p: &egui::Painter, row: Rect, s: &Scale, g: &Given) -> Option<(usize, Pos2)> {
+        let mut clicked = None;
+        let several = g.cuts.clips().len() > 1;
+        for (i, c) in g.cuts.clips().iter().enumerate() {
+            let place = g.cuts.place(i);
+            let body = Rect::from_x_y_ranges(s.x(place.start)..=s.x(place.end), row.y_range());
+            if body.right() < row.left() || body.left() > row.right() {
+                continue;
+            }
+            let body = if several { body.shrink2(vec2(1.0_f32.min(body.width() / 4.0), 0.0)) } else { body };
+            let chosen = self.chosen == Some(Chosen::Clip(i));
+            let text = format!("Segment {} of {}, {}, {} speed", i + 1, g.cuts.clips().len(), length(c.length()), times(c.speed));
+            let mut hover = false;
+            if !self.scissors {
+                let r = ui.interact(body.intersect(row), ui.scope_id().with(("clip", i)), Sense::click());
+                named(&r, &text, Some(chosen));
+                hover = r.hovered();
+                if r.clicked() {
+                    clicked = Some((i, r.interact_pointer_pos().unwrap_or(body.center())));
+                }
+            }
+            let fast = c.speed != 1.0;
+            let fill = if fast { Color32::from_rgb(66, 60, 88) } else { Color32::from_rgb(58, 62, 72) };
+            p.rect_filled(body, 7.0, if hover || chosen { fill.lerp_to_gamma(Color32::WHITE, 0.08) } else { fill });
+            // Clicks, as far as single ones can be seen.
+            let mut free = f32::MIN;
+            let from = g.clicks.partition_point(|t| *t < c.start);
+            for t in g.clicks[from..].iter().take_while(|t| **t < c.end) {
+                let x = s.x(g.cuts.video_in(i, *t));
+                if x > free && row.x_range().contains(x) {
+                    p.circle_filled(pos2(x, row.bottom() - 8.0), 1.8, TEXT.gamma_multiply(0.75));
+                    free = x + 4.0;
+                }
+            }
+            if chosen {
+                p.rect_stroke(body, 7.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+            }
+            // The numbers stay in view while a part of the segment does.
+            let seen = body.intersect(s.row);
+            let galley = |t: String| p.layout_no_wrap(t, strong(12.0), TEXT);
+            let (long, short) = (galley(if fast { format!("{} · {}", length(c.length()), times(c.speed)) } else { length(c.length()) }), galley(times(c.speed)));
+            let fits = |g: &egui::Galley| g.size().x + 18.0 < seen.width();
+            if let Some(g) = Some(long).filter(|g| fits(g)).or(Some(short).filter(|g| fast && fits(g))) {
+                p.galley(pos2(seen.left() + 10.0, row.top() + 9.0), g, TEXT);
             }
         }
-        if self.zooms.is_empty() {
-            p.text(row.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "No zooms", FontId::proportional(11.5), DIM);
-        }
-        // What will be cut off, over both rows.
-        for cut in [clip.left()..=kept.left(), kept.right()..=clip.right()] {
-            let r = Rect::from_x_y_ranges(cut, clip.top()..=row.bottom());
-            if r.width() > 0.5 {
-                p.rect_filled(r, 6.0, BG.gamma_multiply(0.6));
+        clicked
+    }
+
+    /// The ends of the segments. They show under the mouse and on the chosen
+    /// one, and always at both ends of the video.
+    fn grips(&mut self, ui: &Ui, p: &egui::Painter, row: Rect, s: &Scale, g: &Given) -> Option<Act> {
+        let mut act = None;
+        let mut held = false;
+        let last = g.cuts.clips().len() - 1;
+        for (i, c) in g.cuts.clips().iter().enumerate() {
+            let place = g.cuts.place(i);
+            let (a, b) = (s.x(place.start), s.x(place.end));
+            for start in [true, false] {
+                let at = if start { a } else { b };
+                let outer = if start { i == 0 } else { i == last };
+                // Inside the segment, or beside it at both ends of the video.
+                let width = if outer { 12.0 } else { 9.0f32.min((b - a) / 3.0) };
+                let side = if start == outer { -1.0 } else { 1.0 };
+                let grip = Rect::from_center_size(pos2(at + side * width / 2.0, row.center().y), vec2(width, row.height()));
+                if !row.expand(SIDE).intersects(grip) {
+                    continue;
+                }
+                let r = ui.interact(grip.expand2(vec2(if outer { 4.0 } else { 0.0 }, 0.0)), ui.scope_id().with(("grip", i, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                let name = format!("{} of segment {}", if start { "Start" } else { "End" }, i + 1);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
+                let busy = r.hovered() || r.dragged();
+                if outer || busy || self.chosen == Some(Chosen::Clip(i)) {
+                    p.rect_filled(grip.shrink2(vec2(0.0, if outer { 0.0 } else { 6.0 })), 4.0, if busy { ACCENT } else { ACCENT.gamma_multiply(0.75) });
+                    p.vline(grip.center().x, grip.center().y - 6.0..=grip.center().y + 6.0, Stroke::new(1.5, BG));
+                }
+                if r.drag_started() {
+                    self.pull = Some(Pull { clip: i, start, fixed: if start { b } else { a } - s.row.left(), scale: s.k });
+                }
+                if r.dragged()
+                    && let Some(m) = r.interact_pointer_pos()
+                {
+                    held = true;
+                    // The edge follows the middle of the grip.
+                    let edge = m.x - side * width / 2.0;
+                    let away = |from: f32| (f64::from(from) / f64::from(s.k) * f64::from(c.speed) * 1e9) as i64;
+                    let to = if start { c.end - away(b - edge) } else { c.start + away(edge - a) };
+                    // Markers, and the edge of what is missing.
+                    let near = away(SNAP);
+                    let missing = if start { g.cuts.missing(i).start } else { g.cuts.missing(i + 1).end };
+                    let goal = g.markers.iter().map(|m| m.t).chain([missing]).filter(|t| (t - to).abs() < near).min_by_key(|t| (t - to).abs());
+                    act = Some(Act::Edge { clip: i, start, to: goal.unwrap_or(to) });
+                }
             }
         }
+        if !held && self.pull.take().is_some() {
+            // From here on, the row follows its new length again.
+            act = act.or(Some(Act::To(g.now, false)));
+        }
+        act
+    }
 
-        let mut moved = None;
-        if (response.clicked() || response.dragged())
-            && let Some(at) = response.interact_pointer_pos()
-        {
-            moved = Some(Moved::To(t(at.x), response.dragged()));
+    /// How much was cut out, under each join. A click brings it back.
+    fn joins(&self, ui: &Ui, p: &egui::Painter, row: Rect, clips: Rect, s: &Scale, g: &Given) -> Option<usize> {
+        let mut clicked = None;
+        let mut free = f32::MIN;
+        for i in 0..=g.cuts.clips().len() {
+            let gap = g.cuts.missing(i);
+            let missing = gap.end - gap.start;
+            if missing < 50_000_000 {
+                continue;
+            }
+            let x = s.x(if i == 0 { 0 } else { g.cuts.place(i - 1).end });
+            if !clips.x_range().expand(2.0).contains(x) {
+                continue;
+            }
+            let text = p.layout_no_wrap(format!("−{}", length(missing)), FontId::proportional(11.0), TEXT);
+            let half = text.size().x / 2.0 + 7.0;
+            let middle = x.clamp(row.left() + half, row.right() - half);
+            // Joins very close to each other only get a dot.
+            let small = middle - half < free;
+            let chip = if small { Rect::from_center_size(pos2(x, row.center().y), vec2(10.0, 14.0)) } else { Rect::from_center_size(pos2(middle, row.center().y), vec2(half * 2.0, 15.0)) };
+            // Closer still, and it would hide the number before it.
+            if small && chip.left() < free {
+                continue;
+            }
+            free = free.max(chip.right() + 3.0);
+            let r = ui.interact(chip, ui.scope_id().with(("join", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let say = format!("{} was cut out here. Click to bring it back", length(missing));
+            named(&r, &say, None);
+            let on = r.hovered() || r.has_focus();
+            if small {
+                p.circle_filled(chip.center(), if on { 4.0 } else { 3.0 }, if on { ACCENT } else { DIM });
+            } else {
+                p.rect_filled(chip, 5.0, if on { HOVER } else { RAISED });
+                let color = if on { ACCENT } else { DIM };
+                p.galley_with_override_text_color(chip.center() - text.size() / 2.0, text, color);
+            }
+            if r.on_hover_text(say).clicked() {
+                clicked = Some(i);
+            }
         }
-        if response.drag_stopped() {
-            moved = Some(Moved::To(self.now, false));
-        }
-        // After the bar, so the ends get the mouse first.
-        for (name, at, side) in [("Start", kept.left(), -1.0), ("End", kept.right(), 1.0)] {
-            let grip = Rect::from_center_size(pos2(at + side * GRIP / 2.0, clip.center().y), vec2(GRIP, CLIP));
-            let r = ui.interact(grip.expand2(vec2(4.0, 2.0)), ui.scope_id().with(name), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
-            let color = if r.hovered() || r.dragged() { ACCENT } else { ACCENT.gamma_multiply(0.8) };
-            p.rect_filled(grip, 4.0, color);
-            p.vline(grip.center().x, grip.center().y - 6.0..=grip.center().y + 6.0, Stroke::new(1.5, BG));
-            r.widget_info(|| eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Slider, true, name));
+        clicked
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flags(&mut self, ui: &Ui, p: &egui::Painter, row: Rect, clips: Rect, s: &Scale, g: &Given, snapping: bool) -> Option<Act> {
+        let mut act = None;
+        let at: Vec<Option<(i64, f32)>> = g.markers.iter().map(|m| g.cuts.video(m.t).map(|t| (t, s.x(t)))).collect();
+        for (i, m) in g.markers.iter().enumerate() {
+            let Some((t, x)) = at[i] else { continue };
+            let name = p.layout_no_wrap(m.name.chars().take(24).collect(), FontId::proportional(10.5), BG);
+            let full = name.size().x + 10.0;
+            // A name that would run into the next flag is left out.
+            let room = at.iter().flatten().map(|a| a.1 - x).filter(|d| *d > 0.0).fold(f32::MAX, f32::min);
+            let named_here = !m.name.is_empty() && full + 2.0 < room;
+            let width = if named_here { full } else { 11.0 };
+            let flag = Rect::from_min_size(pos2(x, row.top() + 1.0), vec2(width, 13.0));
+            if !row.intersects(flag) {
+                continue;
+            }
+            let chosen = self.chosen == Some(Chosen::Marker(i));
+            let r = ui.interact(flag.expand(2.0), ui.scope_id().with(("flag", i)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::Grab);
+            named(&r, &format!("Marker {} at {}", m.name, clock(t)), Some(chosen));
+            let color = if chosen || r.hovered() || r.has_focus() { YELLOW } else { YELLOW.gamma_multiply(0.8) };
+            p.vline(x, row.top() + 1.0..=clips.bottom(), Stroke::new(if chosen { 2.0 } else { 1.0 }, color));
+            p.rect_filled(flag, egui::CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, color);
+            if named_here {
+                p.galley(flag.left_center() + vec2(5.0, -name.size().y / 2.0), name, BG);
+            }
+            if r.clicked() || r.drag_started() {
+                self.chosen = Some(Chosen::Marker(i));
+                act = Some(Act::To(t, false));
+            }
             if r.dragged()
                 && let Some(at) = r.interact_pointer_pos()
             {
-                // The edge follows the middle of the grip.
-                let to = t(at.x - side * GRIP / 2.0);
-                moved = Some(if side < 0.0 { Moved::Start(to.clamp(0, (self.trim.1 - LEAST).max(0))) } else { Moved::End(to.clamp((self.trim.0 + LEAST).min(self.length), self.length)) });
+                let to = s.t(at.x).clamp(0, g.cuts.length() - 1);
+                let to = if snapping { snap(s, to, std::iter::once(g.now)).unwrap_or(to) } else { to };
+                act = Some(Act::Marker(i, g.cuts.recording(to)));
             }
         }
-        let head = x(self.now);
-        p.vline(head, all.top() + 6.0..=row.bottom(), Stroke::new(2.0, Color32::WHITE));
-        p.circle_filled(pos2(head, all.top() + 7.0), 5.0, Color32::WHITE);
-        moved
+        act
+    }
+
+    fn zooms(&self, p: &egui::Painter, row: Rect, s: &Scale, zooms: &[Zoom]) {
+        let line = row.shrink2(vec2(SIDE, 0.0));
+        p.rect_filled(line, 6.0, RAISED.gamma_multiply(0.45));
+        for z in zooms {
+            let block = Rect::from_x_y_ranges(s.x(z.start)..=s.x(z.end), row.y_range()).shrink2(vec2(0.5, 2.0));
+            if !block.intersects(row) {
+                continue;
+            }
+            p.rect(block, 5.0, ACCENT.gamma_multiply(0.24), Stroke::new(1.0, ACCENT.gamma_multiply(0.7)), StrokeKind::Inside);
+            let seen = block.intersect(line);
+            if seen.width() > 34.0 {
+                p.text(seen.center(), Align2::CENTER_CENTER, times((z.level * 10.0).round() / 10.0), FontId::proportional(11.5), TEXT);
+            }
+        }
+        if zooms.is_empty() {
+            p.text(line.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "No zooms", FontId::proportional(11.5), DIM);
+        }
+    }
+
+    /// Moves along a video that is larger than the row.
+    fn bar(&mut self, ui: &Ui, p: &egui::Painter, row: Rect, whole: i64) {
+        if self.zoom <= 1.001 || self.pull.is_some() {
+            return;
+        }
+        let seconds = whole as f64 / 1e9;
+        let width = (row.width() / self.zoom).max(24.0);
+        let k = (row.width() - width) / (seconds - seconds / f64::from(self.zoom)) as f32;
+        let track = Rect::from_center_size(row.center() + vec2(0.0, 1.5), vec2(row.width(), 5.0));
+        let handle = Rect::from_min_size(pos2(track.left() + self.left as f32 * k, track.top()), vec2(width, 5.0));
+        let r = ui.interact(handle.expand2(vec2(0.0, 3.0)), ui.scope_id().with("bar"), Sense::drag());
+        p.rect_filled(track, 2.5, RAISED.gamma_multiply(0.6));
+        p.rect_filled(handle, 2.5, if r.hovered() || r.dragged() { DIM } else { LINE });
+        if r.dragged() {
+            self.left += f64::from(r.drag_delta().x / k);
+            self.keep(whole);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const S: i64 = 1_000_000_000;
 
     #[test]
     fn the_ruler_stays_readable() {
@@ -135,5 +523,38 @@ mod tests {
         }
         assert_eq!(clock(83_450_000_000), "01:23.4");
         assert_eq!(clock(-5), "00:00.0");
+        assert_eq!([length(8_140_000_000), length(59_990_000_000), length(125 * S)], ["8.1 s", "1:00", "2:05"]);
+        assert_eq!([times(1.0), times(1.25), times(0.5), times(8.0)], ["1×", "1.25×", "0.5×", "8×"]);
+    }
+
+    #[test]
+    fn e6_zooming_keeps_the_place_under_the_mouse() {
+        let mut t = Timeline::default();
+        t.zoom_to(10.0, 0.25, 100 * S);
+        assert!((t.left - 22.5).abs() < 1e-6 && t.zoom == 10.0);
+        t.zoom_to(9999.0, 0.0, 100 * S);
+        assert_eq!(t.zoom, 50.0, "two seconds are the closest look");
+        // Never past an end.
+        t.left = 99.9;
+        t.keep(100 * S);
+        assert!((t.left - 98.0).abs() < 1e-6);
+        t.set_closeness(0.0, 100 * S, 0);
+        assert_eq!((t.zoom, t.left, t.closeness(100 * S)), (1.0, 0.0, 0.0));
+        // Both directions of the slider agree.
+        for v in [0.1, 0.5, 1.0] {
+            t.set_closeness(v, 1800 * S, 700 * S);
+            assert!((t.closeness(1800 * S) - v).abs() < 1e-4);
+        }
+        // A cut made the video too short for that.
+        t.keep(S);
+        assert_eq!((t.zoom, t.left), (1.0, 0.0));
+    }
+
+    #[test]
+    fn e6_it_snaps_only_to_what_is_near() {
+        let s = Scale { row: Rect::from_min_size(pos2(14.0, 0.0), vec2(1000.0, 10.0)), left: 5.0, k: 100.0 };
+        assert_eq!((s.x(6 * S), s.t(114.0)), (114.0, 6 * S));
+        assert_eq!(snap(&s, 6 * S, [5 * S, 6 * S + S / 20, 9 * S].into_iter()), Some(6 * S + S / 20));
+        assert_eq!(snap(&s, 6 * S, [5 * S, 6 * S + S / 10].into_iter()), None);
     }
 }

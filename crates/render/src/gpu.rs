@@ -1,7 +1,7 @@
 //! Drawing on the graphics card. The formulas are in scene.wgsl and
 //! colors.wgsl.
 
-use crate::{CursorImage, Format, LARGEST, Plan, Scene, check, taps};
+use crate::{CursorImage, Format, LARGEST, MOST_RINGS, Plan, Scene, check, taps};
 use anyhow::{Context, bail, ensure};
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -27,6 +27,8 @@ struct Numbers {
     corners: [f32; 4],
     shadow: [f32; 4],
     counts: [i32; 4],
+    trail: [f32; 4],
+    rings: [[[f32; 4]; 2]; MOST_RINGS],
 }
 
 /// A finished frame on its way back to the processor.
@@ -315,7 +317,7 @@ impl Gpu {
             // Its texture stays for reuse, but nothing in it counts any more.
             self.scaled.iter_mut().for_each(|s| s.2 = 0..0);
         }
-        let mut cursor = [0.0; 4];
+        let (mut cursor, mut trail, mut copies) = ([0.0; 4], [0.0; 4], 1);
         if let Some(c) = s.cursor {
             let image = &self.cursors[c.image];
             if self.pointers[c.image].is_none() {
@@ -324,6 +326,12 @@ impl Gpu {
                 self.pointers[c.image] = Some(t.create_view(&Default::default()));
             }
             cursor = [c.x - image.hot.0 * c.scale, c.y - image.hot.1 * c.scale, c.scale, 1.0];
+            copies = c.copies(plan.zoom);
+            trail = [c.trail.0, c.trail.1, c.alpha, 0.0];
+        }
+        let mut rings = [[[0.0; 4]; 2]; MOST_RINGS];
+        for (to, r) in rings.iter_mut().zip(&s.rings) {
+            *to = [[r.x, r.y, r.radius, r.width], [r.color[0], r.color[1], r.color[2], r.alpha]];
         }
         let color = |c: crate::Rgb| [c[0], c[1], c[2], 1.0];
         let area = |a: crate::Area| [a.x, a.y, a.width, a.height];
@@ -337,7 +345,9 @@ impl Gpu {
             cursor,
             corners: [s.corner, plan.picture_corner, plan.zoom, 0.0],
             shadow: [s.shadow.strength, s.shadow.blur.max(0.01), s.shadow.down, 0.0],
-            counts: [plan.columns.count as i32, plan.rows.count as i32, 0, 0],
+            counts: [plan.columns.count as i32, plan.rows.count as i32, s.rings.len().min(MOST_RINGS) as i32, copies],
+            trail,
+            rings,
         };
         self.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&numbers));
 

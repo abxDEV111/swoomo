@@ -17,7 +17,7 @@ fn main() -> anyhow::Result<()> {
     let t = Instant::now();
     let look = Look::new(&movie, &project.load_edit()?)?;
     println!("new settings: {:.0} ms", ms(t));
-    let size = (1280, 720);
+    let (size, length) = ((1280, 720), look.cuts().length());
     let t = Instant::now();
     let cursors = look.cursors(size);
     println!("draw {} pointers: {:.0} ms", cursors.len(), ms(t));
@@ -27,7 +27,7 @@ fn main() -> anyhow::Result<()> {
     let (mut second, mut other) = (Renderer::new(size.0, size.1, Format::Bgrx, look.cursors(size))?, movie.player());
     let mut show = |t: i64| -> anyhow::Result<f64> {
         let start = Instant::now();
-        let (frame, new) = player.show(t)?;
+        let (frame, new) = player.show(look.cuts().recording(t))?;
         renderer.draw(&look.scene(t, size), frame, new)?;
         renderer.take(&mut out)?;
         Ok(ms(start))
@@ -40,21 +40,21 @@ fn main() -> anyhow::Result<()> {
     let start = Instant::now();
     let row = 600;
     for n in 0..row {
-        let t = n * 16_666_667 % movie.length();
-        let (frame, new) = other.show(t)?;
+        let t = n * 16_666_667 % length;
+        let (frame, new) = other.show(look.cuts().recording(t))?;
         second.draw(&look.scene(t, size), frame, new)?;
         while second.is_full() {
             second.take(&mut back)?;
         }
     }
     println!("playing: {:.0} pictures a second", row as f64 / start.elapsed().as_secs_f64());
-    let frames = (movie.length() / 16_666_667).min(600);
+    let frames = (length / 16_666_667).min(600);
     report("one picture alone", (0..frames).map(|n| show(n * 16_666_667)).collect::<Result<_, _>>()?);
-    report("jump", (0..40).map(|n| show(movie.length() / 41 * (n * 17 % 41))).collect::<Result<_, _>>()?);
+    report("jump", (0..40).map(|n| show(length / 41 * (n * 17 % 41))).collect::<Result<_, _>>()?);
     let mut third = movie.player();
     report("jump, first picture", (0..40).map(|n| {
         let start = Instant::now();
-        third.approach(movie.length() / 41 * (n * 17 % 41), 1).map(|_| ms(start))
+        third.approach(length / 41 * (n * 17 % 41), 1).map(|_| ms(start))
     }).collect::<Result<_, _>>()?);
     Ok(())
 }

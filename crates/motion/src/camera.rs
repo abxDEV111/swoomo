@@ -110,12 +110,12 @@ fn inside(middle: f32, size: f32, level: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Click, Place, Smoothing, SECOND, from_clicks};
+    use crate::{Click, Manner, Place, SECOND, Stretch, from_clicks};
 
     const CANVAS: (f32, f32) = (1920.0, 1080.0);
 
     fn hidden() -> Pointer {
-        Pointer::new(&[], &[], Smoothing::Smooth, 20 * SECOND)
+        Pointer::new(&[], &[], Manner::default(), 20 * SECOND)
     }
 
     fn zoom(start: i64, end: i64, x: f32, y: f32) -> Zoom {
@@ -167,7 +167,7 @@ mod tests {
     fn z1_it_follows_the_pointer_but_ignores_small_movements() {
         let path = |to: f32| {
             let places = (0..600).map(|i| Place { t: i * SECOND / 60, x: 960.0 + (to * (i as f32 / 60.0 - 3.0) / 3.0).clamp(0.0, to), y: 540.0 }).collect();
-            Pointer::new(&[(places, 10 * SECOND)], &[], Smoothing::Smooth, 10 * SECOND)
+            Pointer::new(&[Stretch { places, end: 10 * SECOND, speed: 1.0 }], &[], Manner::default(), 10 * SECOND)
         };
         let z = [zoom(10, 90, 960.0, 540.0)];
         let x = |to| Camera::new(&z, &path(to), Style::Focused, CANVAS, 10 * SECOND).at(8 * SECOND).x;

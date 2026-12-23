@@ -5,7 +5,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- Current phase: 2, automatic zooms, the first editor and export. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
+- Current phase: 3, in three parts: the editor's tools (built), then the webcam with x264 and AGPL, then the rest. Stop after each part. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - For each check, show the command and its output. Record measurements in `docs/decisions.md`.
 - If a finding breaks the plan, stop and report it instead of working around it.
 - Never assume a desktop supports something. Ask at runtime and use the fallback in `plan.md`.
@@ -31,10 +31,11 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 - `scripts/wayland-box.sh <command>` does the same on Wayland with GNOME's window manager. It cannot record: use `swoomo-app --fake`.
 - `scripts/gnome-box.sh <command>` is the closest to a real GNOME desktop on X11: its window manager, drawn by the real graphics card.
 - `scripts/test-bar.sh` uses the recording bar like a person does, on both X11 desktops. Run it after every change to the bar.
+- `scripts/test-editor.sh` uses the editor like a person does, on both desktops, and leaves pictures in `target/editor/`. Run it after every change to the editor.
 - `scripts/sync-test.sh [seconds]` records flashes and beeps there and measures how far apart they end up in the MP4.
 - `scripts/export-speed.sh [seconds]` measures whole exports with zooms. Let the laptop rest first: it slows down after two minutes of load.
 - `swoomo-app --edit PROJECT` opens the editor. `SWOOMO_STATS=1` prints its pictures a second; `play` also starts playing.
-- `scripts/editor-sync.sh` measures sound against picture in the editor. `cargo run --release -p swoomo-export --example preview-speed -- PROJECT` measures its drawing.
+- `scripts/editor-sync.sh [x11|gnome]` measures sound against picture in the editor, with cuts. `cargo run --release -p swoomo-export --example preview-speed -- PROJECT` measures its drawing.
 - `cargo run --release -p swoomo-cursors --example sheet -- out.png` draws every cursor in every style.
 - `swoomo zooms PROJECT` lists the automatic zooms. Their rules are at the top of `crates/motion/src/zooms.rs`.
 - `cargo run --release -p recording-check -- <project>` reports missed frames, gaps and the sound's start.

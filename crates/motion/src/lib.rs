@@ -2,16 +2,17 @@
 //! (Z1), how the camera gets there (Z6), and a calm path for the pointer (C2).
 //!
 //! Everything here is plain numbers without files or pictures, so it can be
-//! tested without a screen. Times are nanoseconds in the finished video, with
-//! pauses already taken out. Positions are canvas pixels.
+//! tested without a screen. Times are nanoseconds without pauses. Zooms are
+//! found in the recording's time; paths run in that of the finished video.
+//! Positions are canvas pixels.
 
 mod camera;
 mod pointer;
 mod zooms;
 
 pub use camera::{Camera, Style, View};
-pub use pointer::{Place, Pointer, Smoothing};
-pub use zooms::{Click, Zoom, from_clicks, from_rests};
+pub use pointer::{Manner, Place, Pointer, Smoothing, Stretch, place_at};
+pub use zooms::{Click, HOLD, LEAD, Zoom, from_clicks, from_rests};
 
 /// Steps a second for all paths. They are worked out once, so jumping to a
 /// moment shows exactly what playing up to it shows.

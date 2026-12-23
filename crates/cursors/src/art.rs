@@ -94,10 +94,10 @@ fn paints(style: Style, shape: Shape) -> Paints {
         Style::Comic => {
             Paints { shadow: Shade { down: (1.7, 1.9), blur: 0.0, strength: 0.85 }, ..plain(0xFFFDF4, 0xFFE9BF, 0xFF6B4A, 0x17151F, 1.7) }
         }
-        Style::Mac if matches!(shape, Shape::Hand | Shape::Grab | Shape::Grabbing | Shape::ZoomIn | Shape::ZoomOut) => {
+        Style::Classic if matches!(shape, Shape::Hand | Shape::Grab | Shape::Grabbing | Shape::ZoomIn | Shape::ZoomOut) => {
             plain(0xFFFFFF, 0xFFFFFF, 0x111114, 0x111114, 0.95)
         }
-        Style::Mac => plain(0x111114, 0x000000, if shape == Shape::Copy { 0x2DB84D } else { 0x6B7280 }, 0xFFFFFF, 0.95),
+        Style::Classic => plain(0x111114, 0x000000, if shape == Shape::Copy { 0x2DB84D } else { 0x6B7280 }, 0xFFFFFF, 0.95),
         Style::Dark => plain(0x34343C, 0x0C0C10, 0x4F8DFF, 0xFFFFFF, 1.35),
         Style::Light | Style::Recorded => plain(0xFFFFFF, 0xEDEFF4, 0x3B82F6, 0x23252E, 1.1),
     }
@@ -178,7 +178,7 @@ fn arrow(style: Style) -> Figure {
         // Without a tail, and a little curved.
         Style::Pop => Figure::at(4.6, 4.0).area(Ink::Body, path("M 5.6 5 L 11.6 24.2 Q 12.6 26.4 13.8 24.4 L 16.9 17.6 Q 17.3 16.8 18.1 16.5 L 24.8 13.8 Q 26.9 12.7 24.8 11.8 Z")),
         // Slim, with a long straight tail.
-        Style::Mac => Figure::at(6.4, 3.6).area(Ink::Body, path("M 7.1 5 L 7.1 22.4 L 11.2 18.6 L 13.9 24.9 L 16.1 24 L 13.5 17.8 L 19 17.4 Z")),
+        Style::Classic => Figure::at(6.4, 3.6).area(Ink::Body, path("M 7.1 5 L 7.1 22.4 L 11.2 18.6 L 13.9 24.9 L 16.1 24 L 13.5 17.8 L 19 17.4 Z")),
         _ => Figure::at(5.6, 3.6).area(Ink::Body, path("M 6.4 4.8 L 6.4 23 L 10.9 19 L 14 26 L 17.2 24.6 L 14.2 17.8 L 20 17.4 Z")),
     }
 }
@@ -186,7 +186,7 @@ fn arrow(style: Style) -> Figure {
 /// Fingers from left to right as (x, top, bottom), then palm, thumb and cuff.
 fn hand(style: Style, fingers: [(f32, f32, f32); 4], thumb: &str, hot: (f32, f32)) -> Figure {
     let mut f = Figure::at(hot.0, hot.1);
-    if style != Style::Mac {
+    if style != Style::Classic {
         f = f.line(Ink::Accent, 4.2, path("M 13 27.8 L 21.6 27.8"));
     }
     f = f.line(Ink::Body, 4.4, path(thumb));
@@ -354,7 +354,7 @@ pub fn draw(shape: Shape, style: Style, scale: f32, frame: usize) -> Option<Draw
             Detail::Dark => p.outline,
             // A white sign on a white or cream pointer would be lost.
             Detail::White if f.parts.iter().any(|p| p.ink != Ink::Body) => Color::WHITE,
-            Detail::White if matches!(style, Style::Pop | Style::Dark | Style::Mac) => Color::WHITE,
+            Detail::White if matches!(style, Style::Pop | Style::Dark | Style::Classic) => Color::WHITE,
             Detail::White => p.accent,
         };
         let stroke = Stroke { width: *width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };

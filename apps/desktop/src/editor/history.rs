@@ -1,0 +1,115 @@
+//! E14. Undo and redo. It keeps earlier copies of the settings. They are
+//! small, and going back can never miss a detail.
+
+use swoomo_project::Edit;
+
+pub struct History {
+    past: Vec<Edit>,
+    /// As it was at the last finished change.
+    now: Edit,
+    future: Vec<Edit>,
+}
+
+impl History {
+    pub fn new(now: Edit) -> Self {
+        Self { past: vec![], now, future: vec![] }
+    }
+
+    /// Notices a change. While `busy`, for example during a drag, it is not
+    /// finished yet: one movement is one step.
+    pub fn note(&mut self, edit: &Edit, busy: bool) {
+        if !busy && *edit != self.now {
+            self.past.push(std::mem::replace(&mut self.now, edit.clone()));
+            self.future.clear();
+        }
+    }
+
+    pub fn can_undo(&self, edit: &Edit) -> bool {
+        !self.past.is_empty() || *edit != self.now
+    }
+
+    pub fn can_redo(&self, edit: &Edit) -> bool {
+        !self.future.is_empty() && *edit == self.now
+    }
+
+    /// Changes `edit` back. False when there is nothing left to undo.
+    pub fn undo(&mut self, edit: &mut Edit) -> bool {
+        self.note(edit, false);
+        let Some(before) = self.past.pop() else { return false };
+        self.future.push(std::mem::replace(&mut self.now, before));
+        *edit = self.now.clone();
+        true
+    }
+
+    pub fn redo(&mut self, edit: &mut Edit) -> bool {
+        self.note(edit, false);
+        let Some(after) = self.future.pop() else { return false };
+        self.past.push(std::mem::replace(&mut self.now, after));
+        *edit = self.now.clone();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swoomo_project::{Crop, Cuts, Effect, Marker};
+
+    #[test]
+    fn e14_a_thousand_changes_can_be_undone_and_redone() {
+        const LENGTH: i64 = 90_000_000_000;
+        let mut seed = 11u64;
+        let mut random = |most: i64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as i64 % most
+        };
+        let first = Edit::default();
+        let mut edit = first.clone();
+        let mut h = History::new(edit.clone());
+        let mut steps = vec![first.clone()];
+        while steps.len() <= 1000 {
+            let mut c = Cuts::new(&edit.clips, LENGTH);
+            let i = random(c.clips().len() as i64) as usize;
+            match random(12) {
+                0 | 1 => drop(c.cut(random(c.length()))),
+                2 => drop(c.remove(i)),
+                3 => c.set_speed(i, [0.5, 1.0, 2.0, 8.0][random(4) as usize]),
+                4 => c.set_end(i, random(LENGTH)),
+                5 => drop(c.bring_back(i)),
+                6 => edit.markers.push(Marker { t: random(LENGTH), name: format!("{}", random(99)) }),
+                7 => drop(edit.markers.pop()),
+                8 => edit.crop = (random(3) > 0).then(|| Crop { x: random(50) as f32 / 100.0, y: 0.1, width: 0.5, height: 0.4 }),
+                9 => edit.click.kind = [Effect::None, Effect::Circle, Effect::Ripple, Effect::Rings][random(4) as usize],
+                10 => edit.hide_idle = (random(2) > 0).then_some(random(10) as f32),
+                _ => {
+                    // A slider that is still held is not a step yet.
+                    for _ in 0..5 {
+                        edit.cursor_size = 1.0 + random(300) as f32 / 100.0;
+                        h.note(&edit, true);
+                    }
+                }
+            }
+            edit.clips = c.to_clips();
+            h.note(&edit, false);
+            if steps.last() != Some(&edit) {
+                steps.push(edit.clone());
+            }
+        }
+        for want in steps.iter().rev().skip(1) {
+            assert!(h.can_undo(&edit) && h.undo(&mut edit));
+            assert_eq!(edit, *want);
+        }
+        assert_eq!(edit, first);
+        assert!(!h.can_undo(&edit) && !h.undo(&mut edit));
+        for want in &steps[1..] {
+            assert!(h.can_redo(&edit) && h.redo(&mut edit));
+            assert_eq!(edit, *want);
+        }
+        assert!(!h.redo(&mut edit));
+        // A new change ends the way forward.
+        h.undo(&mut edit);
+        edit.auto_zoom = !edit.auto_zoom;
+        assert!(!h.redo(&mut edit) && h.undo(&mut edit));
+        assert_eq!(edit, steps[999]);
+    }
+}

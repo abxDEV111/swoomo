@@ -48,6 +48,7 @@ struct State {
     want: Option<Want>,
     quit: bool,
     movie: Option<Result<Arc<Movie>, String>>,
+    /// In recording time.
     zooms: Arc<Vec<Zoom>>,
     picture: Option<Drawn>,
     /// Which of the three the window shows.
@@ -198,7 +199,7 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
                 Drawer::Cpu(c) => c.set_cursors(look.cursors(size)),
             }
         }
-        let (frame, new, there) = player.approach(want.t, STEPS)?;
+        let (frame, new, there) = player.approach(look.cuts().recording(want.t), STEPS)?;
         fresh |= new;
         let first = going.as_ref() != Some(&want);
         going = (!there).then(|| want.clone());

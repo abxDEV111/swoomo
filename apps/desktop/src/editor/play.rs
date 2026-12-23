@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use swoomo_audio::{Audio, Playing, RATE, now_ns};
 use swoomo_export::{Mixer, Movie};
+use swoomo_project::Cuts;
 
 /// Speakers that sleep need a moment. After this, the picture goes on alone.
 const WAIT: i64 = 2_000_000_000;
@@ -32,7 +33,7 @@ impl Clock {
 }
 
 enum Order {
-    Play(u64, i64),
+    Play(u64, i64, Arc<Cuts>),
     Stop,
 }
 
@@ -59,10 +60,11 @@ impl Transport {
         lock(&self.clock).playing
     }
 
-    pub fn play(&self, from: i64) {
+    /// `cuts` say what is heard. Times are those of the video.
+    pub fn play(&self, from: i64, cuts: &Arc<Cuts>) {
         let mut c = lock(&self.clock);
         *c = Clock { number: c.number + 1, playing: true, at: from, since: None };
-        let _ = self.send.send(Order::Play(c.number, from));
+        let _ = self.send.send(Order::Play(c.number, from, cuts.clone()));
     }
 
     pub fn pause(&self) {
@@ -80,8 +82,8 @@ impl Transport {
     }
 }
 
-fn start(movie: &Movie, audio: &mut Option<Audio>, from: i64) -> anyhow::Result<Option<Playing>> {
-    let Some(mut mixer) = Mixer::open(movie, from)? else { return Ok(None) };
+fn start(movie: &Movie, audio: &mut Option<Audio>, cuts: &Cuts, from: i64) -> anyhow::Result<Option<Playing>> {
+    let Some(mut mixer) = Mixer::open(movie, cuts, from)? else { return Ok(None) };
     let a = match audio.take() {
         Some(a) => a,
         None => Audio::connect()?,
@@ -104,10 +106,10 @@ fn run(movie: &Movie, clock: &Mutex<Clock>, inbox: &Receiver<Order>) {
             }
         };
         match order {
-            Ok(Order::Play(n, from)) => {
+            Ok(Order::Play(n, from, cuts)) => {
                 drop(now.take());
                 let begun = now_ns();
-                let sound = start(movie, &mut audio, from).or_else(|_| start(movie, &mut audio, from));
+                let sound = start(movie, &mut audio, &cuts, from).or_else(|_| start(movie, &mut audio, &cuts, from));
                 now = sound.ok().flatten().map(|p| (n, begun, p));
                 if now.is_none() {
                     follow(clock, n, now_ns());

@@ -1,0 +1,289 @@
+//! The row of tools above the timeline, and the keys for all of them.
+
+use super::Editor;
+use super::crop::Cropping;
+use super::timeline::{Chosen, clock};
+use crate::theme::{self, BG, DIM, Icon, LINE, PANEL, dim, icon_button, tool};
+use eframe::egui::{self, Key, Modifiers, RichText, Stroke, Ui, vec2};
+use swoomo_project::{Cuts, Marker};
+
+/// Below this width, the tools show no names.
+const WIDE: f32 = 960.0;
+const FRAME: i64 = 16_666_667;
+const SECOND: i64 = 1_000_000_000;
+/// The speeds that [ and ] go through.
+const SPEEDS: [f32; 9] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0];
+
+/// For the list of keys.
+const KEYS: [(&str, &str); 18] = [
+    ("Space or K", "Play and pause"),
+    ("← and →", "One second back and on"),
+    (", and .", "One picture back and on"),
+    ("↑ and ↓", "The cut or marker before and after"),
+    ("Home and End", "Start and end"),
+    ("C", "Cut at the white line"),
+    ("S", "Scissors: cut where you click"),
+    ("X or Delete", "Delete the segment or marker"),
+    ("[ and ]", "Segment slower and faster"),
+    ("M", "Set or remove a marker at the white line"),
+    ("+ and −", "See the timeline closer and wider"),
+    ("F", "See the whole timeline"),
+    ("Mouse wheel", "Move along the timeline, with Ctrl closer"),
+    ("Alt while pulling", "Do not snap to cuts and markers"),
+    ("Ctrl+Z", "Undo"),
+    ("Ctrl+Shift+Z", "Redo"),
+    ("Esc", "Put the scissors away, choose nothing"),
+    ("Ctrl+/", "This list"),
+];
+
+impl Editor {
+    /// The segment that a key means: the chosen one, or the one under the
+    /// white line.
+    fn meant(&self) -> Option<(usize, Cuts)> {
+        let o = self.open.as_ref()?;
+        let i = match self.timeline.chosen {
+            Some(Chosen::Clip(i)) if i < o.cuts.clips().len() => i,
+            _ => o.cuts.at(o.transport.now()),
+        };
+        Some((i, (*o.cuts).clone()))
+    }
+
+    pub(super) fn cut_at(&mut self, t: i64) {
+        let Some(o) = &self.open else { return };
+        let mut c = (*o.cuts).clone();
+        if c.cut(t) {
+            self.timeline.chosen = None;
+            self.set_cuts(c);
+        }
+    }
+
+    fn delete_chosen(&mut self) {
+        if let Some(Chosen::Marker(i)) = self.timeline.chosen.take_if(|c| matches!(c, Chosen::Marker(_))) {
+            if i < self.edit.markers.len() {
+                self.edit.markers.remove(i);
+            }
+            return;
+        }
+        let Some((i, mut c)) = self.meant() else { return };
+        if c.remove(i) {
+            self.timeline.chosen = None;
+            self.set_cuts(c);
+        } else {
+            self.message = Some("This is the only segment left. Cut it first, then delete a part of it.".into());
+        }
+    }
+
+    fn other_speed(&mut self, faster: bool) {
+        let Some((i, mut c)) = self.meant() else { return };
+        let now = c.clips()[i].speed;
+        let to = if faster { SPEEDS.into_iter().find(|s| *s > now + 0.01) } else { SPEEDS.into_iter().rev().find(|s| *s < now - 0.01) };
+        if let Some(to) = to {
+            c.set_speed(i, to);
+            self.set_cuts(c);
+        }
+    }
+
+    /// Sets a marker at the white line, or takes away the one there.
+    fn marker(&mut self, name_it: bool) {
+        let Some(o) = &mut self.open else { return };
+        let t = o.cuts.recording(o.transport.now().min(o.cuts.length() - 1));
+        let all = &mut self.edit.markers;
+        if let Some(i) = all.iter().position(|m| (m.t - t).abs() < FRAME) {
+            all.remove(i);
+            self.timeline.chosen = None;
+            return;
+        }
+        let i = all.partition_point(|m| m.t < t);
+        all.insert(i, Marker { t, name: String::new() });
+        self.timeline.chosen = Some(Chosen::Marker(i));
+        if name_it {
+            o.panel.name_marker(i);
+        }
+    }
+
+    fn crop(&mut self) {
+        let Some(o) = &self.open else { return };
+        o.transport.pause();
+        self.timeline.scissors = false;
+        self.cropping = Some(Cropping::new(self.edit.crop));
+    }
+
+    fn step(&mut self, back: bool) {
+        if if back { self.history.undo(&mut self.edit) } else { self.history.redo(&mut self.edit) } {
+            self.timeline.chosen = None;
+            if let Some(cuts) = self.open.as_ref().map(|o| o.movie.cuts(&self.edit)) {
+                self.set_cuts(cuts);
+            }
+        }
+    }
+
+    /// Goes to the cut or marker before or after the white line.
+    fn next_edge(&self, back: bool) {
+        let Some(o) = &self.open else { return };
+        let (now, c) = (o.transport.now(), &o.cuts);
+        let all = (0..c.clips().len()).map(|i| c.place(i).end).chain([0]).chain(self.edit.markers.iter().filter_map(|m| c.video(m.t)));
+        let to = if back { all.filter(|t| *t < now - 1_000_000).max() } else { all.filter(|t| *t > now + 1_000_000).min() };
+        if let Some(t) = to {
+            self.jump(t);
+        }
+    }
+
+    pub(super) fn keys(&mut self, ctx: &egui::Context) {
+        if self.export.is_open() || self.deleting || self.help || ctx.text_edit_focused() {
+            return;
+        }
+        let with = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        // The longer one first: Ctrl+Z also matches while Shift is held.
+        if with(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || with(Modifiers::COMMAND, Key::Y) {
+            self.step(false);
+        }
+        if with(Modifiers::COMMAND, Key::Z) {
+            self.step(true);
+        }
+        if with(Modifiers::COMMAND, Key::Slash) {
+            self.help = true;
+        }
+        let pressed = |k: Key| with(Modifiers::NONE, k);
+        // Before any button that has the focus gets it.
+        if pressed(Key::Space) || pressed(Key::K) {
+            self.play_or_pause();
+        }
+        let Some((now, length)) = self.open.as_ref().map(|o| (o.transport.now(), o.cuts.length())) else { return };
+        for (key, by) in [(Key::ArrowLeft, -SECOND), (Key::ArrowRight, SECOND), (Key::Comma, -FRAME), (Key::Period, FRAME)] {
+            if pressed(key) {
+                self.jump(now + by);
+            }
+        }
+        for (key, back) in [(Key::ArrowUp, true), (Key::ArrowDown, false)] {
+            if pressed(key) {
+                self.next_edge(back);
+            }
+        }
+        if pressed(Key::Home) {
+            self.jump(0);
+        }
+        if pressed(Key::End)
+            && let Some(o) = &self.open
+        {
+            o.transport.stop(length);
+        }
+        // The rest changes the timeline, which the crop tool hides.
+        if self.cropping.is_some() {
+            return;
+        }
+        if pressed(Key::C) {
+            self.cut_at(now);
+        }
+        if pressed(Key::S) {
+            self.timeline.scissors = !self.timeline.scissors;
+        }
+        if pressed(Key::Delete) || pressed(Key::Backspace) || pressed(Key::X) {
+            self.delete_chosen();
+        }
+        if pressed(Key::M) {
+            self.marker(false);
+        }
+        for (key, faster) in [(Key::OpenBracket, false), (Key::CloseBracket, true)] {
+            if pressed(key) {
+                self.other_speed(faster);
+            }
+        }
+        let close = self.timeline.closeness(length);
+        // Plus needs Shift on many keyboards, and has its own key on some.
+        if pressed(Key::Plus) || with(Modifiers::SHIFT, Key::Plus) || pressed(Key::Equals) || with(Modifiers::SHIFT, Key::Equals) {
+            self.timeline.set_closeness(close + 0.12, length, now);
+        }
+        if pressed(Key::Minus) {
+            self.timeline.set_closeness(close - 0.12, length, now);
+        }
+        if pressed(Key::F) {
+            self.timeline.set_closeness(0.0, length, now);
+        }
+        if pressed(Key::Escape) {
+            (self.timeline.scissors, self.timeline.chosen) = (false, None);
+        }
+    }
+
+    pub(super) fn tools(&mut self, ui: &mut Ui, playing: bool) {
+        let Some((now, length, several)) = self.open.as_ref().map(|o| (o.transport.now(), o.cuts.length(), o.cuts.clips().len() > 1)) else { return };
+        let wide = ui.available_width() >= WIDE;
+        let split = |ui: &mut Ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(9.0, 20.0), egui::Sense::hover());
+            ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, LINE));
+        };
+        ui.horizontal(|ui| {
+            ui.set_height(32.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if icon_button(ui, if playing { Icon::Pause } else { Icon::Play }, if playing { "Pause (Space)" } else { "Play (Space)" }).clicked() {
+                self.play_or_pause();
+            }
+            ui.label(RichText::new(clock(now.min(length))).monospace().size(14.0));
+            ui.label(RichText::new(format!("/ {}", clock(length))).monospace().size(14.0).color(DIM));
+            split(ui);
+            for (icon, name, on, back) in [
+                (Icon::Undo, "Undo (Ctrl+Z)", self.history.can_undo(&self.edit), true),
+                (Icon::Redo, "Redo (Ctrl+Shift+Z)", self.history.can_redo(&self.edit), false),
+            ] {
+                if ui.add_enabled_ui(on, |ui| icon_button(ui, icon, name)).inner.clicked() {
+                    self.step(back);
+                }
+            }
+            split(ui);
+            if tool(ui, Icon::Split, "Cut", "Cut at the white line (C)", false, wide).clicked() {
+                self.cut_at(now);
+            }
+            if tool(ui, Icon::Scissors, "Scissors", "Cut where you click (S)", self.timeline.scissors, wide).clicked() {
+                self.timeline.scissors = !self.timeline.scissors;
+            }
+            let can = several || matches!(self.timeline.chosen, Some(Chosen::Marker(_)));
+            if ui.add_enabled_ui(can, |ui| tool(ui, Icon::Bin, "Delete", "Delete the segment or marker, and close the gap (X)", false, wide)).inner.clicked() {
+                self.delete_chosen();
+            }
+            split(ui);
+            if tool(ui, Icon::Flag, "Marker", "Set a marker at the white line (M)", false, wide).clicked() {
+                self.marker(true);
+            }
+            if tool(ui, Icon::Crop, "Crop", "Hide the edges of the picture", self.edit.crop.is_some(), wide).clicked() {
+                self.crop();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if icon_button(ui, Icon::Keys, "All keys (Ctrl+/)").clicked() {
+                    self.help = true;
+                }
+                let mut close = self.timeline.closeness(length);
+                if icon_button(ui, Icon::Plus, "Closer (+)").clicked() {
+                    close += 0.12;
+                }
+                ui.spacing_mut().slider_width = if wide { 90.0 } else { 56.0 };
+                let r = ui.add(egui::Slider::new(&mut close, 0.0..=1.0).show_value(false));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "How close the timeline looks"));
+                if icon_button(ui, Icon::Minus, "Wider (−)").clicked() {
+                    close -= 0.12;
+                }
+                if close != self.timeline.closeness(length) {
+                    self.timeline.set_closeness(close, length, now);
+                }
+            });
+        });
+    }
+}
+
+/// The list of keys. Returns true when it should close.
+pub fn help(ctx: &egui::Context) -> bool {
+    let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(14.0).inner_margin(20.0);
+    let m = egui::Modal::new(egui::Id::unique("keys")).frame(frame).show(ctx, |ui| {
+        theme::title(ui, "Keys");
+        ui.add_space(4.0);
+        egui::Grid::new("keys").num_columns(2).spacing(vec2(18.0, 7.0)).show(ui, |ui| {
+            for (key, what) in KEYS {
+                egui::Frame::new().fill(BG).corner_radius(5.0).inner_margin(egui::Margin::symmetric(7, 2)).show(ui, |ui| ui.label(RichText::new(key).size(12.5)));
+                ui.label(dim(what));
+                ui.end_row();
+            }
+        });
+        ui.add_space(6.0);
+        ui.button("Close").clicked()
+    });
+    m.should_close() || m.inner
+}
