@@ -1,0 +1,260 @@
+//! Z3, L5. The rows with bars in them: zooms, camera parts and sounds.
+
+use super::super::camera;
+use super::super::chosen::Thing;
+use super::{Act, Lane, Now, Timeline, Track, clock, grips, id, snap, spans, times};
+use crate::icons::{Icon, icon};
+use crate::theme::{colors, medium, mix, named, pulled};
+use crate::words::editor as w;
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use std::ops::Range;
+use swoomo_project::{CameraLook, View, ZoomPart};
+
+const CORNERS: f32 = 7.0;
+
+/// How a bar stands out.
+#[derive(Clone, Copy, Default)]
+struct State {
+    chosen: bool,
+    lit: bool,
+    /// Its row is hidden.
+    faint: bool,
+}
+
+/// A bar in the colour of its row. Returns the colours for text and icon.
+fn bar(p: &Painter, r: Rect, color: Color32, s: State) -> (Color32, Color32) {
+    let c = colors();
+    let (ground, edge) = c.bar(color);
+    let faint = |v: Color32, k: f32| if s.faint { mix(c.row, v, k) } else { v };
+    let ground = if s.lit { mix(ground, color, 0.14) } else { ground };
+    p.rect(r, CORNERS, faint(ground, 0.35), Stroke::new(1.0, faint(edge, 0.35)), StrokeKind::Inside);
+    if s.chosen {
+        p.rect_stroke(r, CORNERS, Stroke::new(2.0, c.ink), StrokeKind::Inside);
+    }
+    if s.faint { (c.dim, c.dim) } else { (c.text, mix(color, c.ink, 0.2)) }
+}
+
+/// Text after an icon, as far as there is room for them.
+fn label(p: &Painter, seen: Rect, room: f32, text: &str, (ink, tint): (Color32, Color32), draw: impl Fn(egui::Pos2, Color32), width: f32) {
+    let text = p.layout_no_wrap(text.into(), medium(11.5), ink);
+    let left = seen.left() + room;
+    if seen.width() > room * 2.0 + width + 6.0 + text.size().x {
+        draw(pos2(left + width / 2.0, seen.center().y), tint);
+        p.galley(pos2(left + width + 6.0, seen.center().y - text.size().y / 2.0), text, ink);
+    } else if seen.width() > width + 8.0 {
+        draw(seen.center(), tint);
+    }
+}
+
+/// Where a sound plays. Its waves come with step 3 of the plan.
+pub fn sound(ui: &Ui, lane: Lane, row: Rect, n: &Now) {
+    let (c, p, off) = (colors(), ui.painter(), lane.of(&n.g.rows).hidden);
+    for (i, clip) in n.g.cuts.clips().iter().enumerate() {
+        let place = n.g.cuts.place(i);
+        let r = Rect::from_x_y_ranges(n.s.x(place.start)..=n.s.x(place.end), row.y_range());
+        let r = r.shrink2(vec2(1.0_f32.min(r.width() / 4.0), 0.0));
+        if !r.intersects(ui.clip_rect()) {
+            continue;
+        }
+        // Faster than this, nothing can be understood, so it is left out.
+        let silent = off || clip.speed > 4.0;
+        p.rect_filled(r, CORNERS, mix(c.panel, lane.color(), if silent { 0.05 } else { 0.13 }));
+        if r.width() > 16.0 {
+            p.hline(r.x_range().shrink(8.0), r.center().y, Stroke::new(2.0, if silent { c.track } else { mix(c.panel, lane.color(), 0.6) }));
+        }
+    }
+    if off {
+        let at = pos2(n.s.line.left().max(ui.clip_rect().left()) + 8.0, row.center().y);
+        let text = p.layout_no_wrap(w().muted.into(), medium(11.0), c.dim);
+        p.rect_filled(Rect::from_min_size(at - vec2(0.0, text.size().y / 2.0), text.size()).expand2(vec2(6.0, 1.0)), 4.0, c.row);
+        p.galley(at - vec2(0.0, text.size().y / 2.0), text, c.dim);
+    }
+}
+
+impl Timeline {
+    /// Z3. The zooms, and a free place for a new one under the mouse.
+    pub(super) fn zooms(&mut self, ui: &Ui, row: Rect, n: &Now) -> Option<Act> {
+        let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
+        let whole = g.cuts.length();
+        let locked = g.locked(Lane::Zoom);
+        let line = row.intersect(s.line.expand2(vec2(4.0, 0.0)));
+        let block = |r: &Range<i64>| Rect::from_x_y_ranges(s.x(r.start) + 0.5..=s.x(r.end) - 0.5, row.y_range());
+        let mut act = None;
+        if !self.scissors {
+            let r = ui.interact(line, id("zoom row"), if locked { Sense::hover() } else { Sense::click() });
+            named(&r, w().zoom_row, None);
+            let keys = ui.input(|i| i.modifiers.command || i.modifiers.shift || i.pointer.is_decidedly_dragging());
+            if !locked && let Some(at) = r.interact_pointer_pos().or(r.hover_pos()).filter(|_| r.hovered() && !keys) {
+                let t = s.t(at.x).clamp(0, whole - 1);
+                if let Some(new) = g.zooms.free(t, 0, whole) {
+                    let b = block(&new);
+                    p.rect(b, CORNERS, c.zoom.gamma_multiply(0.1), Stroke::new(1.0, c.zoom.gamma_multiply(0.5)), StrokeKind::Inside);
+                    icon(p, Icon::Plus, b.intersect(line).center(), 14.0, c.zoom);
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    if r.clicked() {
+                        act = Some(Act::AddZoom(t));
+                    }
+                }
+            }
+        }
+        let near = |t: i64| n.near(t, [g.now, whole].into_iter());
+        let mut busy = false;
+        for (k, (i, place)) in g.zooms.shown.iter().enumerate() {
+            let (b, z) = (block(place), &g.zooms.all[*i]);
+            if !b.intersects(ui.clip_rect()) {
+                continue;
+            }
+            let chosen = self.chosen.has(Thing::Zoom(*i));
+            let mut lit = chosen;
+            // What is pulled, and where to.
+            let mut to = None;
+            if !self.scissors {
+                let r = ui.interact(b, id(("zoom", k)), if locked { Sense::hover() } else { Sense::click_and_drag() });
+                named(&r, &(w().zoom_say)(k + 1, &clock(place.start), &times((z.level * 10.0).round() / 10.0)), Some(chosen));
+                lit |= !locked && (r.hovered() || r.dragged() || r.has_focus());
+                if r.clicked() && self.choose(ui, g, Thing::Zoom(*i)) {
+                    act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
+                }
+                if r.drag_started() {
+                    self.held = Some(g.zooms.clone());
+                }
+                busy |= r.dragged();
+                if let (Some(at), Some(held)) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held) {
+                    let (long, room) = (held.shown[k].1.end - held.shown[k].1.start, held.room(k, whole));
+                    let t = s.t(at.x);
+                    // Either end can snap, the nearer one wins.
+                    let by = [near(t).map(|v| v - t), near(t + long).map(|v| v - t - long)].into_iter().flatten().min_by_key(|v| v.abs()).unwrap_or(0);
+                    let start = (t + by).clamp(room.start, room.end - long);
+                    to = Some((start..start + long, true));
+                }
+                if !locked {
+                    r.on_hover_cursor(CursorIcon::Grab);
+                }
+                let width = 9.0f32.min(b.width() / 4.0);
+                for start in [true, false].into_iter().filter(|_| !locked) {
+                    let x = if start { b.left() + width / 2.0 } else { b.right() - width / 2.0 };
+                    let grip = Rect::from_center_size(pos2(x, b.center().y), vec2(width, b.height()));
+                    if !grip.intersects(ui.clip_rect()) {
+                        continue;
+                    }
+                    let r = ui.interact(grip, id(("zoom end", k, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                    let name = if start { (w().zoom_start)(k + 1) } else { (w().zoom_end)(k + 1) };
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
+                    lit |= r.hovered() || r.dragged();
+                    if r.drag_started() {
+                        self.held = Some(g.zooms.clone());
+                    }
+                    busy |= r.dragged();
+                    if let (Some(at), Some(held)) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held) {
+                        let (was, room, t) = (held.shown[k].1.clone(), held.room(k, whole), s.t(at.x));
+                        let t = near(t).unwrap_or(t);
+                        let least = ZoomPart::LEAST.min(was.end - was.start);
+                        to = Some(if start { (t.clamp(room.start, was.end - least)..was.end, true) } else { (was.start..t.clamp(was.start + least, room.end), false) });
+                    }
+                }
+            }
+            if let (Some((to, starts)), Some(held)) = (to, &self.held) {
+                let (all, now) = held.moved(k, &to, g.cuts);
+                self.chosen.set(Thing::Zoom(now));
+                act = Some(Act::Zooms(all, starts.then_some(now)));
+            }
+            let ink = bar(p, b, c.zoom, State { chosen, lit, faint: g.rows.zoom.hidden });
+            if lit {
+                grips(p, b, 12.0, c.ink);
+            }
+            let seen = b.intersect(ui.clip_rect());
+            let mut text = times((z.level * 10.0).round() / 10.0);
+            if z.stay && seen.width() > 110.0 {
+                text = format!("{text} · {}", w().stays);
+            }
+            label(p, seen, if lit { 12.0 } else { 9.0 }, &text, ink, |at, c| icon(p, Icon::Zoom, at, 14.0, c), 14.0);
+        }
+        if !busy {
+            self.held = None;
+        }
+        if g.zooms.shown.is_empty() {
+            let hidden = !g.zooms.auto && g.automatic;
+            let text = if locked { w().no_zooms_locked } else if hidden { w().zooms_hidden } else { w().no_zooms };
+            let text = crate::theme::cut_off(ui, text, FontId::proportional(11.5), c.dim, line.width() - 20.0);
+            p.galley(line.left_center() + vec2(12.0, -text.size().y / 2.0), text, c.dim);
+        }
+        act
+    }
+
+    /// L5. What the camera shows, from when to when.
+    pub(super) fn parts(&mut self, ui: &Ui, row: Rect, n: &Now, track: &Track) -> Option<Act> {
+        let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
+        let locked = g.locked(Lane::Camera);
+        let mut act = None;
+        let all = spans(track.parts, g.cuts);
+        for (i, span) in &all {
+            let view = track.parts[*i].view;
+            let block = Rect::from_x_y_ranges(s.x(span.start)..=s.x(span.end), row.y_range());
+            let block = block.shrink2(vec2(1.0_f32.min(block.width() / 4.0), 0.0));
+            if !block.intersects(ui.clip_rect()) {
+                continue;
+            }
+            let chosen = self.chosen.has(Thing::Part(*i));
+            let mut lit = chosen;
+            if !self.scissors {
+                let r = ui.interact(block, id(("part", *i, span.start)), if locked { Sense::hover() } else { Sense::click() });
+                named(&r, &(w().part_say)(i + 1, &clock(span.start), camera::name(view)), Some(chosen));
+                lit |= !locked && (r.hovered() || r.has_focus());
+                if r.clicked() {
+                    self.strip = Lane::Camera;
+                    if self.choose(ui, g, Thing::Part(*i)) {
+                        act = Some(n.show(r.interact_pointer_pos().unwrap_or(block.center())));
+                    }
+                }
+            }
+            let hidden = view == View::Screen;
+            let faint = g.rows.camera.hidden || hidden;
+            let ink = bar(p, block, c.camera, State { chosen, lit, faint });
+            let seen = block.intersect(ui.clip_rect());
+            label(p, seen, 10.0, if hidden { w().camera_hidden } else { camera::name(view) }, ink, |at, c| camera::pictogram(p, at, view, c), 22.0);
+        }
+        // Where the camera was not on, only the screen can show.
+        for (k, clip) in g.cuts.clips().iter().enumerate() {
+            let mut from = clip.start;
+            let ends = track.filmed.iter().map(|f| (f.start, f.end)).chain([(clip.end, clip.end)]);
+            for (a, b) in ends {
+                let to = a.min(clip.end);
+                if to > from {
+                    let gap = Rect::from_x_y_ranges(s.x(g.cuts.video_in(k, from))..=s.x(g.cuts.video_in(k, to)), row.y_range());
+                    p.rect_filled(gap, 3.0, c.ground.gamma_multiply(0.88));
+                    if gap.intersect(ui.clip_rect()).width() > 80.0 {
+                        p.text(gap.intersect(ui.clip_rect()).center(), Align2::CENTER_CENTER, w().no_camera, FontId::proportional(11.0), c.dim);
+                    }
+                }
+                from = from.max(b);
+            }
+        }
+        if self.scissors || locked {
+            return act;
+        }
+        // The borders between them, above everything else.
+        for (k, two) in all.windows(2).enumerate() {
+            let (i, t) = (two[1].0, two[1].1.start);
+            let x = s.x(t);
+            // A border that was cut away is not at its own moment any more.
+            if i == 0 || g.cuts.video(track.parts[i].start) != Some(t) || !row.x_range().contains(x) {
+                continue;
+            }
+            let grip = Rect::from_center_size(pos2(x, row.center().y), vec2(10.0, row.height()));
+            let r = ui.interact(grip, id(("border", k)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, w().part_border));
+            if r.hovered() || r.dragged() {
+                p.rect_filled(grip.shrink2(vec2(3.0, 1.0)), 2.0, c.accent);
+            }
+            if let Some(at) = pulled(&r, pos2(x, 0.0)) {
+                let to = s.t(at.x);
+                let goals = (0..g.cuts.clips().len()).map(|i| g.cuts.place(i).start).chain(g.markers.iter().filter_map(|m| g.cuts.video(m.t))).chain([g.now]);
+                let to = if n.snapping { snap(s, to, goals).unwrap_or(to) } else { to };
+                // Not past the parts that show beside it.
+                let (least, most) = (two[0].1.start + CameraLook::LEAST, two[1].1.end - CameraLook::LEAST);
+                act = Some(Act::Part { before: two[0].0, i, to: g.cuts.recording(to.min(most).max(least)) });
+            }
+        }
+        act
+    }
+}

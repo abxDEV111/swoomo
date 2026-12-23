@@ -70,7 +70,7 @@ pub fn export(project: &Project, edit: &Edit, settings: &Settings, out: &Path, m
     // cancelled export never leaves half a video.
     let work = Work::new(project)?;
     let (video, sound, done) = (work.0.join("video.mkv"), work.0.join("sound.wav"), work.0.join("done.mp4"));
-    let has_sound = sound::mix(&movie, look.cuts(), &sound)?;
+    let has_sound = sound::mix(&movie, look.cuts(), &edit.rows, &sound)?;
     let sound = has_sound.then_some(sound.as_path());
     let mut job = Job {
         movie: &movie,
@@ -184,7 +184,7 @@ pub fn estimate(movie: &Movie, edit: &Edit, settings: &Settings, go_on: &dyn Fn(
     // A whole picture is much larger than a change, and comes every 2 seconds.
     let whole = (all / f64::from(settings.fps * 2)).ceil();
     let video = keys.0 as f64 / f64::from(keys.1.max(1)) * whole + rest as f64 / f64::from((frames - keys.1).max(1)) * (all - whole).max(0.0);
-    let sound = if Mixer::open(movie, look.cuts(), 0)?.is_some() { length as f64 / 1e9 * 24_000.0 } else { 0.0 };
+    let sound = if Mixer::open(movie, look.cuts(), &edit.rows, 0)?.is_some() { length as f64 / 1e9 * 24_000.0 } else { 0.0 };
     Ok(Some(Estimate { bytes: (video + sound) as u64, seconds: time * all / f64::from(frames.max(1)) }))
 }
 

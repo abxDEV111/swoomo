@@ -5,7 +5,7 @@ use crate::Movie;
 use crate::stretch::Stretcher;
 use std::path::Path;
 use swoomo_audio::{RATE, WavReader, WavWriter};
-use swoomo_project::{Cuts, Event, Track};
+use swoomo_project::{Cuts, Event, Rows, Track};
 
 /// Samples handled at once.
 const BLOCK: usize = 4800;
@@ -193,14 +193,14 @@ fn sample(t: i64) -> u64 {
 }
 
 impl Tape {
-    /// None when nothing was recorded but pictures.
-    fn open(movie: &Movie) -> anyhow::Result<Option<Self>> {
+    /// None if there is nothing to hear.
+    fn open(movie: &Movie, rows: &Rows) -> anyhow::Result<Option<Self>> {
         let mut parts = vec![];
         for (index, span) in movie.spans.iter().enumerate() {
             let s = &span.section;
             let mut sources = vec![];
             for (track, name) in [(Track::Microphone, &s.microphone), (Track::System, &s.system)] {
-                let Some(name) = name else { continue };
+                let Some(name) = name.as_ref().filter(|_| !rows.sound(track).hidden) else { continue };
                 let readings: Vec<(f64, f64)> = movie
                     .events
                     .iter()
@@ -265,9 +265,9 @@ struct Piece {
 }
 
 impl Mixer {
-    /// None when nothing was recorded but pictures.
-    pub fn open(movie: &Movie, cuts: &Cuts, from: i64) -> anyhow::Result<Option<Self>> {
-        let Some(tape) = Tape::open(movie)? else { return Ok(None) };
+    /// None when nothing was recorded but pictures, or all of it is muted.
+    pub fn open(movie: &Movie, cuts: &Cuts, rows: &Rows, from: i64) -> anyhow::Result<Option<Self>> {
+        let Some(tape) = Tape::open(movie, rows)? else { return Ok(None) };
         let clips = cuts.clips().iter().enumerate().map(|(i, c)| {
             let place = cuts.place(i);
             Piece {
@@ -330,8 +330,8 @@ impl Mixer {
 }
 
 /// Writes the sound of the whole video. Returns false when there is none.
-pub fn mix(movie: &Movie, cuts: &Cuts, out: &Path) -> anyhow::Result<bool> {
-    let Some(mut mixer) = Mixer::open(movie, cuts, 0)? else { return Ok(false) };
+pub fn mix(movie: &Movie, cuts: &Cuts, rows: &Rows, out: &Path) -> anyhow::Result<bool> {
+    let Some(mut mixer) = Mixer::open(movie, cuts, rows, 0)? else { return Ok(false) };
     let mut file = WavWriter::create(out, 2, RATE)?;
     let mut block = vec![0; BLOCK * 2];
     loop {

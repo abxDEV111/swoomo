@@ -2,26 +2,42 @@
 # Uses the editor like a person does, with a made-up pointer and keyboard on
 # invisible desktops: a simple one, and GNOME's window manager with the
 # graphics card. What counts is what the editor saves in project.json.
-# A second recording has a camera. Needs `cargo build --release --workspace`
-# first. Takes about a minute and a half.
-# With SWOOMO_PLACES the editor writes down where every control is, so `press`
-# finds them by name.
+# The simple one has a usual window and dark colours, GNOME the smallest window
+# and light ones. SWAP=1 is the other way round.
+# Needs `cargo build --release --workspace` first. Takes about four minutes.
+# scripts/test-editor.sh x11-zooms gnome-zooms runs only these parts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
-  failed=0; jobs=()
-  for box in x11 gnome; do for part in tools camera zooms several; do
-    scripts/$box-box.sh "$0" $box $part >$logs/$box-$part.log 2>&1 & jobs+=($!)
-  done; done
-  for j in "${jobs[@]}"; do wait "$j" || failed=1; done
-  for l in {x11,gnome}-{tools,camera,zooms,several}; do echo "$l: $(grep -c '^ok' $logs/$l.log) passed"; grep '^WRONG' $logs/$l.log || true; done
-  [ $failed = 0 ] || echo "see $logs/"
+  jobs=("$@"); failed=0
+  if [ $# = 0 ]; then
+    for part in tools camera zooms several design settings; do jobs+=(x11-$part gnome-$part); done
+    jobs+=(x11-screen x11-small x11-middle x11-large)
+  fi
+  for j in "${jobs[@]}"; do
+    # Eight at once are what this laptop can do.
+    while [ "$(jobs -rp | wc -l)" -ge 8 ]; do wait -n || true; done
+    case $j in *-middle) screen=2000x2050 scale=1 ;; *-large) screen=3860x2220 scale=2 ;; *-screen) screen=1024x600 scale=1 ;; *) screen=1920x1080 scale=1 ;; esac
+    SCREEN=$screen WINIT_X11_SCALE_FACTOR=$scale scripts/"${j%-*}"-box.sh "$0" "${j%-*}" "${j#*-}" >"$logs/$j.log" 2>&1 &
+  done
+  wait
+  for j in "${jobs[@]}"; do
+    echo "$j: $(grep -c '^ok' "$logs/$j.log") passed"
+    grep '^WRONG' "$logs/$j.log" || true
+    tail -1 "$logs/$j.log" | grep -q '^finished$' || { echo "$j has failed, see $logs/$j.log"; failed=1; }
+  done
   exit $failed
 fi
 
-app=; home=$(mktemp -d); trap 'kill $app 2>/dev/null; rm -rf "$home"' EXIT
+look=$1 part=$2
+small=0; [ "$look" != gnome ] || small=1; [ -z "${SWAP:-}" ] || small=$((1 - small))
+if [ $small = 1 ]; then W=720 H=480 theme=light; else W=1280 H=860 theme=dark; fi
+app= bar=; home=$(mktemp -d); trap 'kill $app $bar 2>/dev/null; rm -rf "$home"' EXIT
 export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME
+settings=$home/.config/swoomo/settings.json
+mkdir -p "${settings%/*}"; echo "{\"theme\":\"$theme\"}" >"$settings"
+
 wrong=0
 is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1: $2 instead of $3"; wrong=1; fi; }
 # Waits until project.json says so: what, an expression for `get`, its value.
@@ -32,42 +48,42 @@ saved() {
 }
 x() { docker exec "$BOX" xdotool "$@"; }
 # The simple desktop also gives pictures, to look at afterwards.
-shot() { [ "$1" != gnome ] || return 0; if [ "$look" = x11 ]; then ffmpeg -v error -y -f x11grab -video_size 1920x1080 -i "$DISPLAY" -frames:v 1 "target/editor/$1.png"; fi; }
-look=$1 part=$2
+shot() { if [ "$look" = x11 ]; then ffmpeg -v error -y -f x11grab -video_size "${SCREEN:-1920x1080}" -i "$DISPLAY" -frames:v 1 "target/editor/$1.png" 2>/dev/null || true; fi; }
 
-if [ $part = camera ]; then what=(--camera --seconds 8); else what=(--seconds 12); fi
-target/release/swoomo record --fake --system "${what[@]}" --name demo --folder "$home" >"$home/log" 2>&1
-p=$home/demo.swoomo
-target/release/swoomo-app --edit "$p" >>"$home/log" 2>&1 & app=$!
-sleep 3; w=$(x search --onlyvisible --name Swoomo | tail -1)
-x windowfocus --sync "$w" 2>/dev/null || true
+# The names and places of all controls. The numbers count from the window's corner.
+places() { python3 scripts/places.py "$home/places" "$@"; }
+area() { places area "$@"; }
+count() { places count "$1"; }
+# Where a second of a video of this length stands.
+s() { places second "$1" "$2"; }
+# Where the middle of a control is. The wheel turns until it can be seen.
+spot() {
+  local X Y turns
+  for _ in $(seq 12); do
+    read -r X Y turns < <(places spot "$@")
+    [ "$turns" != 0 ] || break
+    x mousemove --window "$w" "$X" "$Y" sleep .05 click --repeat "${turns#-}" --delay 20 "$([ "$turns" -gt 0 ] && echo 5 || echo 4)" sleep .3
+  done
+  [ "$X $Y" != "0 0" ] || echo "WRONG there is no \"$1\" now" >&2
+  echo "$X" "$Y"
+}
+high() { spot "$1" | cut -d' ' -f2; }
 
-# Everything is counted from the window's corner. The row of segments goes from
-# 28 to 1252, and is 777 down.
 # One command for a whole movement: starting many is slow and uneven.
 at() { x mousemove --window "$w" "$1" "$2" sleep .1; }
 click() { x mousemove --window "$w" "$1" "$2" sleep .1 click 1 sleep "${3:-.2}"; }
+press() { click $(spot "$@"); }
 pull() { # from x, from y, to x, to y
   local steps=() i
   for i in 1 2 3 4 5 6 7 8; do steps+=(mousemove --window "$w" $(($1 + ($3 - $1) * i / 8)) $(($2 + ($4 - $2) * i / 8)) sleep .04); done
   x mousemove --window "$w" "$1" "$2" sleep .1 mousedown 1 sleep .2 "${steps[@]}" sleep .1 mouseup 1 sleep .3
 }
+# Pulls a control by some pixels, or to a place.
+by() { local a; a=($(spot "$1" "${4:-first}")); pull "${a[@]}" $((a[0] + $2)) $((a[1] + $3)); }
+to() { local a; a=($(spot "$1" "${4:-first}")); pull "${a[@]}" "$2" "$3"; }
 key() { x key --delay 100 "$@"; sleep .18; }
-# Left, top, width and height of the control with this name, or whose name
-# starts like this.
-area() {
-  python3 - "$home/places" "$1" <<'P'
-import sys
-all = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])]
-good = [l for l in all if l[6] == sys.argv[2]] or [l for l in all if l[6].startswith(sys.argv[2])]
-print(*(good[0][:4] if good else [0, 0, 0, 0]))
-P
-}
-# Its middle.
-spot() { area "$1" | (read -r x y w h; echo $((x + w / 2)) $((y + h / 2))); }
-press() { click $(spot "$1"); }
-# How many controls have a name that starts like this.
-count() { grep -cP "\t$1" "$home/places" || true; }
+# Presses a key many times.
+often() { x key --delay 25 $(printf "$2 %.0s" $(seq "$1")); sleep .4; }
 # A click while Ctrl or Shift is held.
 with() { x keydown "$1" mousemove --window "$w" $(spot "$2") sleep .1 click 1 sleep .1 keyup "$1" sleep .2; }
 # Prints something from project.json, once it is saved. Times are in seconds.
@@ -82,14 +98,58 @@ v = [(round(i["start"] / 1e9, 1), i["view"]) for i in cam.get("parts", [])]
 z = None if e.get("zooms") is None else [(round(i["start"] / 1e9, 1), round(i["end"] / 1e9, 1)) for i in e["zooms"]]
 Z = e.get("zooms") or []
 at = lambda n: tuple(round(cam["parts"][n][k], 2) for k in ("x", "y", "size"))
+row = lambda n: e.get("rows", {}).get(n, {})
 print(eval(sys.argv[2]))
 P
 }
-row=777
-# Where a second of a video of this length stands.
-s() { python3 -c "print(round(28 + $1 / $2 * 1224))"; }
+# The same from the settings of the app.
+setting() { sleep .35; python3 -c "import json; print(json.load(open('$settings')).get('$1'))"; }
+# Where the white line is, in seconds.
+now() { places area '0:' >/dev/null; python3 - "$home/places" <<'P'
+import re, sys
+for l in open(sys.argv[1]):
+    t = re.match(r"(\d+):(\d\d\.\d) of ", l.split("\t")[6])
+    if t:
+        print(int(t[1]) * 60 + float(t[2]))
+        break
+P
+}
 
+if [[ $part = camera || $part = small || $part = middle || $part = large ]]; then what=(--camera --seconds 8); else what=(--seconds 12); fi
+target/release/swoomo record --fake --system "${what[@]}" --name demo --folder "$home" >"$home/log" 2>&1
+p=$home/demo.swoomo
+open() {
+  rm -f "$home/places"
+  target/release/swoomo-app --edit "$p" >>"$home/log" 2>&1 & app=$!
+  for _ in $(seq 60); do
+    w=$(x search --onlyvisible --name Swoomo 2>/dev/null | tail -1) || true
+    [ -z "$w" ] || [ ! -s "$home/places" ] || [ "$(count 'Segment 1 of')" = 0 ] || break
+    sleep .1
+  done
+  if [ $part = screen ]; then sleep .8; else size $W $H; fi
+  x windowfocus --sync "$w" 2>/dev/null || true
+}
+# U2. Whether a place of the window is light or dark.
+tint() {
+  local X Y
+  eval "$(x mousemove --window "$w" 0 0 sleep .1 getmouselocation --shell | grep -E '^(X|Y)=')"
+  ffmpeg -nostdin -v error -f x11grab -video_size 2x2 -i "$DISPLAY+$((X + $1)),$((Y + $2))" -frames:v 1 -f rawvideo -pix_fmt gray - 2>/dev/null |
+    od -An -tu1 -N1 | awk '{ print ($1 < 60 ? "dark" : $1 > 190 ? "light" : $1) }'
+}
+other=$([ $theme = dark ] && echo light || echo dark)
+if [ $part = settings ]; then
+  # The program of the desktop that knows its theme and chooses folders.
+  portal() { target/release/test-portal "$@"; }
+  mkdir -p "$home/My videos" "$home/Videos/Swoomo"
+  echo '{"theme":"system","setup_seen":true,"countdown":0}' >"$settings"
+  portal $theme >"$home/portal" 2>&1 & sleep .4
+fi
+size() { x windowsize "$w" "$1" "$2"; sleep .8; }
+open
+
+video="Segment 1 of" zoom="Zooms. Click" camera="Camera part 1 from"
 if [ $part = tools ]; then
+row=$(high "$video")
 click "$(s 4 12.02)" $row; key c
 click "$(s 8 12.02)" $row; key c
 saved "two cuts give three segments" 'len(c), [round(i[1]) for i in c]' "(3, [4, 8, 12])"
@@ -98,18 +158,20 @@ saved "Delete takes out the middle one" '[(round(i[0]), round(i[1])) for i in c]
 shot 1-deleted
 key ctrl+z; saved "undo" 'len(c)' 3
 key ctrl+shift+z; saved "redo" 'len(c)' 2
-click "$(s 4 8.02)" 809; saved "a click on what was cut brings it back" 'len(c)' 3
+press "4.0 s was cut out here"; saved "a click on what was cut brings it back" 'len(c)' 3
 key ctrl+z; saved "and undo takes it out again" 'len(c)' 2
 
-key s; at "$(s 2 8.02)" $row; sleep .2; shot 2-scissors; click "$(s 2 8.02)" $row; key Escape
+# With the scissors the segments cannot be chosen, so they have no names.
+a=$(s 2 8.02); key s; at "$a" $row; sleep .2; shot 2-scissors; click "$a" $row; key Escape
 saved "the scissors cut where they click" 'len(c), round(c[0][1])' "(3, 2)"
 key ctrl+z
 
 # The end of the first segment, one second to the left. The rest moves up.
-pull $(($(s 4 8.02) - 5)) $row $(($(s 3 8.02) - 5)) $row
+second=$(($(s 1 8.02) - $(s 0 8.02)))
+by "End of segment 1" -$second 0
 saved "an end can be pulled" 'round(c[0][1]), round(c[1][0])' "(3, 8)"
 key ctrl+z; saved "one pull is one step" 'round(c[0][1])' 4
-pull $(($(s 4 8.02) + 6)) $row $(($(s 2 8.02) + 6)) $row
+by "Start of segment 2" $((-2 * second)) 0
 saved "a start can be pulled back out" 'round(c[0][1]), round(c[1][0])' "(4, 6)"
 key ctrl+z
 
@@ -120,85 +182,89 @@ key ctrl+z ctrl+z ctrl+z
 
 key Home; key Right Right; key m
 saved "a marker at the white line" 'm' "[(2.0, '')]"
-pull $(($(s 2 8.02) + 5)) 746 $(($(s 3 8.02) + 5)) 746
+by "Marker at 0:02.0" $second 0
 saved "a marker can be moved" '[round(i[0]) for i in m]' "[3]"
-click 1120 117 .3; x type --delay 40 intro; sleep .2; shot 4-marker
+press "Name, if you like"; x type --delay 40 intro; sleep .2; shot 4-marker
 saved "a marker can be named" 'm[0][1]' "intro"
-click "$(s 7 8.02)" 700; key Down
+# A click on the ruler, beside the marker.
+click "$(s 7 8.02)" "$(high "Marker intro at")"; key Down
 key Home Down Down c; saved "the arrow keys go past a zoom to the marker, and C cuts there" 'c[0][1] == m[0][0]' True
 key ctrl+z
-click $(($(s 3 8.02) + 8)) 746; key x; saved "a marker can be deleted" 'm' "[]"
+press "Marker intro at"; key x; saved "a marker can be deleted" 'm' "[]"
+x key --delay 1 End Home Right Right Right Left; sleep .4; is "very fast keys count one by one" "$(now)" 2.0
 
 press Crop; sleep .4; shot 5-crop
-# The picture is 938 wide and 528 high, starting at 14, 110 or so.
-pull 952 624 500 370; shot 6-crop; key Return
+middle=($(places picture .5 .5))
+to "Edge of the crop" "${middle[@]}" last; shot 6-crop; key Return
 saved "a corner crops the picture" '[round(e["crop"][k], 1) for k in ("x", "y", "width", "height")]' "[0.0, 0.0, 0.5, 0.5]"
 shot 7-cropped
 key ctrl+z; saved "undo the crop" 'e["crop"]' None
-press Crop; sleep .2; pull 952 624 500 370; key Escape; saved "Esc leaves the crop as it was" 'e["crop"]' None
+press Crop; sleep .4; to "Edge of the crop" "${middle[@]}" last; key Escape; saved "Esc leaves the crop as it was" 'e["crop"]' None
 
 # A long pull on a slider is one step.
-before=$(get 'e["frame"]["padding"]'); key Escape; pull 1102 210 1190 210
+before=$(get 'e["frame"]["padding"]'); key Escape; press "Background: settings"; by Margin 40 0
 is "a slider changes" "$([ "$(get 'e["frame"]["padding"]')" != "$before" ] && echo yes)" yes
 key ctrl+z; saved "one pull on a slider is one step" 'e["frame"]["padding"]' "$before"
 
 key plus plus plus plus; key End; shot 8-close
-click 640 $row; key c; saved "cutting works when the timeline is close" 'len(c)' 3
+a=($(spot "$zoom")); click "${a[0]}" $row; key c; saved "cutting works when the timeline is close" 'len(c)' 3
 key ctrl+z; key f
 
 # Undo everything that is left: back to the untouched recording.
-x key --delay 25 $(printf "ctrl+z %.0s" $(seq 40)); sleep .4
+often 40 ctrl+z
 saved "all of it can be undone" 'c, m, e["crop"]' "([], [], None)"
-x key --delay 25 $(printf "ctrl+shift+z %.0s" $(seq 60)); sleep .4
+often 60 ctrl+shift+z
 saved "and done again, with the last cut" 'len(c)' 3
 key Home space; sleep 1; key space
 
 # The wheel moves along the timeline, and with Ctrl it comes closer there.
-click "$(s 7 8.02)" 700; key Home; at 640 $row
+key Home; at "${a[0]}" $row
 x keydown ctrl; for _ in 1 2 3 4 5; do x click 4; sleep .05; done; x keyup ctrl; sleep .4; shot 9-wheel
+is "Ctrl and the wheel show it closer" "$(count 'Move along the timeline')" 1
 x click 5; x click 5; sleep .4; key f
+is "F shows all of it again" "$(count 'Move along the timeline')" 0
 
-# Click effects are lower down in the settings.
-at 1120 500; x click --repeat 25 --delay 20 5; sleep .5; shot 10-clicks
-# A narrow window shows the tools without their names, and all still works.
-x windowsize "$w" 860 560; sleep .8; shot 11-narrow
-key Home Right; key m; saved "a narrow window works too" '1.0 in [i[0] for i in m]' True
+press "Clicks: settings"; sleep .3; shot 10-clicks
+# Another size in the middle of it changes nothing.
+size 900 600; shot 11-other-size
+key Home Right; key m; saved "another size of the window works too" '1.0 in [i[0] for i in m]' True
 kill -0 $app && is "it still runs" yes yes
 target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
 is "the video is as long as the segments" "$(ffmpeg -i "$home/out.mp4" 2>&1 | grep -o 'Duration: [0-9:.]*' | python3 -c "
 t = input().split()[1].split(':'); print(round(float(t[1]) * 60 + float(t[2])))")" "$(get 'round(sum((i[1] - i[0]) / i[2] for i in c))')"
 
 elif [ $part = zooms ]; then
-# Z2, Z3, Z4. The automatic zooms go from 0 to 2.9, 5.9, 10 and 12 s. Their row is
-# 829 down.
+# Z2, Z3, Z4. The automatic zooms go from 0 to 2.9, 5.9, 10 and 12 s.
+row=$(high "$video") zooms=$(high "$zoom") second=$(($(s 1 12.02) - $(s 0 12.02)))
 z() { s "$1" 12.02; }
 click "$(z 7)" $row; key Home; shot 20-zooms
-click "$(z 4)" 829; shot 21-zoom-menu; key Escape
+press "Zoom 2 from"; shot 21-zoom; key Escape
 saved "looking at a zoom changes nothing" 'z' None
-click "$(z 4)" 829; key x
+press "Zoom 2 from"; key x
 saved "X deletes a zoom, and the others stay" '[round(i[0], 0) for i in z], [round(i[1], 0) for i in z]' "([0.0, 6.0, 10.0], [3.0, 10.0, 12.0])"
-click "$(z 4)" 829; shot 22-new
+click "$(z 4)" $zooms; shot 22-new
 saved "a click on a free place adds one" '[(i[0] > 3, i[1] < 6, Z[1]["level"], Z[1]["stay"]) for i in z][1], len(z)' "((True, True, 2.0, False), 4)"
 key Escape
-pull $(($(z 5.9) - 5)) 829 $(($(z 5) - 5)) 829
-saved "an end can be pulled" 'z[1][1]' 5.0
-pull "$(z 4.3)" 829 "$(z 3.9)" 829
-saved "a zoom can be moved" 'round(z[1][1] - z[1][0], 1) == 1.1, 4.5 < z[1][1] < 4.7' "(True, True)"
-# The menu stands above the zoom, 304 wide.
-m=$(z 4); click "$m" 829; click $((m + 70)) 741; sleep .3; shot 23-stay
+# Where it ends depends on the clicks, so it goes to 5.0 s from there.
+to "End of zoom 2" $(($(z 5) - 4)) $zooms
+saved "an end can be pulled" '4.9 <= z[1][1] <= 5.1' True
+before=$(get 'round(z[1][1] - z[1][0], 1)'); pull "$(z 4.3)" $zooms "$(z 3.9)" $zooms
+saved "a zoom can be moved" "abs(z[1][1] - z[1][0] - $before) < 0.11, 4.4 < z[1][1] < 4.8" "(True, True)"
+press "Zoom 2 from"; press "Stay at a spot"; sleep .3; shot 23-stay
 saved "it can stay at a spot" 'Z[1]["stay"], len(z)' "(True, 4)"
 before=$(get '(Z[1]["x"], Z[1]["y"])')
-key Escape; click "$m" 829; click 300 300; shot 24-spot
+# Outside of the frame, which is in the lower half.
+spot=($(places picture .305 .25)); click "${spot[@]}"; shot 24-spot
 is "the spot is chosen in the picture" "$([ "$(get '(Z[1]["x"], Z[1]["y"])')" != "$before" ] && echo yes)" yes
-pull 535 432 300 300
+to "Corner of what this zoom shows" "${spot[@]}" last
 saved "a corner of the frame changes the size" '3.5 < Z[1]["level"] < 4.5' True
 key ctrl+z
-click "$m" 829; click $((m + 46)) 777
+press "Jump in at once"
 saved "it can jump in at once" 'Z[1]["at_once"], Z[1]["level"]' "(True, 2.0)"
 key Escape; shot 25-zoomed
 key ctrl+z ctrl+z ctrl+z; saved "undo" 'Z[1]["stay"]' False
 key Escape End; key z; saved "Z does not add one where one is" 'len(z)' 4
-click "$(z 9)" 829; key x; key Home Right Right Right Right Right Right Right; key z; shot 26-key
+press "Zoom 3 from"; key x; key Home Right Right Right Right Right Right Right; key z; shot 26-key
 saved "Z zooms in at the white line" 'len(z), z[2][0] < 7 < z[2][1]' "(4, True)"
 key Escape
 # Cuts before it leave it at its moment.
@@ -206,11 +272,12 @@ before=$(get 'z')
 click "$(z 1)" $row; key c; click "$(z 2)" $row; key c; click "$(z 1.5)" $row; key x
 saved "cuts leave the zooms at their moments" 'z, len(c)' "($before, 2)"
 shot 27-cut
-x key --delay 25 $(printf "ctrl+z %.0s" $(seq 25)); sleep .4
+often 25 ctrl+z
 saved "all of it can be undone too" 'z, c' "(None, [])"
-x key --delay 25 $(printf "ctrl+shift+z %.0s" $(seq 25)); sleep .4
+often 25 ctrl+shift+z
 saved "and done again" 'z, len(c)' "($before, 2)"
-at 1120 500; x click --repeat 40 --delay 20 5; sleep .5; shot 28-panel
+press "Zoom: settings"; sleep .3; shot 28-panel
+is "the settings know that zooms were changed" "$(count 'You changed the zooms')" 1
 key Home space; sleep 2; key space; kill -0 $app && is "it still runs with zooms" yes yes
 
 elif [ $part = several ]; then
@@ -226,10 +293,12 @@ key ctrl+z
 is "there are automatic zooms" "$(count 'Zoom \d+ from')" 4
 key shift+z; saved "one key hides all automatic zooms" 'e["auto_zoom"], z' "(False, None)"
 is "none is left on the timeline" "$(count 'Zoom \d+ from')" 0; shot 30-hidden
-click "$(s 8 12.02)" 829; key Escape
+click "$(s 8 12.02)" "$(high "$zoom")"; key Escape
 saved "a zoom of my own is not automatic" '[i["auto"] for i in Z], Z[3]["exact"]' "([True, True, True, False, True], True)"
 is "and only this one shows" "$(count 'Zoom \d+ from')" 1
-press Auto; saved "the button brings them back" 'e["auto_zoom"], len(Z)' "(True, 5)"
+# In a small window the button is in the menu of the row.
+if [ $small = 1 ]; then press "Zoom: row"; press "Bring the automatic zooms back"; key Escape; else press Auto; fi
+saved "the button brings them back" 'e["auto_zoom"], len(Z)' "(True, 5)"
 is "all of them show, and mine in its place" "$(count 'Zoom \d+ from')" 5; shot 31-back
 press "Zoom 2 from"; key x shift+z; is "hidden again, one that was deleted stays away" "$(count 'Zoom \d+ from'), $(get 'len(Z)')" "1, 4"
 key shift+z
@@ -240,7 +309,7 @@ key shift+c; saved "it cuts at all markers at once" '[i[0] for i in c], len(m)' 
 is "exactly there" "$(get '[i["start"] for i in e["clips"][1:]] == [i["t"] for i in e["markers"]]')" True
 key shift+c; is "a second time there is nothing to cut" "$(count 'It is cut at every marker already')" 1; press "Close this message"
 key ctrl+z; saved "that was one step" 'c' "[]"
-press "Marker  at 00:06.0"; press "Cut here"; saved "Cut here cuts only there" '[i[0] for i in c]' "[0.0, 6.0]"
+press "Marker at 0:06.0"; press "Cut here"; saved "Cut here cuts only there" '[i[0] for i in c]' "[0.0, 6.0]"
 shot 32-marker; press "Cut at all markers"; saved "and the other button at the rest" 'len(c)' 5
 
 # E17. Five segments: 0 to 2, 3, 6, 9 and 12 s.
@@ -253,73 +322,234 @@ saved "Shift takes all in between, and they get faster together" '[i[2] for i in
 key bracketleft; saved "a key makes them slower together" '[i[2] for i in c]' "[1.0, 1.5, 1.5, 1.5, 1.0]"
 key ctrl+z ctrl+z
 # A box from the free place under the segments. The first one is not touched.
-a=($(spot "Segment 2 of")); b=($(spot "Segment 4 of"))
-x mousemove --window "$w" "${b[0]}" 809 sleep .1 mousedown 1 sleep .1 mousemove --window "$w" $((b[0] - 40)) 800 sleep .1 mousemove --window "$w" "${a[0]}" 785 sleep .2; shot 34-box; x mouseup 1; sleep .3
+read -r X Y WIDE HIGH < <(area "Segment 4 of"); under=$((Y + HIGH + 2)) X=$((X + WIDE / 2)) a=($(spot "Segment 2 of"))
+x mousemove --window "$w" $X $under sleep .1 mousedown 1 sleep .1 mousemove --window "$w" $((X - 20)) $((under - 9)) sleep .1 mousemove --window "$w" "${a[@]}" sleep .2; shot 34-box; x mouseup 1; sleep .3
 key x; saved "a box takes what it touches" '[i[0] for i in c]' "[0.0, 9.0]"
 key ctrl+z ctrl+a; shot 35-all; key x
 is "one segment has to stay" "$(get 'len(c)'), $(count 'One segment has to stay')" "5, 1"
 press "Close this message"; with ctrl "Segment 5 of"; key x; saved "all but one can go" '[i[0] for i in c]' "[9.0]"
 key ctrl+z
-press "Segment 1 of"; with ctrl "Marker  at 00:06.0"; with ctrl "Zoom 1 from"; shot 36-mixed; press "Delete all of these"
+press "Segment 1 of"; with ctrl "Marker at 0:06.0"; with ctrl "Zoom 1 from"; shot 36-mixed; press "Delete all of these"
 saved "different things go together" 'len(c), [i[0] for i in m], len(Z)' "(4, [2.0, 3.0, 9.0], 3)"
 key ctrl+z; saved "and come back together" 'len(c), len(m), len(Z)' "(5, 4, 4)"
-press "Marker  at 00:06.0"; key ctrl+a x; saved "Ctrl+A takes all like the one that is chosen" 'len(c), m' "(5, [])"
+press "Marker at 0:06.0"; key ctrl+a x; saved "Ctrl+A takes all like the one that is chosen" 'len(c), m' "(5, [])"
 key ctrl+z
 
 before=$(get 'c, m, z')
-x key --delay 25 $(printf "ctrl+z %.0s" $(seq 30)); sleep .4
+often 30 ctrl+z
 saved "all of it can be undone too" 'c, m, z, e["auto_zoom"]' "([], [], None, True)"
-x key --delay 25 $(printf "ctrl+shift+z %.0s" $(seq 40)); sleep .4
+often 40 ctrl+shift+z
 saved "and done again" 'len(c), m' "(5, [])"
 key ctrl+z; saved "as it was" 'c, m, z' "$before"
 # The list of keys is half as high as the window, with 20 around it.
-half() { python3 -c "a, b = '$(area Keys)'.split(), '$(area Close)'.split(); print(int(b[1]) + int(b[3]) - int(a[1]) + 40)"; }
-key ctrl+slash; sleep .3; shot 37-keys; is "the list of keys takes half the height" "$(python3 -c "print(abs($(half) - 430) < 5)")" True
-at 640 430; x click --repeat 15 --delay 20 5; sleep .5; shot 38-keys-end
-is "and scrolls to its end" "$(python3 -c "print($(area 'This list' | cut -d' ' -f2) < $(area Close | cut -d' ' -f2))")" True
-x windowsize "$w" 860 560; sleep .8; shot 39-keys-narrow; is "also in a small window" "$(python3 -c "print(abs($(half) - 280) < 5)")" True
-press Close; is "a button closes it" "$(count 'This list')" 0; shot 40-narrow
+half() { python3 -c "a, b = '$(places text Keys)'.split(), '$(area Close last)'.split(); print(int(b[1]) + int(b[3]) - int(a[1]) + 40)"; }
+key ctrl+slash; sleep .3; shot 37-keys; is "the list of keys takes half the height" "$(python3 -c "print(abs($(half) - max($H / 2, 280)) < 6)")" True
+at $((W / 2)) $((H / 2)); x click --repeat 25 --delay 20 5; sleep .5; shot 38-keys-end
+is "and scrolls to its end" "$(python3 -c "print($(area 'This list' | cut -d' ' -f2) < $(area Close last | cut -d' ' -f2))")" True
+size 860 700; shot 39-keys-other-size; is "also in another window" "$(python3 -c "print(abs($(half) - 350) < 6)")" True
+press Close last; is "a button closes it" "$(count 'This list')" 0; size $W $H
 key Home space; sleep 1; key space; kill -0 $app && is "it still runs with several" yes yes
 
-else
-# L5, L6: a recording with a camera. Its strip is 824 down, so the rest stands
-# 32 higher. The picture goes from 14, 80 to 952, 608.
+elif [ $part = camera ]; then
+# L5, L6: a recording with a camera.
+row=$(high "$video") strip=$(high "$camera") second=$(($(s 1 8.02) - $(s 0 8.02)))
 c() { s "$1" 8.02; }
-click "$(c 7)" 745; key Home; shot 12-camera
-click "$(c 2)" 824; shot 13-menu; key c; key 2
+click "$(c 7)" $row; key Home; shot 12-camera
+click "$(c 2)" $strip; shot 13-part; key c; key 2
 saved "C cuts the strip that was clicked last, and a key changes the new part" 'v, len(c)' "([(0.0, 'small'), (2.0, 'full')], 0)"
-key s; click "$(c 4)" 824; key Escape
+a=$(c 4); key s; click "$a" $strip; key Escape
 saved "the scissors cut the camera alone, into two equal parts" 'v, len(c)' "([(0.0, 'small'), (2.0, 'full'), (4.0, 'full')], 0)"
-click "$(c 5)" 824; click 980 767
-saved "the menu above a part changes it" 'v[2][1], len(c)' "('split', 0)"
-click 1050 165; pull 1101 201 1186 201; sleep .3; shot 14-split
+press "Camera part 3 from"; press "Screen and camera side by side (3)"
+saved "its settings change it" 'v[2][1], len(c)' "('split', 0)"
+press "Camera left"; by Width 40 0; sleep .3; shot 14-split
 saved "side by side: the side and the width" 'e["camera"]["parts"][2]["first"], e["camera"]["parts"][2]["share"] > 0.5' "(True, True)"
 key ctrl+z ctrl+z
-pull "$(c 4)" 824 "$(c 3)" 824
+by "Border between two camera parts" -$second 0 last
 saved "a border between two parts can be pulled" 'round(v[2][0]), len(v)' "(3, 3)"
-click "$(c 5)" 824; key x; shot 15-hidden
+press "Camera part 3 from"; key x; shot 15-hidden
 saved "X hides the camera there" 'v' "[(0.0, 'small'), (2.0, 'full'), (3.0, 'screen')]"
-click "$(c 5)" 824; click 758 767
+press "Camera part 3 from"; press "The camera in a small box over the screen (1)"
 saved "a click on the hidden part brings it back" 'v[2][1]' small
 # E17 and E1 for the camera.
-click "$(c 1)" 824; key Escape; with ctrl "Camera part 1"; with ctrl "Camera part 3"; key 3
+press "Camera part 1"; key Escape; with ctrl "Camera part 1"; with ctrl "Camera part 3"; key 3
 saved "a key changes all parts that are chosen" '[i[1] for i in v]' "['split', 'full', 'split']"
-key ctrl+z; key Home Right m; click "$(c 1.5)" 824; key shift+c
+key ctrl+z; key Home Right m; click "$(c 1.5)" $strip; key shift+c
 saved "Shift+C cuts the camera, if that was clicked last" '[i[0] for i in v], len(c)' "([0.0, 1.0, 2.0, 3.0], 0)"
 key ctrl+z ctrl+z
-key Escape Home; sleep .4; pull 868 524 104 158; shot 16-moved
+key Escape Home; sleep .4; to "The camera's box" $(places picture .096 .148); shot 16-moved
 saved "the small box can be dragged, and snaps to a corner" 'at(0)' "(0.0, 0.0, 0.26)"
 saved "other parts keep their place" 'at(2)' "(1.0, 1.0, 0.26)"
-pull 167 233 236 302; at 100 156; sleep .3; shot 17-larger
+a=($(area "The camera's box")); by "Corner of the camera's box" $((a[2] / 2)) $((a[3] / 2)) last; at $((a[0] + a[2] / 2)) $((a[1] + a[3] / 2)); sleep .3; shot 17-larger
 saved "a corner makes it larger, and the other one stays" '0.36 < at(0)[2] < 0.42, abs(at(0)[0]) + abs(at(0)[1]) < 0.01' "(True, True)"
-click 1027 184; saved "it can be a circle" '[i["shape"] for i in cam["parts"]]' "['circle', 'square', 'square']"
-at 700 400; sleep .3; shot 18-circle
-click "$(c 5)" 745; key c; click "$(c 6)" 745; key x; sleep .3; shot 19-cut
+press "Camera: settings"; press Circle; saved "it can be a circle" '[i["shape"] for i in cam["parts"]]' "['circle', 'square', 'square']"
+at $(places picture .8 .5); sleep .3; shot 18-circle
+click "$(c 5)" $row; key c; click "$(c 6)" $row; key x; sleep .3; shot 19-cut
 saved "cuts in the video leave the camera at its moments" 'len(c), [round(i[0]) for i in v]' "(1, [0, 2, 3])"
-x key --delay 25 $(printf "ctrl+z %.0s" $(seq 25)); sleep .4
+often 25 ctrl+z
 saved "all of it can be undone too" 'v, c, at(0), cam["parts"][0]["shape"]' "([(0.0, 'small')], [], (1.0, 1.0, 0.26), 'square')"
-x key --delay 25 $(printf "ctrl+shift+z %.0s" $(seq 25)); sleep .4
+often 25 ctrl+shift+z
 key Home space; sleep 2; key space; kill -0 $app && is "it still runs with a camera" yes yes
+
+elif [ $part = design ]; then
+# U1. A small window has the eye and the lock in a menu.
+change() { # what, row
+  if [ $small = 1 ]; then press "$2: row"; press "$1"; key Escape; else press "$1: $2"; fi
+}
+change Hide Zoom; shot 50-hidden
+saved "the eye hides a row" 'row("zoom")["hidden"], row("video").get("hidden")' "(True, False)"
+press Export; sleep .6; shot 51-export
+is "the export says that it will be missing" "$(count 'Not in this video, because the row is hidden: Zoom')" 1
+key Escape; is "Esc closes the export" "$(count 'Not in this video')" 0
+key z; is "Z says why nothing happens" "$(count 'The row “Zoom” is hidden')" 1; press "Close this message"
+change Show Zoom; saved "and it comes back" 'row("zoom")["hidden"]' False
+
+key Home space; sleep .5; change Mute "Computer sound"; sleep .5; key space
+saved "the loudspeaker mutes a sound" 'row("system")["hidden"]' True
+is "it plays on meanwhile" "$(python3 -c "print(.7 < $(now) < 6)")" True
+key ctrl+z; saved "that can be undone too" 'row("system").get("hidden", False)' False
+
+row=$(high "$video"); change Lock Video; shot 52-locked
+saved "the lock holds a row" 'row("video")["locked"]' True
+click "$(s 4 12.02)" $row; is "nothing in it can be chosen" "$(count 'Segment 1 of 1$')" 0
+key c; saved "nor cut" 'c' "[]"; is "and it says why" "$(count 'The row “Video” is locked. Click')" 1
+press "Close this message"; a=$(s 5 12.02); key s; click "$a" $row; key Escape; saved "the scissors do nothing there either" 'c' "[]"
+press "Zoom 2 from"; key x; saved "the other rows are free" 'len(z)' 3
+change Unlock Video; click "$(s 4 12.02)" $row; key c; saved "unlocked, it can be cut again" 'len(c)' 2
+
+# One group at a time, and what is chosen instead of it.
+for g in Background:Margin Cursor:"Remove shaking" Clicks:Ripple Zoom:Focused; do
+  press "${g%%:*}: settings"; is "the icon ${g%%:*} opens its settings" "$(places state "${g%%:*}: settings"), $(count "${g#*:}")" "on ready, 1"
+done
+press "Segment 2 of"; is "a segment shows its own" "$(count 'Delete segment'), $(count Focused)" "1, 0"
+press Back; is "Back leads to the group from before" "$(count 'Delete segment'), $(count Focused)" "0, 1"
+
+# The borders. A made-up portal is not there, so what is saved counts.
+wide() { area "Width of the settings" | (read -r X _ WIDE _; echo $((W - 52 - X - WIDE / 2))); }
+usual=$(wide) low=$(area "Height of the timeline" | cut -d' ' -f2)
+by "Width of the settings" -30 0
+is "the border of the settings can be pulled" "$(wide), $(setting panel_width | cut -d. -f1)" "$((usual + 30)), $((usual + 30))"
+by "Height of the timeline" 0 -25; shot 53-pulled
+is "the one of the timeline too" "$(($(area "Height of the timeline" | cut -d' ' -f2) - low < -5))" 1
+high=$(area "Height of the timeline" | cut -d' ' -f2)
+kill $app; wait $app 2>/dev/null || true; open
+is "both stay for the next time" "$(wide), $(area "Height of the timeline" | cut -d' ' -f2)" "$((usual + 30)), $high"
+x mousemove --window "$w" $(spot "Width of the settings") sleep .1 click --repeat 2 --delay 60 1 sleep .4
+x mousemove --window "$w" $(spot "Height of the timeline") sleep .1 click --repeat 2 --delay 60 1 sleep .4
+is "a double click brings the usual sizes back" "$(wide), $(area "Height of the timeline" | cut -d' ' -f2), $(setting panel_width), $(setting timeline_height)" "$usual, $low, None, None"
+is "the cut from before is still there" "$(get 'len(c)')" 2
+
+# U2. The recording bar and the editor are two programs with the same settings.
+is "it begins with the theme from the settings" "$(tint $((W / 2)) 3)" $theme
+echo "{\"theme\":\"$other\"}" >"$settings.new"; mv "$settings.new" "$settings"; sleep 1.2; shot 54-other-theme
+is "it follows them at once" "$(tint $((W / 2)) 3)" $other
+kill -0 $app && is "it still runs after all this" yes yes
+
+elif [ $part = settings ]; then
+# U2. Like the desktop, before and while the editor is open.
+is "it is $theme like the desktop" "$(tint $((W / 2)) 3)" $theme
+portal $other; sleep .6; is "and $other as soon as the desktop is" "$(tint $((W / 2)) 3)" $other
+by "Width of the settings" -30 0; is "the side panel is wider" "$([ "$(setting panel_width)" != None ] && echo yes)" yes
+
+# U3. The settings in front of the editor. Under their list is the ground.
+ground() { local a; a=($(area About)); tint $((a[0] + a[2] / 2)) $((a[1] + a[3] + 8)); }
+opened() { places full About; }
+press Settings; sleep .3; is "the gear opens the settings" "$(opened)" yes; shot 70-settings
+press "${theme^}"; is "$theme, whatever the desktop says" "$(ground), $(setting theme)" "$theme, $theme"
+press "Like the system"; is "like the desktop again" "$(ground), $(setting theme)" "$other, system"
+portal $theme; sleep .6; is "also while they are open" "$(ground)" $theme
+press "Automatic zooms in new recordings"; is "no automatic zooms in new recordings" "$(setting auto_zoom)" False
+portal folder "$home/My videos"; press Change; sleep 1.5
+is "the desktop's own window chooses the folder" "$(setting folder)" "$home/My videos"
+press "Usual folder"; is "and one click brings the usual one back" "$(setting folder)" None
+key c; key Delete; saved "keys do not reach the editor behind them" 'c' "[]"
+# Everything on a page can be reached, if need be with the wheel.
+page() { # its name, what is on it
+  local n=0 name missing=
+  press "$1"; sleep .5; shot "71-$1"; rm -f "$home"/at-*; cp "$home/places" "$home/at-0"; at $((W / 2 + 60)) $((H / 2 + 40))
+  for n in 1 2 3 4 5 6 7 8 9; do x click 5; sleep .15; cp "$home/places" "$home/at-$n"; done
+  x click --repeat 12 --delay 10 4; sleep .2
+  for name in "${@:2}"; do [ "$(places full "$name" "$home"/at-*)" = yes ] || missing+="$name, "; done
+  is "all of $1 can be reached" "$missing" ""
+}
+page General Light Dark "Like the system" Change "Automatic zooms in new recordings"
+page Recording Off "3 s" "5 s" "10 s"
+page Shortcuts Ctrl+Alt+R Ctrl+Alt+P
+page Storage "Open folder"
+page About; is "it says which version it is" "$(count 'Version \d')" 1
+page Editor "Usual sizes"; press "Usual sizes"; is "the usual sizes come back" "$(setting panel_width)" None
+key Escape; is "Escape closes them" "$(opened)" no
+press Settings; press Close last; is "and so does the cross" "$(opened)" no
+kill -0 $app && is "it still runs after the settings" yes yes
+
+# R13. The bar has the shortcuts, and the editor is another program.
+SWOOMO_PLACES=$home/other target/release/swoomo-app >>"$home/log" 2>&1 & bar=$!
+sleep 2; x windowactivate --sync "$w" 2>/dev/null || true
+press Settings; press Shortcuts; sleep .5
+is "they work" "$(count 'They work in every app')" 1
+press Ctrl+Alt+R; key ctrl+shift+j; sleep .6; shot 72-new-keys
+is "the editor changes a shortcut of the bar" "$(setting toggle_key), $(count 'They work in every app')" "Ctrl+Shift+J, 1"
+key Escape
+recording() { target/release/swoomo status 2>&1 | grep -c seconds || true; }
+key ctrl+alt+r; sleep 1; is "the old keys do nothing" "$(recording)" 0
+key ctrl+shift+j; sleep 3; is "the new ones record" "$(recording)" 1
+# Without the bar, which would open one more editor.
+kill $bar; wait $bar 2>/dev/null || true; bar=
+target/release/swoomo stop >>"$home/log" 2>&1 || true; sleep 1
+is "and it has ended" "$(recording)" 0
+
+elif [ $part = screen ]; then
+# U4. A screen of 1024x600. The window is smaller by itself, so nothing of it
+# is beside the screen.
+eval "$(x getwindowgeometry --shell "$w" | grep -E '^(WIDTH|HEIGHT)=')"
+eval "$(x mousemove --window "$w" 0 0 sleep .1 getmouselocation --shell | grep -E '^(X|Y)=')"
+shot 63-small-screen
+is "the window is on the screen" "$((X >= 0 && Y >= 0 && X + WIDTH <= 1024 && Y + HEIGHT <= 600)) with $X $Y $WIDTH $HEIGHT" "1 with $X $Y $WIDTH $HEIGHT"
+is "and nearly as large" "$((WIDTH > 960 && HEIGHT > 480))" 1
+press "Computer sound: row"; is "also the last row can be reached" "$(count 'Mute$')" 1
+
+else
+# U4. Every size and everything that can stand in the settings. If a click does
+# not reach all of it at once, it is scrolled from the top to the end.
+case $part in small) sizes="720x480 1024x600" ;; middle) sizes="1366x768 1920x1080 1080x1920" ;; large) sizes="3840x2160" ;; esac
+k=${WINIT_X11_SCALE_FACTOR:-1}
+# Turns the wheel somewhere. False if nothing moves any more. A text that shows
+# under the mouse is no move, and neither is another order of the lines.
+where_all() { grep -av Label "$1" | sort; }
+further() { # x, y, number of the places before
+  x mousemove --window "$w" "$1" "$2" sleep .03 click 5
+  for _ in 1 2 3 4 5 6; do
+    sleep .12
+    [ "$(where_all "$home/places")" = "$(where_all "$home/at-$3")" ] || return 0
+  done
+  return 1
+}
+seen() { # a name for it
+  local n=0 a b missing
+  rm -f "$home"/at-*; cp "$home/places" "$home/at-0"
+  missing=$(places cut "$W" "$H")
+  if [ -n "$missing" ]; then
+    read -r a b _ < <(places area "Width of the settings")
+    for where in "$((a + 100 * k)) $((b + 120 * k))" "$((W - 20 * k)) $((b + 60 * k))" "$((20 * k)) $((H - 40 * k))"; do
+      while [ $n -lt 60 ] && further $where $n; do n=$((n + 1)); cp "$home/places" "$home/at-$n"; done
+      x click --repeat 40 --delay 4 4 sleep .15
+    done
+    missing=$(places cut "$W" "$H" "$home"/at-* | head -5)
+  fi
+  is "$W×$H: $1" "$missing" ""
+}
+for size in $sizes; do
+  W=${size%x*} H=${size#*x}; size $W $H
+  for g in Background Cursor Clicks Zoom Camera; do press "$g: settings"; seen "all of $g can be reached"; done
+  shot "60-$size"
+  press "Zoom 2 from"; press "Stay at a spot"; seen "all of a zoom"; key Escape ctrl+z
+  press "Segment 1 of"; seen "all of a segment"; key c; press "Segment 2 of"; seen "all of one of two segments"; key ctrl+z Escape
+  press "Camera part 1"; key c; press "Camera part 2"; seen "all of a camera part"
+  press "Screen and camera side by side (3)"; seen "all of a camera beside the screen"; key ctrl+z ctrl+z Escape
+  key Home m; press "Marker at 0:00.0"; seen "all of a marker"; with ctrl "Segment 1 of"; seen "all of several things"; key Escape ctrl+z
+  press Crop; sleep .3; seen "all of the crop"; key Escape
+  key ctrl+slash; sleep .3; shot "61-$size-keys"; key Escape
+  press Export; sleep .8; shot "62-$size-export"; key Escape
+done
 fi
-grep -i "panic\|error" "$home/log" && wrong=1
-exit $wrong
+if grep -i "panic\|error" "$home/log"; then wrong=1; fi
+[ $wrong = 0 ] && echo finished

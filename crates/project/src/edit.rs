@@ -1,7 +1,7 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, Clip, Project, ZoomPart, write_atomic};
+use crate::{CameraLook, Clip, Project, Rows, ZoomPart, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use swoomo_cursors::Style as CursorStyle;
@@ -13,7 +13,8 @@ use swoomo_motion::{Smoothing, Style};
 /// 4: `camera.parts` with a look of their own, instead of `views`.
 /// 5: `zooms`. Version 4 is the same without it.
 /// 6: `ZoomPart::auto`.
-pub const EDIT_SCHEMA: u32 = 6;
+/// 7: `rows`. Version 6 is the same without it.
+pub const EDIT_SCHEMA: u32 = 7;
 
 const EDIT: &str = "project.json";
 
@@ -56,6 +57,8 @@ pub struct Edit {
     pub markers: Vec<Marker>,
     /// L5, L6. Counts only if a camera was recorded.
     pub camera: CameraLook,
+    /// U1. What is hidden or locked on the timeline.
+    pub rows: Rows,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -130,6 +133,7 @@ impl Default for Edit {
             clips: vec![],
             markers: vec![],
             camera: CameraLook::default(),
+            rows: Rows::default(),
         }
     }
 }
@@ -180,9 +184,9 @@ impl Edit {
         }
     }
 
-    /// Z1. Whether a zoom is switched on.
+    /// Z1. Whether a zoom is in the video.
     pub fn shows(&self, z: &ZoomPart) -> bool {
-        self.auto_zoom || !z.auto
+        (self.auto_zoom || !z.auto) && !self.rows.zoom.hidden
     }
 
     /// Brings numbers into a range that can be drawn. The file may come from
@@ -202,6 +206,7 @@ impl Edit {
         self.crop = self.crop.and_then(Crop::repaired);
         self.markers.sort_by_key(|m| m.t);
         self.camera.repair();
+        self.rows.video.hidden = false;
         if let Some(z) = &mut self.zooms {
             z.retain_mut(ZoomPart::repair);
             z.sort_by_key(|z| z.start);
@@ -264,14 +269,14 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BoxShape, View};
+    use crate::{BoxShape, Row, View};
 
     #[test]
     fn settings_come_back_and_bad_ones_are_repaired() {
         let t = tempfile::tempdir().unwrap();
         let p = Project::create(t.path(), "Demo").unwrap();
         assert_eq!(p.load_edit().unwrap(), Edit::default());
-        let edit = Edit { style: Style::Smooth, clips: vec![Clip { start: 5, end: 90, speed: 2.0 }], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], zooms: Some(vec![ZoomPart { start: 5, end: 80, stay: true, ..ZoomPart::default() }]), ..Edit::plain() };
+        let edit = Edit { style: Style::Smooth, clips: vec![Clip { start: 5, end: 90, speed: 2.0 }], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], zooms: Some(vec![ZoomPart { start: 5, end: 80, stay: true, ..ZoomPart::default() }]), rows: Rows { microphone: Row { hidden: true, locked: true }, ..Rows::default() }, ..Edit::plain() };
         p.save_edit(&edit).unwrap();
         assert_eq!(p.load_edit().unwrap(), edit);
 
@@ -307,7 +312,11 @@ mod tests {
         write(r#"{"schema_version": 5, "zooms": [{"start": 1, "end": 9, "exact": false}, {"start": 2, "end": 9, "exact": true}, {"start": 3, "end": 9, "exact": false, "stay": true}, {"start": 4, "end": 9, "exact": false, "at_once": true}, {"start": 5, "end": 9}]}"#);
         assert_eq!(p.load_edit().unwrap().zooms.unwrap().iter().map(|z| z.auto).collect::<Vec<_>>(), [true, false, false, false, false]);
         write(r#"{"schema_version": 6, "zooms": [{"start": 1, "end": 9, "exact": false}, {"start": 2, "end": 9, "exact": true, "auto": true}]}"#);
-        assert_eq!(p.load_edit().unwrap().zooms.unwrap().iter().map(|z| z.auto).collect::<Vec<_>>(), [false, true]);
+        let e = p.load_edit().unwrap();
+        assert_eq!((e.zooms.unwrap().iter().map(|z| z.auto).collect::<Vec<_>>(), e.rows), (vec![false, true], Rows::default()));
+        write(r#"{"schema_version": 7, "rows": {"zoom": {"hidden": true}, "video": {"hidden": true, "locked": true}, "of_the_future": {}}}"#);
+        let r = p.load_edit().unwrap().rows;
+        assert_eq!((r.zoom.hidden, r.zoom.locked, r.video.hidden, r.video.locked, r.system.hidden), (true, false, false, true, false));
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));
         write("{");

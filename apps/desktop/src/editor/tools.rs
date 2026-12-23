@@ -1,68 +1,61 @@
-//! The row of tools above the timeline, and the keys for all of them.
+//! What the tools do, and the keys for all of them. The buttons are in
+//! `buttons.rs`.
 
-use super::Editor;
-use super::camera::VIEWS;
+use super::{Editor, Message};
+use super::buttons::CLOSER;
+use super::camera::views;
 use super::chosen::{Chosen, Thing};
 use super::crop::Cropping;
-use super::timeline::{Strip, clock, in_row};
+use super::timeline::{Lane, in_row};
 use super::zoom;
-use crate::theme::{self, BG, DIM, Icon, LINE, PANEL, dim, icon_button, repeats, tool};
-use eframe::egui::{self, Key, Modifiers, RichText, Stroke, Ui, vec2};
+use crate::words::editor as w;
+use eframe::egui::{self, Event, Key, Modifiers, Popup};
+use std::mem::discriminant;
 use swoomo_motion::LEAD;
-use swoomo_project::Marker;
+use swoomo_project::{Cuts, Marker, Row, ZoomPart};
 
-/// Below this width, the tools show no names.
-const WIDE: f32 = 1180.0;
-/// Below this one, two of the four jump buttons are left out as well.
-const NARROW: f32 = 900.0;
-const FRAME: i64 = 16_666_667;
-const SECOND: i64 = 1_000_000_000;
+/// One picture, and one second.
+pub(super) const PICTURE: i64 = 16_666_667;
+pub(super) const SECOND: i64 = 1_000_000_000;
 /// The speeds that [ and ] go through.
 const SPEEDS: [f32; 9] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0];
 
-/// For the list of keys.
-const KEYS: [(&str, &str); 25] = [
-    ("Space or K", "Play and pause"),
-    ("← and →", "One second back and on"),
-    (", and .", "One picture back and on"),
-    ("↑ and ↓", "The cut, marker, zoom or camera part before and after"),
-    ("Home and End", "Start and end"),
-    ("C", "Cut the strip you clicked last, at the white line"),
-    ("Shift+C", "Cut that strip at every marker"),
-    ("S", "Scissors: cut where you click"),
-    ("Ctrl or Shift and click", "Choose one more, or all up to there"),
-    ("Pull over a free place", "Choose all that the box touches"),
-    ("Ctrl+A", "Choose all segments, or all like the one you chose last"),
-    ("X or Delete", "Delete all that is chosen. Camera parts are only hidden"),
-    ("[ and ]", "Chosen segments slower and faster"),
-    ("Z", "Zoom in at the white line"),
-    ("Shift+Z", "All automatic zooms away, and back again"),
-    ("M", "Set or remove a marker at the white line"),
-    ("1, 2, 3 and 4", "Camera part: small box, alone, side by side, hidden"),
-    ("+ and −", "See the timeline closer and wider"),
-    ("F", "See the whole timeline"),
-    ("Mouse wheel", "Move along the timeline, with Ctrl closer"),
-    ("Alt while pulling", "Do not snap to cuts and markers"),
-    ("Ctrl+Z", "Undo"),
-    ("Ctrl+Shift+Z", "Redo"),
-    ("Esc", "Put the scissors away, choose nothing"),
-    ("Ctrl+/", "This list"),
-];
-
 impl Editor {
+    /// U1. Whether this row is locked. Then it also says so.
+    fn locked(&mut self, lane: Lane) -> bool {
+        let locked = lane.of(&self.edit.rows).locked;
+        if locked {
+            self.message = Some(Message::note((w().is_locked)(lane.name())));
+        }
+        locked
+    }
+
+    /// U1. After a click on an eye or a lock.
+    pub(super) fn set_row(&mut self, lane: Lane, row: Row) {
+        *lane.of_mut(&mut self.edit.rows) = row;
+        if row.locked {
+            self.timeline.chosen.retain(|t| t.lane() != Some(lane));
+        }
+    }
+
+    /// The row that the tools for cutting work on.
+    fn strip(&self) -> Lane {
+        if self.timeline.strip == Lane::Camera && self.lanes.contains(&Lane::Camera) { Lane::Camera } else { Lane::Video }
+    }
+
     /// What a key means: all that is chosen, or else what is under the white
-    /// line in the strip that was clicked last.
-    fn meant(&self) -> Chosen {
+    /// line in the row that was clicked last.
+    pub(super) fn meant(&self) -> Chosen {
         let mut all = self.timeline.chosen.clone();
         if let Some(o) = self.open.as_ref().filter(|_| all.is_empty()) {
-            let part = self.part().filter(|_| self.timeline.strip == Strip::Camera);
+            let part = self.part().filter(|_| self.strip() == Lane::Camera);
             all.set(part.map_or(Thing::Clip(o.cuts.at(o.transport.now())), Thing::Part));
         }
         all
     }
 
-    /// L5. The camera part in the settings: the one that was chosen last, or
-    /// the one under the white line.
+    /// L5. The camera part that was chosen last, or the one under the white
+    /// line.
     pub(super) fn part(&self) -> Option<usize> {
         let o = self.open.as_ref().filter(|o| o.movie.has_camera())?;
         match self.timeline.chosen.last() {
@@ -72,13 +65,15 @@ impl Editor {
     }
 
     /// `t` counts in the video.
-    pub(super) fn cut_at(&mut self, strip: Strip, t: i64) {
+    pub(super) fn cut_at(&mut self, lane: Lane, t: i64) {
+        if self.locked(lane) {
+            return;
+        }
         let Some(o) = &self.open else { return };
-        if strip == Strip::Camera && o.movie.has_camera() {
+        if lane == Lane::Camera && o.movie.has_camera() {
             if let Some(i) = self.edit.camera.cut(o.cuts.recording(t.min(o.cuts.length() - 1))) {
                 // The next keys are for what comes from here on.
                 self.timeline.chosen.set(Thing::Part(i));
-                self.timeline.menu = false;
                 // The scissors can be far from the white line, and one should
                 // see what the settings change.
                 if !o.transport.playing() {
@@ -94,31 +89,34 @@ impl Editor {
         }
     }
 
-    /// E1. Cuts the strip that was clicked last at these moments of the
+    /// E1. Cuts the row that was clicked last at these moments of the
     /// recording.
     pub(super) fn cut_there(&mut self, at: &[i64]) {
+        let lane = self.strip();
+        if self.locked(lane) {
+            return;
+        }
         let Some(o) = &self.open else { return };
         let mut cuts = (*o.cuts).clone();
-        let done = if self.timeline.strip == Strip::Camera && o.movie.has_camera() {
+        let done = if lane == Lane::Camera {
             let camera = &mut self.edit.camera;
             at.iter().filter(|t| cuts.video(**t).is_some() && camera.cut(**t).is_some()).count()
         } else {
             at.iter().filter(|t| cuts.cut_there(**t)).count()
         };
         if done == 0 {
-            self.message = Some(if at.len() == 1 { "It is cut here already." } else { "It is cut at every marker already." }.into());
+            self.message = Some(Message::note(if at.len() == 1 { w().is_cut } else { w().is_cut_at_markers }));
             return;
         }
         // The others have new numbers now.
         self.timeline.chosen.retain(|t| matches!(t, Thing::Marker(_)));
-        self.timeline.menu = false;
         self.set_cuts(cuts);
     }
 
     pub(super) fn cut_at_markers(&mut self) {
         let all: Vec<i64> = self.edit.markers.iter().map(|m| m.t).collect();
         if all.is_empty() {
-            self.message = Some("There are no markers yet. M sets one at the white line.".into());
+            self.message = Some(Message::note(w().no_markers));
             return;
         }
         self.cut_there(&all);
@@ -127,62 +125,70 @@ impl Editor {
     /// E17. Deletes all that is chosen, in one step.
     pub(super) fn delete_chosen(&mut self) {
         let (what, zooms) = (self.meant(), self.zooms());
+        // What is chosen is never locked, but what is under the white line can be.
+        if what.last().and_then(Thing::lane).is_some_and(|l| self.locked(l)) {
+            return;
+        }
         let Some(o) = &self.open else { return };
         let mut cuts = (*o.cuts).clone();
         if !what.delete(&mut self.edit, &mut cuts, &zooms) {
-            self.message = Some(if cuts.clips().len() == 1 { "This is the only segment left. Cut it first, then delete a part of it." } else { "One segment has to stay. Click it with Ctrl, and it is no longer chosen." }.into());
+            self.message = Some(Message::note(if cuts.clips().len() == 1 { w().only_segment } else { w().one_stays }));
             return;
         }
         // A camera part is still there, only hidden. A key can bring it back.
         self.timeline.chosen.retain(|t| matches!(t, Thing::Part(_)));
-        self.timeline.menu = false;
         self.set_cuts(cuts);
     }
 
     /// E17. All segments, or all in the row of what was chosen last.
     fn choose_all(&mut self) {
+        let like = self.timeline.chosen.last().unwrap_or(Thing::Clip(0));
+        if like.lane().is_some_and(|l| self.locked(l)) {
+            return;
+        }
         let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
         let parts = if o.movie.has_camera() { &self.edit.camera.parts[..] } else { &[] };
-        let like = self.timeline.chosen.last().unwrap_or(Thing::Clip(0));
         let row = in_row(like, &o.cuts, &zooms, &self.edit.markers, parts);
-        self.timeline.menu = false;
         self.timeline.chosen.clear();
         self.timeline.chosen.add(row.into_iter().map(|r| r.0));
     }
 
     /// Z1. Whether there are automatic zooms, also hidden ones.
-    fn has_automatic(&self) -> bool {
+    pub(super) fn has_automatic(&self) -> bool {
         self.edit.zooms.as_ref().map_or(self.auto.as_ref().is_some_and(|a| !a.1.is_empty()), |z| z.iter().any(|z| z.auto))
     }
 
     /// Z1. Hides all automatic zooms, or brings the same ones back.
-    fn automatic(&mut self) {
+    pub(super) fn automatic(&mut self) {
+        if self.locked(Lane::Zoom) {
+            return;
+        }
         if !self.has_automatic() {
-            self.message = Some(if self.edit.zooms.is_some() { "There are no automatic zooms any more. \"Make zooms again\" in the settings brings them back." } else { "This recording has no automatic zooms." }.into());
+            self.message = Some(Message::note(if self.edit.zooms.is_some() { w().no_automatic_any_more } else { w().no_automatic }));
             return;
         }
         self.edit.auto_zoom = !self.edit.auto_zoom;
-        self.leave_hidden();
-    }
-
-    /// Z1. Hidden zooms are not chosen any more.
-    pub(super) fn leave_hidden(&mut self) {
+        // Hidden zooms are not chosen any more.
         let zooms = self.zooms();
         self.timeline.chosen.retain(|t| !matches!(t, Thing::Zoom(i) if zooms.all.get(i).is_none_or(|z| z.auto && !zooms.auto)));
     }
 
     /// Z3. Adds a zoom that starts `lead` before this moment of the video.
     pub(super) fn add_zoom(&mut self, t: i64, lead: i64) {
+        if self.locked(Lane::Zoom) {
+            return;
+        }
         let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
+        if self.edit.rows.zoom.hidden {
+            self.message = Some(Message::note((w().is_hidden)(Lane::Zoom.name())));
+        }
         let t = t.min(o.cuts.length() - 1);
-        self.timeline.menu = true;
         if let Some(i) = zooms.at(t) {
             self.timeline.chosen.set(Thing::Zoom(i));
             return;
         }
         let Some(place) = zooms.free(t, lead, o.cuts.length()) else {
-            self.timeline.menu = false;
-            self.message = Some("There is no room for another zoom here.".into());
+            self.message = Some(Message::note(w().no_room));
             return;
         };
         let (all, i) = zooms.with_new(&place, &o.cuts);
@@ -196,11 +202,31 @@ impl Editor {
         }
     }
 
+    /// Z3. A zoom gets other settings.
+    pub(super) fn change_zoom(&mut self, i: usize, mut new: ZoomPart) {
+        let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
+        let Some(was) = zooms.all.get(i).copied() else { return };
+        // It stays with what shows right now, if it is there.
+        if new.stay && !was.stay
+            && let Some((spot, level)) = self.looks_at
+            && level > was.level * 0.98
+            && zooms.at(o.transport.now()) == Some(i)
+        {
+            (new.x, new.y) = spot;
+        }
+        let mut all = zooms.all;
+        all[i] = new;
+        self.set_zooms(all, (was.stay && !new.stay).then_some(i));
+    }
+
     /// Each of the chosen segments, or the one under the white line, gets the
     /// next speed.
     fn other_speed(&mut self, faster: bool) {
+        if self.locked(Lane::Video) {
+            return;
+        }
         let Some(o) = &self.open else { return };
-        let mut c = (*o.cuts).clone();
+        let mut c: Cuts = (*o.cuts).clone();
         let mut which = self.timeline.chosen.numbers(Thing::Clip);
         if which.is_empty() {
             which.push(c.at(o.transport.now()));
@@ -216,11 +242,11 @@ impl Editor {
     }
 
     /// Sets a marker at the white line, or takes away the one there.
-    fn marker(&mut self, name_it: bool) {
+    pub(super) fn marker(&mut self, name_it: bool) {
         let Some(o) = &mut self.open else { return };
         let t = o.at();
         let all = &mut self.edit.markers;
-        if let Some(i) = all.iter().position(|m| (m.t - t).abs() < FRAME) {
+        if let Some(i) = all.iter().position(|m| (m.t - t).abs() < PICTURE) {
             all.remove(i);
             self.timeline.chosen.clear();
             return;
@@ -233,19 +259,35 @@ impl Editor {
         }
     }
 
-    fn crop(&mut self) {
+    pub(super) fn crop(&mut self) {
         let Some(o) = &self.open else { return };
         o.transport.pause();
-        self.timeline.scissors = false;
+        self.timeline.leave();
         self.cropping = Some(Cropping::new(self.edit.crop));
     }
 
-    fn step(&mut self, back: bool) {
+    /// Undo and redo.
+    pub(super) fn step(&mut self, back: bool) {
+        let kinds = [Thing::Clip(0), Thing::Marker(0), Thing::Zoom(0), Thing::Part(0)];
+        let before = kinds.map(|k| self.many(k));
         if if back { self.history.undo(&mut self.edit) } else { self.history.redo(&mut self.edit) } {
-            self.timeline.chosen.clear();
             if let Some(cuts) = self.open.as_ref().map(|o| o.movie.cuts(&self.edit)) {
                 self.set_cuts(cuts);
             }
+            // The settings of what is chosen stay open, unless some have come or
+            // gone. The numbers are others then.
+            let now = kinds.map(|k| self.many(k));
+            self.timeline.chosen.retain(|t| (0..kinds.len()).any(|k| before[k] == now[k] && discriminant(&kinds[k]) == discriminant(&t)));
+        }
+    }
+
+    /// How many there are of a kind.
+    fn many(&mut self, like: Thing) -> usize {
+        match like {
+            Thing::Clip(_) => self.open.as_ref().map_or(0, |o| o.cuts.clips().len()),
+            Thing::Marker(_) => self.edit.markers.len(),
+            Thing::Zoom(_) => self.zooms().all.len(),
+            Thing::Part(_) => self.edit.camera.parts.len(),
         }
     }
 
@@ -262,28 +304,42 @@ impl Editor {
         }
     }
 
+    /// Whether something is in front of the editor, or takes the keys itself.
+    pub(super) fn covered(&self, ctx: &egui::Context) -> bool {
+        self.export.is_open() || self.deleting || self.help || self.settings_window.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
+    }
+
+    /// On a busy computer several keys can come at once. They count one by one,
+    /// in their order.
     pub(super) fn keys(&mut self, ctx: &egui::Context) {
-        if self.export.is_open() || self.deleting || self.help || ctx.text_edit_focused() {
+        // A text field needs its keys and letters in their order.
+        if self.covered(ctx) {
+            return;
+        }
+        let is_key = |e: &mut Event| matches!(e, Event::Key { pressed: true, .. });
+        let all: Vec<Event> = ctx.input_mut(|i| i.events.extract_if(.., is_key).collect());
+        for e in all {
+            ctx.input_mut(|i| i.events.push(e));
+            // What nobody takes stays there for the rest of the window.
+            self.key(ctx);
+        }
+    }
+
+    fn key(&mut self, ctx: &egui::Context) {
+        if self.covered(ctx) {
             return;
         }
         let with = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        // The longer one first: Ctrl+Z also matches while Shift is held.
-        if with(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || with(Modifiers::COMMAND, Key::Y) {
-            self.step(false);
-        }
-        if with(Modifiers::COMMAND, Key::Z) {
-            self.step(true);
-        }
+        let pressed = |k: Key| with(Modifiers::NONE, k);
         if with(Modifiers::COMMAND, Key::Slash) {
             self.help = true;
         }
-        let pressed = |k: Key| with(Modifiers::NONE, k);
         // Before any button that has the focus gets it.
         if pressed(Key::Space) || pressed(Key::K) {
             self.play_or_pause();
         }
         let Some((now, length)) = self.open.as_ref().map(|o| (o.transport.now(), o.cuts.length())) else { return };
-        for (key, by) in [(Key::ArrowLeft, -SECOND), (Key::ArrowRight, SECOND), (Key::Comma, -FRAME), (Key::Period, FRAME)] {
+        for (key, by) in [(Key::ArrowLeft, -SECOND), (Key::ArrowRight, SECOND), (Key::Comma, -PICTURE), (Key::Period, PICTURE)] {
             if pressed(key) {
                 self.jump(now + by);
             }
@@ -301,11 +357,30 @@ impl Editor {
         {
             o.transport.stop(length);
         }
-        // The rest changes the timeline, which the crop tool hides.
+        let close = self.timeline.closeness(length);
+        // Plus needs Shift on many keyboards, and has its own key on some.
+        if pressed(Key::Plus) || with(Modifiers::SHIFT, Key::Plus) || pressed(Key::Equals) || with(Modifiers::SHIFT, Key::Equals) {
+            self.timeline.set_closeness(close + CLOSER, length, now);
+        }
+        if pressed(Key::Minus) {
+            self.timeline.set_closeness(close - CLOSER, length, now);
+        }
+        if pressed(Key::F) {
+            self.timeline.set_closeness(0.0, length, now);
+        }
+        // The rest changes the recording, and nobody could see how while the
+        // crop tool is open.
         if self.cropping.is_some() {
             return;
         }
-        // These two first: the plain keys also match while Shift is held.
+        // The longer one first: Ctrl+Z also matches while Shift is held.
+        if with(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || with(Modifiers::COMMAND, Key::Y) {
+            self.step(false);
+        }
+        if with(Modifiers::COMMAND, Key::Z) {
+            self.step(true);
+        }
+        // These two before the plain keys, for the same reason.
         if with(Modifiers::SHIFT, Key::C) {
             self.cut_at_markers();
         }
@@ -316,7 +391,7 @@ impl Editor {
             self.choose_all();
         }
         if pressed(Key::C) {
-            self.cut_at(self.timeline.strip, now);
+            self.cut_at(self.strip(), now);
         }
         if pressed(Key::S) {
             self.timeline.scissors = !self.timeline.scissors;
@@ -331,14 +406,11 @@ impl Editor {
             self.add_zoom(now, LEAD);
         }
         // L5.
-        for (key, (view, ..)) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(VIEWS) {
-            if pressed(key) {
+        for (key, (view, ..)) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(views()) {
+            if pressed(key) && self.part().is_some() && !self.locked(Lane::Camera) {
                 let chosen = self.timeline.chosen.numbers(Thing::Part);
                 let meant = if chosen.is_empty() { self.part().into_iter().collect() } else { chosen };
-                for i in meant {
-                    self.edit.camera.parts[i].view = view;
-                    self.timeline.menu = false;
-                }
+                meant.into_iter().for_each(|i| self.edit.camera.parts[i].view = view);
             }
         }
         for (key, faster) in [(Key::OpenBracket, false), (Key::CloseBracket, true)] {
@@ -346,131 +418,8 @@ impl Editor {
                 self.other_speed(faster);
             }
         }
-        let close = self.timeline.closeness(length);
-        // Plus needs Shift on many keyboards, and has its own key on some.
-        if pressed(Key::Plus) || with(Modifiers::SHIFT, Key::Plus) || pressed(Key::Equals) || with(Modifiers::SHIFT, Key::Equals) {
-            self.timeline.set_closeness(close + 0.12, length, now);
-        }
-        if pressed(Key::Minus) {
-            self.timeline.set_closeness(close - 0.12, length, now);
-        }
-        if pressed(Key::F) {
-            self.timeline.set_closeness(0.0, length, now);
-        }
         if pressed(Key::Escape) {
             self.timeline.leave();
         }
     }
-
-    pub(super) fn tools(&mut self, ui: &mut Ui, playing: bool) {
-        let Some((now, length)) = self.open.as_ref().map(|o| (o.transport.now(), o.cuts.length())) else { return };
-        let room = ui.available_width();
-        let wide = room >= WIDE;
-        let split = |ui: &mut Ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(9.0, 20.0), egui::Sense::hover());
-            ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, LINE));
-        };
-        ui.horizontal(|ui| {
-            ui.set_height(32.0);
-            ui.spacing_mut().item_spacing.x = 4.0;
-            // E7. They go on as long as they are held.
-            let jump = |me: &Self, ui: &mut Ui, icon, name, by: i64| {
-                if (by.abs() < SECOND || room >= NARROW) && repeats(&icon_button(ui, icon, name)) {
-                    me.jump(now + by);
-                }
-            };
-            jump(self, ui, Icon::SecondBack, "One second back (←)", -SECOND);
-            jump(self, ui, Icon::PictureBack, "One picture back (,)", -FRAME);
-            if icon_button(ui, if playing { Icon::Pause } else { Icon::Play }, if playing { "Pause (Space)" } else { "Play (Space)" }).clicked() {
-                self.play_or_pause();
-            }
-            jump(self, ui, Icon::PictureOn, "One picture on (.)", FRAME);
-            jump(self, ui, Icon::SecondOn, "One second on (→)", SECOND);
-            ui.label(RichText::new(clock(now.min(length))).monospace().size(14.0));
-            ui.label(RichText::new(format!("/ {}", clock(length))).monospace().size(14.0).color(DIM));
-            split(ui);
-            for (icon, name, on, back) in [
-                (Icon::Undo, "Undo (Ctrl+Z)", self.history.can_undo(&self.edit), true),
-                (Icon::Redo, "Redo (Ctrl+Shift+Z)", self.history.can_redo(&self.edit), false),
-            ] {
-                if ui.add_enabled_ui(on, |ui| icon_button(ui, icon, name)).inner.clicked() {
-                    self.step(back);
-                }
-            }
-            split(ui);
-            if tool(ui, Icon::Split, "Cut", if self.timeline.strip == Strip::Camera { "Cut the camera at the white line (C)" } else { "Cut at the white line (C)" }, false, wide).clicked() {
-                self.cut_at(self.timeline.strip, now);
-            }
-            if tool(ui, Icon::Scissors, "Scissors", "Cut where you click (S)", self.timeline.scissors, wide).clicked() {
-                self.timeline.scissors = !self.timeline.scissors;
-            }
-            let can = self.open.as_ref().is_some_and(|o| self.meant().can_go(&self.edit, &o.cuts));
-            if ui.add_enabled_ui(can, |ui| tool(ui, Icon::Bin, "Delete", "Delete all that is chosen, or hide the camera there (X)", false, wide)).inner.clicked() {
-                self.delete_chosen();
-            }
-            split(ui);
-            if tool(ui, Icon::Flag, "Marker", "Set a marker at the white line (M)", false, wide).clicked() {
-                self.marker(true);
-            }
-            if tool(ui, Icon::Crop, "Crop", "Hide the edges of the picture", self.edit.crop.is_some(), wide).clicked() {
-                self.crop();
-            }
-            if tool(ui, Icon::Zoom, "Zoom", "Zoom in at the white line (Z)", false, wide).clicked() {
-                self.add_zoom(now, LEAD);
-            }
-            let (has, on) = (self.has_automatic(), self.edit.auto_zoom);
-            if ui.add_enabled_ui(has, |ui| tool(ui, Icon::Auto, "Auto", if on { "Hide all automatic zooms (Shift+Z)" } else { "Bring the automatic zooms back (Shift+Z)" }, has && on, wide)).inner.clicked() {
-                self.automatic();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if icon_button(ui, Icon::Keys, "All keys (Ctrl+/)").clicked() {
-                    self.help = true;
-                }
-                let mut close = self.timeline.closeness(length);
-                if icon_button(ui, Icon::Plus, "Closer (+)").clicked() {
-                    close += 0.12;
-                }
-                ui.spacing_mut().slider_width = if wide { 90.0 } else { 56.0 };
-                let r = ui.add(egui::Slider::new(&mut close, 0.0..=1.0).show_value(false));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "How close the timeline looks"));
-                if icon_button(ui, Icon::Minus, "Wider (−)").clicked() {
-                    close -= 0.12;
-                }
-                if close != self.timeline.closeness(length) {
-                    self.timeline.set_closeness(close, length, now);
-                }
-            });
-        });
-    }
-}
-
-/// The list of keys. It is half as high as the window, and scrolls if that is
-/// not enough. Returns true when it should close.
-pub fn help(ctx: &egui::Context) -> bool {
-    const MARGIN: f32 = 20.0;
-    /// The button below, and the space above it.
-    const CLOSE: f32 = 42.0;
-    let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(14.0).inner_margin(MARGIN);
-    let m = egui::Modal::new(egui::Id::unique("keys")).frame(frame).show(ctx, |ui| {
-        let top = ui.cursor().top();
-        theme::title(ui, "Keys");
-        ui.add_space(4.0);
-        let head = ui.cursor().top() - top;
-        // One should see that there is more, also without the mouse on it.
-        let bar = &mut ui.spacing_mut().scroll;
-        (bar.bar_width, bar.floating_allocated_width, bar.dormant_handle_opacity) = (8.0, 14.0, 0.5);
-        egui::ScrollArea::vertical().max_height(ctx.content_rect().height() / 2.0 - 2.0 * MARGIN - head - CLOSE).show(ui, |ui| {
-            egui::Grid::new("keys").num_columns(2).spacing(vec2(18.0, 7.0)).show(ui, |ui| {
-                for (key, what) in KEYS {
-                    egui::Frame::new().fill(BG).corner_radius(5.0).inner_margin(egui::Margin::symmetric(7, 2)).show(ui, |ui| ui.label(RichText::new(key).size(12.5)));
-                    ui.label(dim(what));
-                    ui.end_row();
-                }
-            });
-        });
-        ui.add_space(6.0);
-        ui.button("Close").clicked()
-    });
-    m.should_close() || m.inner
 }

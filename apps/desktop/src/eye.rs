@@ -3,7 +3,8 @@
 
 use crate::app::App;
 use crate::engine::{Shared, lock};
-use crate::theme::{ACCENT, DIM, LINE, PANEL, TEXT};
+use crate::theme::colors;
+use crate::words::bar as w;
 use anyhow::ensure;
 use eframe::egui::{self, Color32, ColorImage, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
 use std::sync::{Arc, Mutex, Weak};
@@ -128,7 +129,7 @@ impl Watcher {
         while self.viewer() == Viewer::Here {
             // If this one is damaged, the next one may be good.
             if camera.shot()?.is_none_or(|s| decoder.decode_camera(&s.jpeg, 200, &mut image).is_err()) {
-                ensure!(last.elapsed() < PATIENCE, "the camera sends no pictures");
+                ensure!(last.elapsed() < PATIENCE, w().camera_sleeps);
                 // The window would look unused if it had nothing to draw.
                 self.ctx.request_repaint_of(ViewportId::ROOT);
                 continue;
@@ -158,7 +159,7 @@ impl App {
             return Some(r);
         }
         let mut b = egui::ViewportBuilder::default()
-            .with_title("Swoomo camera")
+            .with_title(w().camera_window)
             .with_app_id("swoomo")
             .with_decorations(false)
             .with_transparent(true)
@@ -188,7 +189,7 @@ impl App {
 /// Returns true when it is pulled.
 fn face(ui: &mut Ui, r: Rect, eye: &mut Eye, composited: bool) -> bool {
     let b = ui.interact(r, ui.scope_id().with("face"), Sense::drag());
-    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Your camera"));
+    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, w().your_camera));
     let mut look = lock(&eye.look);
     look.drawn = Instant::now();
     if let Sight::New(_) = look.sight
@@ -202,7 +203,7 @@ fn face(ui: &mut Ui, r: Rect, eye: &mut Eye, composited: bool) -> bool {
     let round = CornerRadius::same(if composited { 14 } else { 0 });
     let p = ui.painter();
     p.add(ui.visuals().popup_shadow.as_shape(r, round));
-    p.rect_filled(r, round, PANEL);
+    p.rect_filled(r, round, colors().panel);
     let text = |t: &str, color| {
         let g = p.layout(t.to_owned(), FontId::proportional(12.5), color, r.width() - 24.0);
         p.galley(r.center() - g.size() / 2.0, g, color);
@@ -211,7 +212,7 @@ fn face(ui: &mut Ui, r: Rect, eye: &mut Eye, composited: bool) -> bool {
         (Sight::Blind(why), _) => {
             let mut c = why.chars();
             let first: String = c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect();
-            text(&format!("{first}."), TEXT);
+            text(&format!("{first}."), colors().text);
         }
         (Sight::Shown | Sight::New(_), Some(t)) => {
             // Fills the frame, and left stays left, as in a mirror.
@@ -223,10 +224,10 @@ fn face(ui: &mut Ui, r: Rect, eye: &mut Eye, composited: bool) -> bool {
             p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(t.id(), uv));
         }
         _ => {
-            text("Starting the camera…", DIM);
+            text(w().starting_camera, colors().dim);
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
     }
-    p.rect_stroke(r, round, Stroke::new(1.0, if b.dragged() { ACCENT } else { LINE }), StrokeKind::Inside);
+    p.rect_stroke(r, round, Stroke::new(1.0, if b.dragged() { colors().accent } else { colors().line }), StrokeKind::Inside);
     b.drag_started()
 }

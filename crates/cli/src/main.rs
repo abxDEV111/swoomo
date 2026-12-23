@@ -1,12 +1,12 @@
 mod record;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use lexopt::prelude::*;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use swoomo_capture::x11;
-use swoomo_control::{Who, default_folder, program, running, send};
+use swoomo_control::{Who, program, recordings_folders, running, send};
 use swoomo_cursors::Style;
 use swoomo_export::{Look, Movie, Quality, Settings};
 use swoomo_project::{Edit, Project, Rect};
@@ -286,13 +286,15 @@ fn sources() -> anyhow::Result<()> {
 }
 
 fn recover(path: Option<PathBuf>) -> anyhow::Result<()> {
-    let path = path.map_or_else(default_folder, Ok)?;
-    let found = match Project::open(&path) {
-        Ok(p) => vec![p],
-        Err(_) => swoomo_project::unfinished(&path),
-    };
-    if found.is_empty() {
-        println!("nothing to recover in {}", path.display());
+    let places = path.map_or_else(recordings_folders, |p| vec![p]);
+    ensure!(!places.is_empty(), "HOME is not set");
+    let mut found = vec![];
+    for path in &places {
+        let here = Project::open(path).map_or_else(|_| swoomo_project::unfinished(path), |p| vec![p]);
+        if here.is_empty() {
+            println!("nothing to recover in {}", path.display());
+        }
+        found.extend(here);
     }
     // A recording that is still running also looks unfinished.
     let running = send(Who::Recorder, "status").ok().and_then(|v| Some(PathBuf::from(v["project"].as_str()?)));

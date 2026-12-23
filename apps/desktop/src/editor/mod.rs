@@ -1,37 +1,59 @@
 //! The editor: one window for one recording, in a process of its own.
 
+mod buttons;
 mod camera;
 mod chosen;
 mod crop;
 mod export;
 mod history;
+mod keys;
 mod panel;
 mod play;
 mod preview;
+mod rail;
+mod thing;
 mod timeline;
 mod tools;
 mod zoom;
 
-use crate::theme::{self, ACCENT, BG, Icon, PANEL, RED, YELLOW, dim, icon_button, primary};
-use chosen::{Chosen, Thing};
+use crate::engine::{Shared, lock};
+use crate::icons::Icon;
+use crate::settings::{self, Settings};
+use crate::settings_window::{self, Page, SettingsWindow};
+use crate::theme::{self, button, colors, dim, icon_button, pulled, sheet, title};
+use crate::words::editor as w;
+use chosen::Thing;
 use crop::{Cropping, Done};
-use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2};
+use eframe::egui::{self, Color32, CursorIcon, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2};
 use export::Export;
 use history::History;
+pub use keys::key_table;
 use panel::{Ask, Panel};
 use play::Transport;
 use preview::{Preview, Screen, Want};
+use rail::{Go, Group};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use swoomo_export::Movie;
-use swoomo_project::{CameraLook, ClickEffect, Crop, Cuts, Edit, Effect, Frame, Project, ZoomPart};
-use timeline::{Act, Given, Timeline, Track};
+use swoomo_project::{CameraLook, ClickEffect, Crop, Cuts, Edit, Effect, Frame, Project, Row, Rows, Section, Track as Sound, View, ZoomPart};
+use timeline::{Act, Given, Lane, Timeline, Track};
 use zoom::Zooms;
 
 pub const SIZE: Vec2 = vec2(1280.0, 860.0);
-pub const LEAST_SIZE: Vec2 = vec2(860.0, 560.0);
-const PANEL_WIDTH: f32 = 316.0;
+/// U4. Down to here, nothing is cut off and everything can be reached.
+pub const LEAST_SIZE: Vec2 = vec2(720.0, 480.0);
+/// What the bars of the desktop and the title of the window may take at a screen.
+const BARS: Vec2 = vec2(16.0, 90.0);
+/// The heights of the row at the top and of the row of tools.
+const TOP: f32 = 48.0;
+const TOOLS: f32 = 46.0;
+/// How wide the settings can be, and their usual width in a small window and
+/// in a large one.
+const PANEL: std::ops::RangeInclusive<f32> = 260.0..=480.0;
+const PANEL_USUAL: [f32; 2] = [284.0, 300.0];
+/// The picture never gets smaller than this, whatever is pulled.
+const PICTURE: Vec2 = vec2(320.0, 170.0);
 /// Pictures are asked for this much ahead, at most.
 const MOST_AHEAD: i64 = 250_000_000;
 /// One frame of a usual screen.
@@ -41,6 +63,21 @@ const DESKTOP: i64 = 16_666_667;
 const QUEUE: i64 = 2;
 /// Settings are saved once they have been left alone for this long.
 const SAVE: Duration = Duration::from_millis(300);
+
+/// U4. What a window of this size has room for.
+#[derive(Clone, Copy)]
+struct Fit {
+    /// Tools and rows show their names.
+    names: bool,
+    /// Some things are only in the menu at the top.
+    tiny: bool,
+}
+
+impl Fit {
+    fn of(size: Vec2) -> Self {
+        Self { names: size.x >= 1180.0, tiny: size.x < 1040.0 || size.y < 640.0 }
+    }
+}
 
 /// What exists once the recording is open.
 struct Open {
@@ -66,10 +103,17 @@ pub struct Editor {
     edit: Edit,
     history: History,
     timeline: Timeline,
+    /// The rows that there is something for.
+    lanes: Vec<Lane>,
+    /// The group of settings that shows while nothing is chosen.
+    group: Group,
     /// While the crop tool is open.
     cropping: Option<Cropping>,
     /// The list of keys is open.
     help: bool,
+    /// The settings of the app, and their window while it is open.
+    settings: Shared<Settings>,
+    settings_window: Option<SettingsWindow>,
     /// What the preview shows.
     look: Arc<Edit>,
     preview: Preview,
@@ -91,15 +135,35 @@ pub struct Editor {
     shown: u64,
     /// The camera part in the settings.
     part_shown: Option<usize>,
-    /// What was chosen when the settings last scrolled to it.
-    scrolled: Chosen,
     /// Goes on after the timeline is let go.
     resume: bool,
     changed: Option<Instant>,
-    message: Option<String>,
+    message: Option<Message>,
     /// Asks before deleting.
     deleting: bool,
+    /// The window has been made to fit the screen.
+    placed: bool,
     stats: Option<Stats>,
+}
+
+/// What it says over the picture. An error stays until someone closes it, and a
+/// note goes by itself.
+struct Message {
+    text: String,
+    until: Option<Instant>,
+}
+
+impl Message {
+    fn error(text: String) -> Self {
+        Self { text, until: None }
+    }
+
+    /// It stays long enough to be read.
+    fn note(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let long = Duration::from_millis(3000 + 60 * text.chars().count() as u64);
+        Self { until: Some(Instant::now() + long), text }
+    }
 }
 
 /// Counts pictures for tests, with SWOOMO_STATS set.
@@ -125,10 +189,13 @@ impl Stats {
     }
 }
 
-/// The settings as the preview needs them. Markers change no picture, and to
-/// crop or to choose the spot of a zoom, one has to see everything.
+/// The settings as the preview needs them. Markers, locks and sounds change no
+/// picture, and to crop or to choose the spot of a zoom, one has to see
+/// everything.
 fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
-    let e = Edit { markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
+    let hidden = |r: Row| Row { hidden: r.hidden, locked: false };
+    let rows = Rows { zoom: hidden(e.rows.zoom), camera: hidden(e.rows.camera), ..Rows::default() };
+    let e = Edit { rows, markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
     if !cropping {
         return e;
     }
@@ -136,16 +203,37 @@ fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
     Edit { crop: None, frame: None, camera, click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
 }
 
+/// U1. What stands between two parts of the window. It can be pulled, and shows
+/// this with a short line in its middle.
+fn border(ui: &Ui, place: Rect, look: CursorIcon, name: &str) -> Response {
+    let r = ui.interact(place, ui.scope_id().with(name), Sense::click_and_drag()).on_hover_cursor(look);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, name));
+    let long = if place.width() > place.height() { vec2(44.0, 4.0) } else { vec2(4.0, 44.0) };
+    ui.painter().rect_filled(Rect::from_center_size(place.center(), long), 2.0, if r.hovered() || r.dragged() { colors().dim } else { colors().track });
+    if r.dragged() { r } else { r.on_hover_text(name) }
+}
+
 impl Editor {
     pub fn new(cc: &eframe::CreationContext, path: &Path) -> anyhow::Result<Self> {
-        theme::style(&cc.egui_ctx);
+        let settings: Shared<Settings> = Arc::new(Mutex::new(Settings::load()));
+        theme::style(&cc.egui_ctx, lock(&settings).theme);
         crate::places::watch(&cc.egui_ctx);
+        let (mine, ctx) = (settings.clone(), cc.egui_ctx.clone());
+        settings::watch(move |s| {
+            *lock(&mine) = s;
+            ctx.request_repaint();
+        });
         let project = Project::open(path)?;
         // Broken settings must not lock anyone out of a recording.
         let (edit, message) = match project.load_edit() {
             Ok(e) => (e, None),
-            Err(e) => (Edit::default(), Some(format!("Your settings for this recording could not be read, so these are the usual ones. {e:#}"))),
+            Err(e) => (Edit::default(), Some(Message::error((w().broken_settings)(&format!("{e:#}"))))),
         };
+        // Until the recording is open. Then nothing jumps.
+        let lanes = project.load().map_or(vec![], |r| {
+            let has = |what: fn(&Section) -> bool| r.sections.iter().any(what);
+            timeline::lanes(has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()))
+        });
         let card = cc.wgpu_render_state.as_ref().map(|g| (g.device.clone(), g.queue.clone()));
         let preview = Preview::start(project.clone(), card, cc.egui_ctx.clone());
         let now = Instant::now();
@@ -153,8 +241,12 @@ impl Editor {
             look: Arc::new(shown(&edit, false, false)),
             history: History::new(edit.clone()),
             timeline: Timeline::default(),
+            lanes,
+            group: Group::default(),
             cropping: None,
             help: false,
+            settings,
+            settings_window: None,
             project,
             edit,
             preview,
@@ -169,11 +261,11 @@ impl Editor {
             ahead: 25_000_000,
             shown: 0,
             part_shown: None,
-            scrolled: Chosen::default(),
             resume: false,
             changed: None,
             message,
             deleting: false,
+            placed: false,
             stats: std::env::var_os("SWOOMO_STATS").map(|_| Stats { since: now, last: 0, frames: 0, longest: Duration::ZERO, at: now }),
         })
     }
@@ -186,8 +278,12 @@ impl Editor {
         if self.changed.take().is_some()
             && let Err(e) = self.project.save_edit(&self.edit)
         {
-            self.message = Some(format!("Your changes could not be saved: {e:#}"));
+            self.message = Some(Message::error((w().not_saved)(&format!("{e:#}"))));
         }
+    }
+
+    fn open_settings(&mut self) {
+        self.settings_window = Some(SettingsWindow::new(Page::General));
     }
 
     fn play_or_pause(&mut self) {
@@ -197,14 +293,14 @@ impl Editor {
         }
         let now = o.transport.now();
         // At the end: from the start.
-        o.transport.play(if now >= o.cuts.length() - 50_000_000 { 0 } else { now }, &o.cuts);
+        o.transport.play(if now >= o.cuts.length() - 50_000_000 { 0 } else { now }, &o.cuts, self.edit.rows);
     }
 
     /// Shows another moment, and goes on playing if it did.
     fn jump(&self, t: i64) {
         let Some(o) = &self.open else { return };
         let t = t.clamp(0, o.cuts.length());
-        if o.transport.playing() { o.transport.play(t, &o.cuts) } else { o.transport.stop(t) }
+        if o.transport.playing() { o.transport.play(t, &o.cuts, self.edit.rows) } else { o.transport.stop(t) }
     }
 
     /// Uses other cuts. The same moment of the recording stays on the screen.
@@ -216,7 +312,7 @@ impl Editor {
         }
         let at = cuts.nearest(o.cuts.recording(o.transport.now()));
         o.cuts = Arc::new(cuts);
-        if o.transport.playing() { o.transport.play(at, &o.cuts) } else { o.transport.stop(at) }
+        if o.transport.playing() { o.transport.play(at, &o.cuts, self.edit.rows) } else { o.transport.stop(at) }
     }
 
     /// Z3. All zooms as they are now.
@@ -249,7 +345,7 @@ impl Editor {
     /// Z2. The chosen zoom, if it stays at a spot and shows at the white line.
     fn aims(&mut self, playing: bool) -> Option<usize> {
         let Some(Thing::Zoom(i)) = self.timeline.chosen.only() else { return None };
-        if playing || self.cropping.is_some() {
+        if playing || self.cropping.is_some() || self.edit.rows.zoom.hidden {
             return None;
         }
         let zooms = self.zooms();
@@ -257,53 +353,32 @@ impl Editor {
         zooms.place(i).filter(|r| stays && r.start <= now && now <= r.end).map(|_| i)
     }
 
-    fn top(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.set_height(34.0);
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-            ui.painter().circle_stroke(r.center(), 7.5, Stroke::new(3.0, ACCENT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled_ui(self.open.is_some(), |ui| primary(ui, "Export")).inner.clicked() {
-                    if let Some(o) = &self.open {
-                        o.transport.pause();
-                    }
-                    self.export.open();
-                }
-                if ui.button("New recording").clicked() {
-                    match std::env::current_exe().and_then(|me| std::process::Command::new(me).spawn()) {
-                        // Not waiting for it leaves a trace in the process list.
-                        Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
-                        Err(e) => self.message = Some(format!("Swoomo could not be opened: {e}")),
-                    }
-                }
-                if icon_button(ui, Icon::Folder, "Show in folder").clicked()
-                    && let Some(Err(e)) = self.project.dir().parent().map(crate::desktop::open)
-                {
-                    self.message = Some(format!("{e:#}"));
-                }
-                if icon_button(ui, Icon::Bin, "Delete this recording").clicked() {
-                    self.deleting = true;
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(self.name()).strong()).truncate());
-                });
-            });
-        });
+    /// U1. Names of the rows that would be in the video if they were not
+    /// hidden.
+    fn left_out(&mut self) -> Vec<String> {
+        let zooms = !self.zooms().shown.is_empty();
+        let e = &self.edit;
+        let there = |l: &Lane| match l {
+            Lane::Zoom => zooms,
+            Lane::Camera => e.camera.parts.iter().any(|p| p.view != View::Screen),
+            _ => true,
+        };
+        self.lanes.iter().filter(|l| l.of(&e.rows).hidden && there(l)).map(|l| l.name().into()).collect()
     }
 
-    fn canvas(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        let area = ui.available_rect_before_wrap().shrink(14.0);
+    fn canvas(&mut self, ui: &mut Ui, frame: &eframe::Frame, tiny: bool) {
+        let area = ui.available_rect_before_wrap().shrink(if tiny { 10.0 } else { 16.0 });
         let movie = match self.preview.movie() {
             Some(Ok(m)) => m,
-            Some(Err(why)) => return middle(ui, area, RED, &format!("This recording cannot be opened: {why}")),
-            None => return drop(ui.put(Rect::from_center_size(area.center(), Vec2::splat(28.0)), egui::Spinner::new().size(28.0).color(ACCENT))),
+            Some(Err(why)) => return middle(ui, area, colors().red, &(w().recording_broken)(&why)),
+            None => return drop(ui.put(Rect::from_center_size(area.center(), Vec2::splat(28.0)), egui::Spinner::new().size(28.0).color(colors().accent))),
         };
-        let (w, h) = movie.size(&self.look, None);
-        let k = (area.width() / w as f32).min(area.height() / h as f32);
+        let (width, height) = movie.size(&self.look, None);
+        let k = (area.width() / width as f32).min(area.height() / height as f32);
         let ppp = ui.ctx().pixels_per_point();
         // Whole pixels, so the picture is not blurred by half of one.
         let whole = |v: f32| (v * ppp / 2.0).round() * 2.0 / ppp;
-        let size = vec2(whole(w as f32 * k), whole(h as f32 * k));
+        let size = vec2(whole(width as f32 * k), whole(height as f32 * k));
         let corner = area.center() - size / 2.0;
         let place = Rect::from_min_size(pos2((corner.x * ppp).round() / ppp, (corner.y * ppp).round() / ppp), size);
         let pixels = ((size.x * ppp).round() as u32, (size.y * ppp).round() as u32);
@@ -314,7 +389,8 @@ impl Editor {
             let transport = Transport::new(movie.clone());
             let cuts = Arc::new(movie.cuts(&self.edit));
             // Plays by itself in tests without a keyboard.
-            if std::env::var_os("SWOOMO_STATS").is_some_and(|v| v == "play") { transport.play(0, &cuts) } else { transport.stop(0) }
+            if std::env::var_os("SWOOMO_STATS").is_some_and(|v| v == "play") { transport.play(0, &cuts, self.edit.rows) } else { transport.stop(0) }
+            self.lanes = timeline::lanes(movie.has_camera(), movie.has_sound(Sound::Microphone), movie.has_sound(Sound::System));
             Open { transport, panel: Panel::new(ui.ctx(), &movie, &self.edit), cuts, movie: movie.clone() }
         });
         let now = o.transport.now();
@@ -351,7 +427,7 @@ impl Editor {
             }
         }
         if let Some(why) = self.preview.error() {
-            middle(ui, area, RED, &format!("The preview stopped: {why}"));
+            middle(ui, area, colors().red, &(w().preview_stopped)(&why));
         }
         if let Some(c) = &mut self.cropping {
             return c.over(ui, place, uncropped);
@@ -373,7 +449,7 @@ impl Editor {
         // The box was drawn after the picture, so it gets the mouse first.
         let before = self.edit.camera.clone();
         let part = self.edit.camera.at(o.at());
-        let on_box = small.is_some_and(|s| camera::over(ui, place, &movie, &mut self.edit, part, s));
+        let on_box = small.filter(|_| !self.edit.rows.camera.locked).is_some_and(|s| camera::over(ui, place, &movie, &mut self.edit, part, s));
         if self.edit.camera != before {
             self.changed = Some(Instant::now());
             ui.ctx().request_repaint();
@@ -394,28 +470,22 @@ impl Editor {
         }
     }
 
-    fn bottom(&mut self, ui: &mut Ui) {
-        let open = self.open.as_ref().map(|o| (o.movie.clone(), o.transport.playing()));
-        ui.set_height(timeline::height(open.as_ref().is_some_and(|o| o.0.has_camera())) + 42.0);
-        let Some((movie, playing)) = open else { return };
-        if let Some(c) = &mut self.cropping {
-            if let Some(done) = c.controls(ui, movie.shape(None)) {
-                if let Done::Keep(crop) = done {
-                    self.edit.crop = crop;
-                }
-                self.cropping = None;
-            }
-            return;
-        }
-        self.tools(ui, playing);
-        ui.add_space(4.0);
+    /// The row of tools and the timeline.
+    fn bottom(&mut self, ui: &mut Ui, fit: Fit) {
+        let Some((movie, playing)) = self.open.as_ref().map(|o| (o.movie.clone(), o.transport.playing())) else { return };
+        let all = ui.max_rect();
+        let tools = all.with_max_y(all.top() + TOOLS);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(tools.shrink2(vec2(if fit.tiny { 8.0 } else { 14.0 }, 0.0))), |ui| self.tools(ui, playing, fit.names));
+        ui.painter().hline(all.x_range(), tools.bottom(), Stroke::new(1.0, colors().line));
         // The buttons may have changed something.
         let zooms = self.zooms();
+        let automatic = self.has_automatic();
         let Some(o) = &self.open else { return };
-        let (cuts, now) = (o.cuts.clone(), o.transport.now());
+        let (cuts, now, frozen) = (o.cuts.clone(), o.transport.now(), self.cropping.is_some());
         let filmed = movie.filmed(i64::from(self.edit.camera.delay) * 1_000_000);
         let camera = movie.has_camera().then_some(Track { parts: &self.edit.camera.parts, filmed: &filmed });
-        let act = self.timeline.show(ui, &Given { camera, cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, looks_at: self.looks_at, clicks: movie.clicks(), markers: &self.edit.markers });
+        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, small: !fit.names, frozen };
+        let act = ui.scope_builder(egui::UiBuilder::new().max_rect(all.with_min_y(tools.bottom() + 1.0)), |ui| self.timeline.show(ui, &given)).inner;
         match act {
             Some(Act::To(t, true)) => {
                 self.resume |= o.transport.playing();
@@ -423,16 +493,16 @@ impl Editor {
             }
             Some(Act::To(t, false)) => {
                 if std::mem::take(&mut self.resume) || o.transport.playing() {
-                    o.transport.play(t.clamp(0, cuts.length()), &o.cuts);
+                    o.transport.play(t.clamp(0, cuts.length()), &o.cuts, self.edit.rows);
                 } else {
                     o.transport.stop(t);
                 }
             }
-            Some(Act::CutAt(strip, t)) => self.cut_at(strip, t),
-            Some(Act::Show(i, view)) => self.edit.camera.parts[i].view = view,
+            Some(Act::CutAt(lane, t)) => self.cut_at(lane, t),
             Some(Act::AddZoom(t)) => self.add_zoom(t, 0),
             Some(Act::Zooms(all, moved)) => self.set_zooms(all, moved),
-            Some(Act::Delete) => self.delete_chosen(),
+            Some(Act::Row(lane, row)) => self.set_row(lane, row),
+            Some(Act::Automatic) => self.automatic(),
             Some(Act::Edge { clip, start, to }) => {
                 let mut c = (*cuts).clone();
                 if start { c.set_start(clip, to) } else { c.set_end(clip, to) }
@@ -460,31 +530,142 @@ impl Editor {
         }
     }
 
+    /// U1. The settings: of what is chosen, or else one group of them.
+    fn side(&mut self, ui: &mut Ui) {
+        let zooms = self.zooms();
+        let (part, keys) = (self.part_shown, !self.covered(ui.ctx()));
+        let Some(o) = &mut self.open else { return };
+        if let Some(c) = &mut self.cropping {
+            if let Some(done) = c.controls(ui, o.movie.shape(None), keys) {
+                if let Done::Keep(crop) = done {
+                    self.edit.crop = crop;
+                }
+                self.cropping = None;
+            }
+            return;
+        }
+        let (width, height) = o.movie.canvas(self.edit.crop);
+        let upright = width < height;
+        if self.timeline.chosen.is_empty() {
+            return o.panel.group(ui, self.group, &mut self.edit, &o.cuts, part, upright);
+        }
+        let (mut cuts, parts) = ((*o.cuts).clone(), self.edit.camera.parts.len());
+        let ask = thing::show(ui, &mut o.panel, &self.timeline.chosen, &mut self.edit, &mut cuts, &zooms, upright);
+        // The numbers are others now.
+        if self.edit.camera.parts.len() != parts {
+            self.timeline.chosen.retain(|t| !matches!(t, Thing::Part(_)));
+        }
+        if cuts != *o.cuts {
+            self.set_cuts(cuts);
+        }
+        match ask {
+            Some(Ask::Back) => self.timeline.chosen.clear(),
+            Some(Ask::Delete) => self.delete_chosen(),
+            Some(Ask::Cut(t)) => self.cut_there(&[t]),
+            Some(Ask::CutAtMarkers) => self.cut_at_markers(),
+            Some(Ask::Zoom(i, new)) => self.change_zoom(i, new),
+            None => {}
+        }
+    }
+
+    /// U1. Both borders that can be pulled: beside the settings, and above the
+    /// timeline. `picture` is what is left between them.
+    fn borders(&mut self, ui: &Ui, picture: Rect, [least, most]: [f32; 2]) {
+        let all = ui.max_rect();
+        let beside = border(ui, Rect::from_x_y_ranges(picture.right() - 4.0..=picture.right() + 4.0, picture.y_range()), CursorIcon::ResizeHorizontal, w().panel_border);
+        let above = border(ui, Rect::from_x_y_ranges(all.x_range(), picture.bottom() - 4.0..=picture.bottom() + 4.0), CursorIcon::ResizeVertical, w().timeline_border);
+        let width = pulled(&beside, pos2(picture.right(), 0.0)).map(|p| all.right() - rail::WIDTH - p.x);
+        let height = pulled(&above, pos2(0.0, picture.bottom())).map(|p| (all.bottom() - TOOLS - p.y).clamp(least, most));
+        let mut s = lock(&self.settings);
+        if let Some(v) = width {
+            let most = PANEL.end().min(all.width() - rail::WIDTH - PICTURE.x);
+            s.panel_width = Some(v.clamp(*PANEL.start(), most.max(*PANEL.start())).round());
+        }
+        if let Some(v) = height {
+            s.timeline_height = Some(v.round());
+        }
+        // Saved once it is let go. A double click brings the usual size back.
+        let mut saved = Ok(());
+        if beside.drag_stopped() || beside.double_clicked() {
+            let v = s.panel_width.filter(|_| !beside.double_clicked());
+            saved = s.change(|s| s.panel_width = v);
+        } else if above.drag_stopped() || above.double_clicked() {
+            let v = s.timeline_height.filter(|_| !above.double_clicked());
+            saved = s.change(|s| s.timeline_height = v);
+        }
+        drop(s);
+        if let Err(e) = saved {
+            self.message = Some(Message::error((w().settings_not_saved)(&format!("{e:#}"))));
+        }
+        if width.is_some() || height.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn delete(&mut self, ctx: &egui::Context) {
-        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, theme::LINE)).corner_radius(14.0).inner_margin(20.0);
-        let m = egui::Modal::new(egui::Id::unique("delete")).frame(frame).show(ctx, |ui| {
+        let m = egui::Modal::new(egui::Id::unique("delete")).frame(sheet(ctx)).show(ctx, |ui| {
             ui.set_width(340.0);
-            ui.label(RichText::new("Delete this recording for good?").size(16.0).strong());
-            ui.label(dim("Videos that you have exported stay."));
+            title(ui, w().delete_sure);
+            ui.label(dim(w().delete_exports));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("Delete").color(RED)).clicked() {
+                if ui.add(egui::Button::new(RichText::new(w().delete).color(colors().red)).min_size(vec2(0.0, 32.0))).clicked() {
                     self.deleting = false;
                     match crate::engine::delete(self.project.dir()) {
                         Ok(()) => {
                             self.changed = None;
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
-                        Err(e) => self.message = Some(format!("{e:#}")),
+                        Err(e) => self.message = Some(Message::error(format!("{e:#}"))),
                     }
                 }
-                if ui.button("Keep").clicked() {
+                if button(ui, w().keep).clicked() {
                     self.deleting = false;
                 }
             });
         });
         if m.should_close() {
             self.deleting = false;
+        }
+    }
+
+    /// U4. Once at the start: a window as large as the screen would end below it.
+    fn fit_screen(&mut self, ctx: &egui::Context) {
+        let (monitor, full) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true)));
+        let Some(monitor) = monitor.filter(|_| !self.placed) else { return };
+        self.placed = true;
+        let (size, most) = (ctx.content_rect().size(), (monitor - BARS).max(LEAST_SIZE));
+        if !full && size.min(most) != size {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.min(most)));
+        }
+    }
+
+    /// Over the picture, so that all settings can still be reached.
+    fn say(&mut self, ctx: &egui::Context, picture: Rect) {
+        let Some(m) = &mut self.message else { return };
+        let color = if m.until.is_none() { colors().red } else { colors().yellow };
+        let at = pos2(picture.center().x, picture.top() + 10.0);
+        let shown = egui::Area::new(egui::Id::unique("message")).order(egui::Order::Tooltip).pivot(egui::Align2::CENTER_TOP).fixed_pos(at).show(ctx, |ui| {
+            egui::Frame::new().fill(colors().raised).stroke(Stroke::new(1.0, color)).corner_radius(11.0).inner_margin(Margin { left: 14, right: 6, top: 5, bottom: 5 }).show(ui, |ui| {
+                // The button needs its place beside a long text.
+                let room = (picture.width() - 20.0).min(560.0) - 20.0 - 40.0;
+                let text = ui.painter().layout(m.text.clone(), egui::FontId::proportional(12.5), colors().text, room);
+                ui.spacing_mut().interact_size.y = text.size().y.max(32.0);
+                ui.horizontal(|ui| {
+                    ui.label(text);
+                    icon_button(ui, Icon::Close, w().close_message).clicked()
+                }).inner
+            }).inner
+        });
+        if let Some(until) = &mut m.until {
+            // Nobody reads faster because the mouse is on it.
+            if shown.response.contains_pointer() {
+                *until = (*until).max(Instant::now() + Duration::from_secs(2));
+            }
+            ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
+        }
+        if shown.inner || m.until.is_some_and(|t| t <= Instant::now()) {
+            self.message = None;
         }
     }
 }
@@ -496,13 +677,14 @@ fn middle(ui: &Ui, area: Rect, color: Color32, text: &str) {
 
 impl eframe::App for Editor {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        theme::follow(ctx, lock(&self.settings).theme);
         if let Some(t) = self.changed {
             if t.elapsed() >= SAVE { self.save() } else { ctx.request_repaint_after(SAVE) }
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.export.is_working() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.message = Some("Your video is still being exported. Cancel that first, or wait for it.".into());
+                self.message = Some(Message::note(w().still_exporting));
             } else {
                 self.save();
             }
@@ -512,59 +694,42 @@ impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let before = self.edit.clone();
+        self.fit_screen(&ctx);
         self.keys(&ctx);
-        let fill = |c, x, y| egui::Frame::new().fill(c).inner_margin(egui::Margin::symmetric(x, y));
-        egui::Panel::top("top").frame(fill(PANEL, 14, 8)).show(ui, |ui| self.top(ui));
-        egui::Panel::bottom("bottom").frame(fill(PANEL, 14, 10)).show(ui, |ui| self.bottom(ui));
+        let size = ui.max_rect().size();
+        let fit = Fit::of(size);
+        let (width, height) = { let s = lock(&self.settings); (s.panel_width, s.timeline_height) };
+        let width = width.unwrap_or(PANEL_USUAL[usize::from(!fit.tiny)]).min(size.x - rail::WIDTH - PICTURE.x).clamp(*PANEL.start(), *PANEL.end());
+        let [least, usual, most] = timeline::heights(&self.lanes, !fit.names);
+        let most = most.min(size.y - TOP - TOOLS - PICTURE.y).max(least);
+        let height = height.unwrap_or(usual.min(size.y * 0.42)).clamp(least, most);
+
+        let part = |side: i8| egui::Frame::new().fill(colors().panel).inner_margin(Margin::symmetric(side, 0));
+        egui::Panel::top("top").exact_size(TOP).frame(part(if fit.tiny { 8 } else { 14 })).show(ui, |ui| self.top(ui, fit.tiny));
+        egui::Panel::bottom("bottom").exact_size(TOOLS + height).frame(part(0)).show(ui, |ui| self.bottom(ui, fit));
         // While it plays, the settings stay with one part, or they would jump.
         let playing = self.open.as_ref().is_some_and(|o| o.transport.playing());
-        let on_part = matches!(self.timeline.chosen.last(), Some(Thing::Part(_)));
-        if !playing || on_part {
+        if !playing {
             self.part_shown = self.part();
         }
-        let part = self.part_shown;
-        let upright = self.open.as_ref().is_some_and(|o| { let c = o.movie.canvas(self.edit.crop); c.0 < c.1 });
-        let mut ask = None;
-        egui::Panel::right("settings").exact_size(PANEL_WIDTH).resizable(false).frame(fill(PANEL, 0, 0)).show(ui, |ui| {
-            let Some(o) = &mut self.open else { return };
-            let mut cuts = (*o.cuts).clone();
-            let camera = part.map(|p| camera::Shown { part: p, chosen: on_part, upright });
-            // A part was just chosen, so its settings come into view.
-            let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
-            if self.timeline.chosen != self.scrolled {
-                self.scrolled = self.timeline.chosen.clone();
-                if on_part {
-                    scroll = scroll.vertical_scroll_offset(0.0);
-                }
+        let still = self.cropping.is_some();
+        let lit = (self.timeline.chosen.is_empty() && !still).then_some(self.group);
+        let has_camera = self.lanes.contains(&Lane::Camera);
+        // The crop tool shows the plain recording, so no other setting would.
+        // Its line is drawn inside, because egui would take the place for it from
+        // the icons.
+        let go = egui::Panel::right("rail").exact_size(rail::WIDTH).resizable(false).show_separator_line(false).frame(part(0)).show(ui, |ui| ui.add_enabled_ui(!still, |ui| rail::show(ui, has_camera, lit)).inner).inner;
+        egui::Panel::right("side").exact_size(width).resizable(false).frame(part(0)).show(ui, |ui| self.side(ui));
+        match go {
+            Some(Go::Group(g)) => {
+                self.group = g;
+                self.timeline.chosen.clear();
             }
-            let was = self.edit.clone();
-            // The crop tool shows the plain recording, so nothing here would.
-            ui.add_enabled_ui(self.cropping.is_none(), |ui| {
-                ask = o.panel.chosen(ui, &mut self.edit, &mut cuts, &self.timeline.chosen);
-                scroll.show(ui, |ui| {
-                    egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| o.panel.show(ui, &mut self.edit, &cuts, camera));
-                });
-            });
-            // The numbers are others now.
-            if self.edit.zooms != was.zooms {
-                self.timeline.chosen.retain(|t| !matches!(t, Thing::Zoom(_)));
-            }
-            if self.edit.camera.parts.len() != was.camera.parts.len() {
-                self.timeline.chosen.retain(|t| !matches!(t, Thing::Part(_)));
-            }
-            if cuts != *o.cuts {
-                self.set_cuts(cuts);
-            }
-            if self.edit.auto_zoom != was.auto_zoom {
-                self.leave_hidden();
-            }
-        });
-        match ask {
-            Some(Ask::Delete) => self.delete_chosen(),
-            Some(Ask::Cut(t)) => self.cut_there(&[t]),
-            Some(Ask::CutAtMarkers) => self.cut_at_markers(),
+            Some(Go::Keys) => self.help = true,
+            Some(Go::Settings) => self.open_settings(),
             None => {}
         }
+
         if self.edit != before {
             self.changed = Some(Instant::now());
             ctx.request_repaint_after(SAVE);
@@ -586,30 +751,34 @@ impl eframe::App for Editor {
             self.look = Arc::new(look);
         }
         self.history.note(&self.edit, busy);
-        egui::CentralPanel::default().frame(fill(BG, 0, 0)).show(ui, |ui| self.canvas(ui, frame));
-        if let Some(o) = &self.open {
-            self.export.show(&ctx, &self.project, &o.movie, &self.edit);
+        // U1. A sound that is muted while it plays stops at once.
+        let sounds = |r: &Rows| (r.microphone.hidden, r.system.hidden);
+        if sounds(&self.edit.rows) != sounds(&before.rows)
+            && let Some(o) = self.open.as_ref().filter(|o| o.transport.playing())
+        {
+            self.jump(o.transport.now());
+        }
+
+        let picture = egui::CentralPanel::default().frame(egui::Frame::new().fill(colors().ground)).show(ui, |ui| {
+            let place = ui.max_rect();
+            self.canvas(ui, frame, fit.tiny);
+            place
+        }).inner;
+        self.borders(ui, picture, [least, most]);
+        if self.export.is_open() {
+            let hidden = self.left_out();
+            if let Some(o) = &self.open {
+                self.export.show(&ctx, &self.project, &o.movie, &self.edit, &hidden);
+            }
         }
         if self.deleting {
             self.delete(&ctx);
         }
         if self.help {
-            self.help = !tools::help(&ctx);
+            self.help = !keys::help(&ctx);
         }
-        if let Some(m) = self.message.clone() {
-            let shown = egui::Area::new(egui::Id::unique("message")).order(egui::Order::Tooltip).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 62.0)).show(&ctx, |ui| {
-                egui::Frame::new().fill(theme::RAISED).stroke(Stroke::new(1.0, YELLOW)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
-                    ui.set_max_width(560.0);
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(m).wrap());
-                        icon_button(ui, Icon::Close, "Close this message").clicked()
-                    }).inner
-                }).inner
-            });
-            if shown.inner {
-                self.message = None;
-            }
-        }
+        settings_window::modal(&ctx, &mut self.settings_window, &self.settings);
+        self.say(&ctx, picture);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {

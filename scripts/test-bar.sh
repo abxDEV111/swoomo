@@ -1,53 +1,111 @@
 #!/usr/bin/env bash
 # Uses the recording bar like a person does, with a made-up pointer on invisible
 # desktops: a simple one, GNOME's window manager with the graphics card, and the
-# same on Wayland. Needs `cargo build --release --workspace` first. Takes about
-# a minute and a half.
+# same on Wayland. The first two also try the settings, and there is a small
+# screen. Needs `cargo build --release --workspace` first. All at once, it takes
+# about a minute and a half. Pictures are in target/bar/. With names of parts,
+# such as x11-settings, it does only those.
+# With SWOOMO_PLACES the bar writes down where every control is, so `press`
+# finds them by name.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+logs=target/bar
 if [ -z "${BOX:-}" ]; then
-  logs=target/bar; mkdir -p $logs
-  scripts/x11-box.sh "$0" >$logs/simple.log 2>&1 & simple=$!
-  scripts/gnome-box.sh "$0" >$logs/gnome.log 2>&1 & gnome=$!
-  scripts/wayland-box.sh "$0" >$logs/wayland.log 2>&1 & wayland=$!
-  failed=0
-  wait $simple || failed=1
-  wait $gnome || failed=1
-  wait $wayland || failed=1
-  for l in simple gnome wayland; do echo "$l: $(grep -c '^ok' $logs/$l.log) passed"; grep '^WRONG' $logs/$l.log || true; done
+  mkdir -p $logs
+  failed=0; jobs=(); all=("$@"); [ $# != 0 ] || all=({x11,gnome,wayland}-bar {x11,gnome}-settings x11-small)
+  for l in "${all[@]}"; do
+    size=1920x1080; [ "$l" != x11-small ] || size=720x480
+    SCREEN=$size scripts/"${l%-*}"-box.sh "$0" "$l" >$logs/"$l".log 2>&1 & jobs+=($!)
+  done
+  for j in "${jobs[@]}"; do wait "$j" || failed=1; done
+  for l in "${all[@]}"; do echo "$l: $(grep -c '^ok' $logs/"$l".log) passed"; grep '^WRONG' $logs/"$l".log || true; done
   [ $failed = 0 ] || echo "see $logs/"
   exit $failed
 fi
 
-app=; home=$(mktemp -d); trap 'kill $app 2>/dev/null || true; rm -rf "$home"' EXIT
-export HOME=$home; unset XDG_CONFIG_HOME
-settings=$home/.config/swoomo/settings.json
-mkdir -p "$home/Videos/Swoomo" "${settings%/*}"; echo '{"setup_seen":true,"countdown":3}' >"$settings"
+box=${1%-*} part=${1#*-}
+app=; home=$(mktemp -d); trap 'kill $app 2>/dev/null || true; pkill -f -- "--edit $home" || true; chmod -R u+w "$home"; rm -rf "$home"' EXIT
+export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME
+settings=$home/.config/swoomo/settings.json videos=$home/Videos/Swoomo
+mkdir -p "$videos" "${settings%/*}"
 wrong=0
 is() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1: $2 instead of $3"; wrong=1; fi; }
 x() { docker exec "$BOX" xdotool "$@"; }
-start() { SWOOMO_STATS=1 target/release/swoomo-app "$@" >>"$home/log" 2>&1 & app=$!; sleep 2.5; }
+start() {
+  rm -f "$home"/places*
+  SWOOMO_STATS=1 target/release/swoomo-app "$@" >>"$home/log" 2>&1 & app=$!
+  for _ in $(seq 60); do [ ! -s "$home/places.bar" ] || break; sleep .1; done
+  sleep 1.2
+}
 stop() { kill $app; wait $app 2>/dev/null || true; pkill -f -- "--edit $home" || true; }
-picture() { if [ -n "${PICTURE:-}" ]; then ffmpeg -nostdin -loglevel error -y -f x11grab -video_size 1920x1080 -i "$DISPLAY" -frames:v 1 "$PICTURE-$1-$(basename "$DISPLAY" | tr -d :).png" 2>/dev/null; fi; }
+shot() { ffmpeg -nostdin -loglevel error -y -f x11grab -video_size "$SCREEN" -i "${PICTURE:-$DISPLAY}" -frames:v 1 "$logs/$box-$part-$1.png" 2>/dev/null || true; }
 # What the app says about the camera, because its light would be on.
 light() { grep '^camera' "$home/log" | tail -1; }
 editors() { pgrep -fc -- "--edit $home" || true; }
+# Something from the settings.
+key() { python3 -c "import json; print(json.load(open('$settings')).get('$1'))"; }
 
-if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-  # Nobody can ask here where windows are. But the camera is on only while the
-  # bar is drawn. A minimised bar needs a new process to come back.
-  at() { x mousemove $((432 + $1)) 1028 sleep .2 click 1; sleep "$2"; }
-  again() { target/release/swoomo-app --fake >/dev/null; sleep 3; }
-  sed -i 's/"countdown":3/"countdown":0/' "$settings"
+# Left, top, width and height on the screen of the control with this name, or
+# whose name starts like this. Waits a little for it. A second word is the title
+# of its window.
+area() {
+  python3 - "$home/places.bar.screen" "$@" <<'P'
+import sys, time
+file, name, *window = sys.argv[1:]
+for _ in range(20):
+    try:
+        all = [l.rstrip("\n").split("\t") for l in open(file)]
+    except OSError:
+        all = []
+    all = [l for l in all if len(l) == 9 and (not window or l[8] == window[0])]
+    # Words that only stand there come last.
+    all.sort(key=lambda l: l[7] == "Label")
+    good = [l for l in all if l[6] == name] or [l for l in all if l[6].startswith(name)]
+    if good:
+        break
+    time.sleep(.1)
+else:
+    print(f"nothing here is called {name}", file=sys.stderr)
+print(*(good[0][:4] if good else [0, 0, 0, 0]))
+P
+}
+# Its middle.
+spot() { area "$@" | (read -r a b w h; echo $((a + w / 2)) $((b + h / 2))); }
+# Clicks it: name, seconds to wait, title of the window.
+press() { x mousemove $(spot "$1" ${3:+"$3"}) sleep .15 click 1; sleep "${2:-.7}"; }
+# Texts in the popup that stand on top of each other. There should be none.
+piled() {
+  python3 - "$home/places.bar.screen" <<'P'
+import sys
+all = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])]
+all = [(*map(int, l[:4]), l[6]) for l in all if len(l) == 9 and l[7] == "Label" and l[8] != "root"]
+for i, (x, y, w, h, one) in enumerate(all):
+    for a, b, c, d, two in all[:i]:
+        if min(x + w, a + c) - max(x, a) > 2 and min(y + h, b + d) - max(y, b) > 2:
+            print(f" {one} on {two}", end="")
+P
+}
+# yes if there is something with a name that starts like this.
+has() { if grep -qF -- "	$1" "$home/places.bar.screen"; then echo yes; else echo no; fi; }
+
+if [ "$box" = wayland ]; then
+  # The bar's window covers the whole screen here. A minimised bar needs a new
+  # process to come back.
+  again() { rm -f "$home/places.bar"; target/release/swoomo-app --fake >/dev/null; for _ in $(seq 60); do [ ! -s "$home/places.bar" ] || break; sleep .1; done; sleep 1.5; }
+  echo '{"setup_seen":true,"countdown":0}' >"$settings"
   start --fake; is "no camera at first" "$(light)" ""
-  at 540 2; is "camera on" "$(light)" "camera on"
+  press Settings; press Light; is "the settings open in the bar's own window" "$(key theme)" light
+  press Recording; is "and have their pages" "$(has 'What works on this desktop')" yes; shot settings
+  press General; press "Like the system"; x key Escape; sleep .5
+  is "Escape closes them" "$(has 'What works on this desktop')$(key theme)" nosystem
+  press Camera 2; is "camera on" "$(light)" "camera on"
   x key super+h; sleep 3.5; is "a minimised bar films nobody" "$(light)" "camera off"
   again; is "opening Swoomo again brings it back" "$(light)" "camera on"
-  at 946 3; is "it closes before the recording" "$(light)" "camera off"
-  again; at 704 3; is "opening Swoomo again also shows the small bar, with Stop" "$(target/release/swoomo status 2>&1 | grep -c seconds) $(editors)" "0 1"
+  press Record 3; is "it closes before the recording" "$(light)" "camera off"
+  again; press Stop 3; is "opening Swoomo again also shows the small bar, with Stop" "$(target/release/swoomo status 2>&1 | grep -c seconds) $(editors)" "0 1"
   is "nobody is filmed while the editor is open" "$(light)" "camera off"
   stop; export SWOOMO_FAKE_CAMERA=unplug:120
-  start --fake; at 946 6; target/release/swoomo stop >/dev/null; sleep 3
+  start --fake; press Record 6; target/release/swoomo stop >/dev/null; sleep 3
   is "the bar says that the camera was unplugged" "$(ps -o args= -p $app | grep -o 'The camera was unplugged') $(editors)" "The camera was unplugged 0"
   x key super+h; sleep 1; again
   is "and still says so when it was minimised" "$(ps -o args= -p $app | grep -c -- "--done .* --note The camera was unplugged")" 1
@@ -61,15 +119,15 @@ windows() {
   docker exec "$BOX" sh -c 'for w in $(xdotool search --onlyvisible --name "$0" 2>/dev/null); do xdotool getwindowgeometry --shell $w; done' "$1" |
     awk -F= '/^(X|Y|WIDTH)=/ { printf "%s ", $2 } /^HEIGHT=/ { print $2 " " }'
 }
-bar() { windows '^Swoomo$' | grep -E ' (1056|482) 122 $' | head -1; }
-panel() { windows '^Swoomo$' | grep -vE ' (1056|482) 122 $' || true; }
-key() { python3 -c "import json; print(json.load(open('$settings')).get('$1'))"; }
-to() { read -r X Y _ < <(bar); x mousemove $((X + $1)) $((Y + 70)) sleep .15 click 1; sleep "${2:-.7}"; }
-# Pulls the dots like a hand does, and says how far the bar has moved.
+# The bar has three sizes: with names, only icons, and while it records.
+bar() { windows '^Swoomo$' | grep -E ' (1084|684|482) 122 $' | head -1; }
+panel() { windows '^Swoomo$' | grep -vE ' (1084|684|482) 122 $' || true; }
+# Pulls something on the bar like a hand does, and says how far the bar moved:
+# name, to the right, down, steps.
 pull() {
-  read -r X Y _ < <(bar)
+  read -r a b < <(spot "$1"); read -r X Y _ < <(bar)
   # shellcheck disable=SC2046
-  x $(python3 - $((X + ${4:-69})) $((Y + 70)) "$1" "$2" "$3" <<'P'
+  x $(python3 - "$a" "$b" "$2" "$3" "$4" <<'P'
 import sys
 x, y, dx, dy, n = map(int, sys.argv[1:])
 c = [f"mousemove {x} {y} sleep .08 mousedown 1 sleep .05"]
@@ -82,60 +140,161 @@ P
   )
   read -r a b _ < <(bar); moved="$((a - X)),$((b - Y))"
 }
+# Light or dark: the bar's ground beside the button that closes it.
+ground() {
+  read -r X Y _ < <(bar)
+  ffmpeg -nostdin -loglevel quiet -f x11grab -video_size 2x2 -i "$DISPLAY+$((X + 30)),$((Y + 70))" -frames:v 1 -f rawvideo -pix_fmt gray - |
+    od -An -tu1 -N1 | awk '{ print ($1 < 60 ? "dark" : $1 > 190 ? "light" : $1) }'
+}
+recording() { target/release/swoomo status 2>&1 | grep -c seconds || true; }
 
+if [ "$part" = bar ]; then
+usual="418 958 1084 122 "
 # Someone new, who uses the bar and never presses "Get started".
 ears() { pactl list short source-outputs | wc -l; }
-echo '{}' >"$settings"; start
+echo '{}' >"$settings"; start; shot welcome
 is "nothing listens before the welcome page was seen" "$([ -n "$(panel)" ] && echo welcome) $(ears)" "welcome 0"
-to 415; is "using the bar closes it for good" "$(panel)$(key setup_seen)" True; to 415 1
+press Mic; is "using the bar closes it for good" "$(panel)$(key setup_seen)" True; press Mic 1
 is "the microphone and the computer sound have live levels" "$(key microphone) $(ears)" "True 2"
 stop; echo '{"setup_seen":true,"countdown":3}' >"$settings"
 
 start
-is "the bar is at the bottom middle" "$(bar)" "432 958 1056 122 "
-for at in 100 134 415 540 656 876 946; do pull 60 -200 15 $at; is "a pull at $at leaves it there" "$moved" 0,0; x key Escape; sleep .2; done
+is "the bar is at the bottom middle" "$(bar)" "$usual"
+for name in Screen Window Mic Camera Sound Countdown Record; do pull "$name" 60 -200 15; is "a pull at $name leaves it there" "$moved" 0,0; x key Escape; sleep .2; done
 for by in "-250 -300 40" "300 -200 25" "180 -260 15" "-60 90 40"; do
   # shellcheck disable=SC2086
-  pull $by; is "the dots pulled by $by" "$moved" "$(echo "$by" | cut -d' ' -f1,2 | tr ' ' ,)"
+  pull "Move the bar" $by; is "the dots pulled by $by" "$moved" "$(echo "$by" | cut -d' ' -f1,2 | tr ' ' ,)"
 done
-pull -2000 2000 40; is "past the corner it stays on the screen" "$(bar)" "-26 984 1056 122 "
-stop; start; is "the same place after a restart" "$(bar)" "-26 984 1056 122 "
-read -r X Y _ < <(bar); x mousemove $((X + 69)) $((Y + 70)) sleep .2 click --repeat 2 --delay 90 1; sleep .7
-is "a double click brings it back" "$(bar)" "432 958 1056 122 "
+pull "Move the bar" -2000 2000 40; is "past the corner it stays on the screen" "$(bar)" "-26 984 1084 122 "
+stop; start; is "the same place after a restart" "$(bar)" "-26 984 1084 122 "
+# shellcheck disable=SC2046
+x mousemove $(spot "Move the bar") sleep .2 click --repeat 2 --delay 90 1; sleep .7
+is "a double click brings it back" "$(bar)" "$usual"
 
-for at in 809 843 751 598 843 493; do
-  to $at; read -r _ y _ h < <(panel); is "what opens at $at ends above the bar" $((y + h)) 1002; is "the bar stays" "$(bar)" "432 958 1056 122 "
+for name in "Recent recordings" Settings Countdown "Choose a camera" Settings "Choose a microphone"; do
+  press "$name"; read -r _ y _ h < <(panel); is "$name ends above the bar" $((y + h)) 1002; is "the bar stays" "$(bar)" "$usual"
 done
-to 493; is "the same button closes it" "$(panel)" ""
-to 843; x mousemove 100 500 click 1; sleep .6; is "a click elsewhere closes it" "$(panel)" ""
-to 843; x key Escape; sleep .6; is "Escape closes it" "$(panel)" ""
-to 415; is "microphone off" "$(key microphone)" False; to 415; is "microphone on" "$(key microphone)" True
+press "Choose a microphone"; is "the same button closes it" "$(panel)" ""
+press Settings; x mousemove 100 500 click 1; sleep .6; is "a click elsewhere closes it" "$(panel)" ""
+press Settings; x key Escape; sleep .6; is "Escape closes it" "$(panel)" ""
+press Mic; is "microphone off" "$(key microphone)" False; press Mic; is "microphone on" "$(key microphone)" True
 
 mirror() { windows '^Swoomo camera$' | tr -d '\n'; }
 is "no camera at first" "$(mirror)$(light)" ""
-to 540 1.5; is "camera on" "$(key camera)" True; is "it shows at the corner" "$(mirror)" "1658 916 252 154 "
-picture bar
-to 540; is "camera off" "$(key camera) $(light)" "False camera off"; is "and gone" "$(mirror)" ""
-to 540 1.2
+press Camera 1.5; is "camera on" "$(key camera)" True; is "it shows at the corner" "$(mirror)" "1658 916 252 154 "
+shot camera
+press Camera; is "camera off" "$(key camera) $(light)" "False camera off"; is "and gone" "$(mirror)" ""
+press Camera 1.2
 x windowminimize "$(x search --onlyvisible --name '^Swoomo$' | head -1)"; sleep 1
 is "a minimised bar films nobody" "$(light)$(mirror)" "camera off"
 target/release/swoomo-app >/dev/null; sleep 1.5; is "opening Swoomo again brings both back" "$(light) $(mirror)" "camera on 1658 916 252 154 "
-to 946 1.5; is "it closes before the recording" "$(light)$(mirror)" "camera off"; is "the countdown is a small bar" "$(bar)" "719 958 482 122 "
-to 417 1.2; is "Cancel brings the bar back" "$(bar)" "432 958 1056 122 "; is "nothing is recorded" "$(ls "$home/Videos/Swoomo")" ""
-to 946 5; x key ctrl+alt+r; sleep 3; is "Record, and the shortcut stops it" "$(find "$home/Videos/Swoomo" -name recording.json | wc -l)" 1
-is "with the camera" "$(find "$home/Videos/Swoomo" -name 'camera-0001.mkv' -size +100k | wc -l)" 1
+press Record 1.5; is "it closes before the recording" "$(light)$(mirror)" "camera off"; is "the countdown is a small bar" "$(bar)" "719 958 482 122 "
+press Cancel 1.2; is "Cancel brings the bar back" "$(bar)" "$usual"; is "nothing is recorded" "$(ls "$videos")" ""
+press Record 5; x key ctrl+alt+r; sleep 3; is "Record, and the shortcut stops it" "$(find "$videos" -name recording.json | wc -l)" 1
+is "with the camera" "$(find "$videos" -name 'camera-0001.mkv' -size +100k | wc -l)" 1
 is "it stays off while the editor is open" "$(editors) $(light)" "1 camera off"
 stop
 
 # Pulls the camera's plug about three seconds into a recording of about six.
 export SWOOMO_FAKE_CAMERA=unplug:200
-start; to 946 9; x key ctrl+alt+r; sleep 2.5
-last=$(ls -td "$home"/Videos/Swoomo/*.swoomo | head -1)
+start; press Record 9; x key ctrl+alt+r; sleep 2.5
+last=$(ls -td "$videos"/*.swoomo | head -1)
 report() { python3 -c "import json; r = json.load(open('$XDG_RUNTIME_DIR/swoomo/last.json')); print($1)"; }
 is "an unplugged camera does not end the recording" "$(report "r['ended'], 4.5 < r['seconds'] < 8")" "stopped True"
 n=$(ffprobe -v error -count_packets -show_entries stream=nb_read_packets -of csv=p=0 "$last/media/camera-0001.mkv" | tr -d ,)
 is "its $n pictures until then are kept" "$((n > 50 && n < 150))" 1
 is "one message says so" "$(report "len(r['warnings']), 'unplugged' in r['warnings'][0]")" "1 True"
 is "above the bar, and not in the editor" "$([ -n "$(panel)" ] && echo yes) $(editors)" "yes 0"
-picture unplugged
+shot unplugged
+fi
+
+if [ "$part" = settings ]; then
+# Programs of the desktop: one that opens folders, and the one that knows the
+# theme and lets the user choose a folder.
+mkdir -p "$home/bin" "$home/My videos" "$home/locked"; chmod 500 "$home/locked"
+printf '#!/bin/sh\necho "$1" >>"%s/opened"\n' "$home" >"$home/bin/xdg-open"; chmod +x "$home/bin/xdg-open"; export PATH=$home/bin:$PATH
+portal() { target/release/test-portal "$@"; }
+portal dark >"$home/portal" 2>&1 & sleep .4
+echo '{"setup_seen":true,"countdown":0}' >"$settings"
+start; is "the bar is dark like the desktop" "$(ground)" dark
+portal light; sleep .5; is "a lighter desktop makes it light at once" "$(ground)" light; shot light
+
+press Settings; at=$(panel); is "the settings have their full size" "$(echo "$at" | cut -d' ' -f3-)" "730 530 "
+press Dark .5; is "dark, whatever the desktop says" "$(ground) $(key theme)" "dark dark"
+press "Like the system" .5; is "like the desktop again" "$(ground) $(key theme)" "light system"
+portal dark; sleep .5; is "also while the settings are open" "$(ground)" dark
+for p in "Recording:What works on this desktop" "Editor:Side panel and timeline" "Shortcuts:In the editor" "Storage:No recordings" "About:Version" "General:Theme"; do
+  press "${p%%:*}" .6 Swoomo; is "the page ${p%%:*}, and nothing jumps" "$(has "${p#*:}")$(piled) $(panel)" "yes $at"; shot "${p%%:*}"
+done
+
+portal folder "$home/My videos"; press Change 1.5
+is "the desktop's own window chooses a folder" "$(grep -c 'a folder$' "$home/portal") $(key folder)" "1 $home/My videos"
+is "and the settings stay open" "$(panel)" "$at"
+portal folder "$home/locked"; press Change 1.5
+is "a folder that cannot be written is not taken" "$(has "Swoomo cannot save anything in locked") $(key folder)" "yes $home/My videos"
+portal folder; press Change 1.5; is "choosing nothing changes nothing" "$(grep -c cancelled "$home/portal") $(key folder)" "1 $home/My videos"
+press "Automatic zooms in new recordings"; is "automatic zooms off" "$(key auto_zoom)" False
+
+press Shortcuts .6 Swoomo
+press Ctrl+Alt+R; x key ctrl+alt+r; sleep .8
+is "someone who presses new keys can press the old ones too" "$(key toggle_key) $(recording)" "Ctrl+Alt+R 0"
+press Ctrl+Alt+R; x key ctrl+shift+j; sleep .8; is "new keys" "$(key toggle_key)" Ctrl+Shift+J
+press Ctrl+Alt+P; x key ctrl+shift+j; sleep .8; is "but not the same ones for both" "$(key pause_key) $(has "Ctrl+Shift+J cannot be")" "Ctrl+Alt+P yes"
+press Ctrl+Alt+P; x key Escape; sleep .5; is "Escape keeps the keys, and the settings open" "$(key pause_key) $(panel)" "Ctrl+Alt+P $at"
+x key Escape; sleep .5; is "the next Escape closes them" "$(panel)" ""
+x key ctrl+alt+r; sleep 1; is "the old keys do nothing" "$(recording)" 0
+x key ctrl+shift+j; sleep 4; is "the new ones record" "$(recording)" 1; x key ctrl+shift+j; sleep 2.5
+is "into the new folder" "$(find "$home/My videos" -name recording.json | wc -l) $(ls "$videos")" "1 "
+is "without automatic zooms" "$(python3 -c "import glob, json; print(json.load(open(glob.glob('$home/My videos/*.swoomo/project.json')[0]))['auto_zoom'])")" False
+target/release/swoomo-app >/dev/null; sleep 1.5; press Settings; press Storage .8 Swoomo
+is "Storage counts it" "$(has "1 recording, ")" yes; press "Open folder"; is "and opens its folder" "$(cat "$home/opened" 2>/dev/null)" "$home/My videos"
+
+# What the settings in the editor's window do, which is another program.
+tell() { python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(sys.argv[2].encode() + b"\n"); print(s.makefile().readline().strip())' "$XDG_RUNTIME_DIR/swoomo/app.sock" "$1"; }
+x key Escape; tell free-keys >/dev/null; x key ctrl+shift+j; sleep 1; is "another window can borrow the keys" "$(recording)" 0
+is "and gives them back" "$(tell take-keys)" '{"way":"working"}'
+python3 - "$settings" <<'P'
+import json, os, sys
+s = json.load(open(sys.argv[1]))
+s.update(theme="light", toggle_key="Ctrl+Alt+K")
+json.dump(s, open(sys.argv[1] + ".new", "w"))
+os.rename(sys.argv[1] + ".new", sys.argv[1])
+P
+sleep .7; is "what it changes shows here at once" "$(ground)" light
+tell free-keys >/dev/null; sleep 4; mv "$home/My videos" "$home/gone"
+x key ctrl+alt+k; sleep 1; is "a folder that is gone is said" "$(has "Your folder for recordings is not there")" yes
+sleep 2; is "its new keys work, after it borrowed them for too long" "$(recording)" 1; x key ctrl+alt+k; sleep 2.5
+is "and the usual folder is used" "$(find "$videos" -name recording.json | wc -l)" 1
+target/release/swoomo-app >/dev/null; sleep 1.5; press Settings; press General .6 Swoomo
+is "the settings say so too" "$(has "This folder is not there")" yes; shot gone
+press "Usual folder"; is "back to the usual folder" "$(key folder) $(has "This folder is not there")" "None no"
+fi
+
+if [ "$part" = small ]; then
+usual="18 358 684 122 "
+echo '{"setup_seen":true,"countdown":3,"theme":"light"}' >"$settings"
+start; shot bar; is "the bar fits, with icons only" "$(bar)" "$usual"; is "and is light" "$(ground)" light
+# shellcheck disable=SC2046
+x mousemove $(spot Camera); sleep 1.2; is "an icon says what it is" "$(grep -c "	Camera	Label	root" "$home/places.bar.screen")" 1
+for name in "Choose a microphone" "Choose a camera" Countdown "Recent recordings" Settings; do
+  press "$name"; read -r a b w h < <(panel); is "$name fits above it" "$((a >= 0 && b >= 0 && a + w <= 720 && b + h <= 402))$(piled)" 1
+done
+shot settings
+for p in "Recording:What works on this desktop" "Editor:Side panel and timeline" "Shortcuts:In the editor" "Storage:No recordings" "About:Version" "General:Theme"; do
+  press "${p%%:*}" .5 Swoomo; is "the page ${p%%:*}" "$(has "${p#*:}")$(piled)" yes; shot "${p%%:*}"
+done
+x mousemove 450 260 click --repeat 12 --delay 30 5; sleep .6; shot scrolled
+press "Automatic zooms in new recordings"; is "the end of a page can be reached" "$(key auto_zoom)" False
+mkdir -p "$home/Big disk"
+press Change 1; is "without the desktop's own window for folders, there is a list" "$(has "Choose a folder for recordings")" yes
+press "One folder up"; shot folders; press "Big disk"; press "Use this folder"; is "a folder can be chosen there" "$(key folder)" "$home/Big disk"
+x key Escape; sleep .5
+pull "Move the bar" 5 -180 20; is "it can be pulled" "$moved" 5,-180
+press Settings; read -r a b w h < <(panel); is "with little room, the settings cover the bar" "$((a >= 0 && b >= 0 && a + w <= 720 && b + h <= 480 && h > 400))" 1; shot covered
+x key Escape; sleep .5
+# shellcheck disable=SC2046
+x mousemove $(spot "Move the bar") sleep .2 click --repeat 2 --delay 90 1; sleep .7; is "a double click brings it back" "$(bar)" "$usual"
+press Record 1.5; is "the countdown fits" "$(bar)" "119 358 482 122 "; shot countdown
+press Cancel 1.2; is "Cancel brings the bar back" "$(bar)" "$usual"
+fi
 exit $wrong

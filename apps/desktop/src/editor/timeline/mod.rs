@@ -1,0 +1,683 @@
+//! E6, U1. The timeline: heads at the left, and beside them the ruler and one
+//! row for each kind of thing. Everything here counts in video time, where cuts
+//! have closed up.
+
+mod bars;
+mod heads;
+mod ruler;
+mod video;
+
+use super::chosen::{Chosen, Thing};
+use super::zoom::Zooms;
+use crate::icons::{Icon, icon};
+use crate::theme::{colors, medium};
+use crate::words::editor as w;
+use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use std::fmt::Debug;
+use std::hash::Hash;
+use std::ops::Range;
+use swoomo_project::{CameraPart, Cuts, Marker, Row, Rows, ZoomPart};
+
+const RULER: f32 = 26.0;
+/// Between two rows.
+const GAP: f32 = 4.0;
+/// Free space beside the rows, at the left and at the right.
+const BEGIN: f32 = 8.0;
+const RIGHT: f32 = 16.0;
+/// Below the rows, for the bar that moves along.
+const FOOT: f32 = 10.0;
+/// How high the row of the video is: in a small window, usually, and at most.
+const VIDEO: [f32; 3] = [42.0, 54.0, 150.0];
+/// How near something must be to snap to it.
+const SNAP: f32 = 7.0;
+/// The closest look: this many seconds fill the row.
+const CLOSEST: f32 = 2.0;
+
+/// The rows, from top to bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Lane {
+    #[default]
+    Video,
+    Zoom,
+    Camera,
+    Microphone,
+    Sound,
+}
+
+impl Lane {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Video => w().row_video,
+            Self::Zoom => w().row_zoom,
+            Self::Camera => w().row_camera,
+            Self::Microphone => w().row_microphone,
+            Self::Sound => w().row_sound,
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::Video => Icon::Video,
+            Self::Zoom => Icon::Zoom,
+            Self::Camera => Icon::Camera,
+            Self::Microphone => Icon::Microphone,
+            Self::Sound => Icon::Speaker,
+        }
+    }
+
+    pub fn color(self) -> Color32 {
+        match self {
+            Self::Video => colors().text,
+            Self::Zoom => colors().zoom,
+            Self::Camera => colors().camera,
+            Self::Microphone => colors().microphone,
+            Self::Sound => colors().sound,
+        }
+    }
+
+    fn is_sound(self) -> bool {
+        matches!(self, Self::Microphone | Self::Sound)
+    }
+
+    pub fn of(self, rows: &Rows) -> Row {
+        match self {
+            Self::Video => rows.video,
+            Self::Zoom => rows.zoom,
+            Self::Camera => rows.camera,
+            Self::Microphone => rows.microphone,
+            Self::Sound => rows.system,
+        }
+    }
+
+    pub fn of_mut(self, rows: &mut Rows) -> &mut Row {
+        match self {
+            Self::Video => &mut rows.video,
+            Self::Zoom => &mut rows.zoom,
+            Self::Camera => &mut rows.camera,
+            Self::Microphone => &mut rows.microphone,
+            Self::Sound => &mut rows.system,
+        }
+    }
+
+    fn height(self, video: f32) -> f32 {
+        match self {
+            Self::Video => video,
+            Self::Zoom | Self::Camera => 26.0,
+            Self::Microphone | Self::Sound => 30.0,
+        }
+    }
+}
+
+/// The rows that there is something for. The zooms always have one, because
+/// zooms can be added there.
+pub fn lanes(camera: bool, microphone: bool, sound: bool) -> Vec<Lane> {
+    let all = [(Lane::Video, true), (Lane::Zoom, true), (Lane::Camera, camera), (Lane::Microphone, microphone), (Lane::Sound, sound)];
+    all.into_iter().filter(|l| l.1).map(|l| l.0).collect()
+}
+
+fn rows_height(lanes: &[Lane], video: f32) -> f32 {
+    lanes.iter().map(|l| l.height(video) + GAP).sum()
+}
+
+/// How high the whole timeline is: at least, usually, and at most.
+pub fn heights(lanes: &[Lane], small: bool) -> [f32; 3] {
+    let own = VIDEO[usize::from(!small)];
+    let all = |video: f32| RULER + rows_height(lanes, video) + FOOT;
+    [RULER + own + GAP + Lane::Zoom.height(0.0) + FOOT, all(own), all(VIDEO[2])]
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    /// Show this moment. The flag is set while the mouse is still down.
+    To(i64, bool),
+    CutAt(Lane, i64),
+    /// Move an end of a segment to this moment of the recording.
+    Edge { clip: usize, start: bool, to: i64 },
+    BringBack(usize),
+    /// Move a marker to this moment of the recording.
+    Marker(usize, i64),
+    /// Move the start of a camera part to this moment of the recording.
+    /// `before` is the part that shows before it.
+    Part { before: usize, i: usize, to: i64 },
+    /// Z3. A new zoom at this moment of the video.
+    AddZoom(i64),
+    /// All zooms, after a change. The one with this number starts at another
+    /// moment, so the camera looks for the pointer there.
+    Zooms(Vec<ZoomPart>, Option<usize>),
+    /// U1. The eye or the lock of a row was clicked.
+    Row(Lane, Row),
+    /// Z1. All automatic zooms away, or back.
+    Automatic,
+}
+
+/// L5. The camera's parts, in recording time, and where it was on.
+pub struct Track<'a> {
+    pub parts: &'a [CameraPart],
+    pub filmed: &'a [Range<i64>],
+}
+
+pub struct Given<'a> {
+    pub cuts: &'a Cuts,
+    pub now: i64,
+    pub playing: bool,
+    pub zooms: &'a Zooms,
+    /// In recording time.
+    pub clicks: &'a [i64],
+    pub markers: &'a [Marker],
+    pub camera: Option<Track<'a>>,
+    pub lanes: &'a [Lane],
+    pub rows: Rows,
+    /// There are automatic zooms, also hidden ones.
+    pub automatic: bool,
+    /// Heads without names, and lower rows.
+    pub small: bool,
+    /// Only the white line can be moved.
+    pub frozen: bool,
+}
+
+impl Given<'_> {
+    fn parts(&self) -> &[CameraPart] {
+        self.camera.as_ref().map_or(&[], |c| c.parts)
+    }
+
+    /// Nothing in this row can be changed or chosen.
+    fn locked(&self, lane: Lane) -> bool {
+        self.frozen || lane.of(&self.rows).locked
+    }
+}
+
+/// Which part shows from when to when, in video time. A cut in the video does
+/// not divide it.
+fn spans(parts: &[CameraPart], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
+    let mut out: Vec<(usize, Range<i64>)> = vec![];
+    for (c, clip) in cuts.clips().iter().enumerate() {
+        for (i, v) in parts.iter().enumerate() {
+            let (a, b) = (v.start.max(clip.start), parts.get(i + 1).map_or(i64::MAX, |n| n.start).min(clip.end));
+            if a >= b {
+                continue;
+            }
+            let (a, b) = (cuts.video_in(c, a), cuts.video_in(c, b));
+            match out.last_mut() {
+                Some(l) if l.0 == i => l.1.end = b,
+                _ => out.push((i, a..b)),
+            }
+        }
+    }
+    out
+}
+
+/// E17. Everything in the row of `like` that shows, in order, and from when to
+/// when. `parts` is empty without a camera.
+pub fn in_row(like: Thing, cuts: &Cuts, zooms: &Zooms, markers: &[Marker], parts: &[CameraPart]) -> Vec<(Thing, Range<i64>)> {
+    match like {
+        Thing::Clip(_) => (0..cuts.clips().len()).map(|i| (Thing::Clip(i), cuts.place(i))).collect(),
+        Thing::Marker(_) => markers.iter().enumerate().filter_map(|(i, m)| cuts.video(m.t).map(|t| (Thing::Marker(i), t..t))).collect(),
+        Thing::Part(_) => spans(parts, cuts).into_iter().map(|(i, r)| (Thing::Part(i), r)).collect(),
+        Thing::Zoom(_) => zooms.shown.iter().map(|(i, r)| (Thing::Zoom(*i), r.clone())).collect(),
+    }
+}
+
+/// E17. A box that is pulled over things to choose them.
+struct Band {
+    /// The moment and the height where it began, seen from the first row.
+    t: i64,
+    y: f32,
+    /// What was chosen before, if it stays chosen.
+    before: Chosen,
+}
+
+/// The end of a segment that is being pulled. Meanwhile nothing is rescaled,
+/// and its other end stays where it is.
+struct Pull {
+    clip: usize,
+    start: bool,
+    /// Screen position of the end that stays, from the left side of the row.
+    fixed: f32,
+    /// Pixels for each second.
+    scale: f32,
+}
+
+pub struct Timeline {
+    pub chosen: Chosen,
+    pub scissors: bool,
+    /// The row that was clicked last, the video or the camera. C cuts it.
+    pub strip: Lane,
+    /// 1.0 shows the whole video.
+    zoom: f32,
+    /// The moment at the left side, in seconds.
+    left: f64,
+    /// How far the rows are scrolled down.
+    down: f32,
+    pull: Option<Pull>,
+    band: Option<Band>,
+    /// All zooms as they were when one of them was taken.
+    held: Option<Zooms>,
+    /// Where the white line was in the last picture.
+    last: i64,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self { chosen: Chosen::default(), scissors: false, strip: Lane::Video, zoom: 1.0, left: 0.0, down: 0.0, pull: None, band: None, held: None, last: 0 }
+    }
+}
+
+/// "0:08.3"
+pub fn clock(ns: i64) -> String {
+    let tenths = ns.max(0) / 100_000_000;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// "8.1 s" or "2:05"
+pub fn length(ns: i64) -> String {
+    let s = ns as f64 / 1e9;
+    if s < 59.95 { format!("{s:.1} s") } else { let s = s.round() as i64; format!("{}:{:02}", s / 60, s % 60) }
+}
+
+pub fn times(speed: f32) -> String {
+    let s = format!("{speed:.2}");
+    format!("{}×", s.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// Between seconds and pixels.
+#[derive(Clone, Copy)]
+struct Scale {
+    /// From the first moment that shows to the last one.
+    line: Rect,
+    left: f64,
+    /// Pixels for each second.
+    k: f32,
+}
+
+impl Scale {
+    fn x(&self, t: i64) -> f32 {
+        self.line.left() + ((t as f64 / 1e9 - self.left) * f64::from(self.k)) as f32
+    }
+
+    fn t(&self, x: f32) -> i64 {
+        ((f64::from(x - self.line.left()) / f64::from(self.k) + self.left) * 1e9) as i64
+    }
+}
+
+/// The place in `to` that is near enough to `t` to snap to.
+fn snap(s: &Scale, t: i64, to: impl Iterator<Item = i64>) -> Option<i64> {
+    to.map(|m| ((s.x(m) - s.x(t)).abs(), m)).filter(|v| v.0 <= SNAP).min_by(|a, b| a.0.total_cmp(&b.0)).map(|v| v.1)
+}
+
+/// What every row needs while it is drawn.
+struct Now<'a> {
+    g: &'a Given<'a>,
+    s: Scale,
+    /// Alt switches it off.
+    snapping: bool,
+}
+
+impl Now<'_> {
+    /// `t`, or what is near it: cuts, markers, starts of camera parts.
+    fn near(&self, t: i64, more: impl Iterator<Item = i64>) -> Option<i64> {
+        let c = self.g.cuts;
+        let to = (0..c.clips().len()).map(|i| c.place(i).start).chain(self.g.markers.iter().filter_map(|m| c.video(m.t)));
+        if self.snapping { snap(&self.s, t, to.chain(more)) } else { None }
+    }
+
+    /// Shows the moment at this place, after a click.
+    fn show(&self, at: Pos2) -> Act {
+        Act::To(self.moment(at), false)
+    }
+
+    fn moment(&self, at: Pos2) -> i64 {
+        let whole = self.g.cuts.length();
+        let t = self.s.t(at.x).clamp(0, whole);
+        self.near(t, self.g.parts().iter().filter_map(|v| self.g.cuts.video(v.start)).chain([whole])).unwrap_or(t)
+    }
+}
+
+fn id(of: impl Hash + Debug) -> Id {
+    Id::unique("timeline").with(of)
+}
+
+/// A part of `ui` in which nothing can leave this place.
+fn within(ui: &mut Ui, place: Rect) -> Ui {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    ui.shrink_clip_rect(place);
+    ui
+}
+
+/// Two short lines at the ends of what can be pulled.
+fn grips(p: &Painter, r: Rect, height: f32, color: Color32) {
+    if r.width() > 24.0 {
+        for x in [r.left() + 5.5, r.right() - 5.5] {
+            p.rect_filled(Rect::from_center_size(pos2(x, r.center().y), vec2(3.0, height)), 1.5, color);
+        }
+    }
+}
+
+impl Timeline {
+    /// From 0.0 for the whole video to 1.0 for the closest look.
+    pub fn closeness(&self, length: i64) -> f32 {
+        let most = Self::most(length);
+        if most <= 1.0 { 0.0 } else { self.zoom.ln() / most.ln() }
+    }
+
+    fn most(length: i64) -> f32 {
+        (length as f32 / 1e9 / CLOSEST).max(1.0)
+    }
+
+    /// Zooms around the white line if it can be seen, or else the middle.
+    pub fn set_closeness(&mut self, to: f32, length: i64, now: i64) {
+        let zoom = Self::most(length).powf(to.clamp(0.0, 1.0));
+        let shown = length as f64 / 1e9 / f64::from(self.zoom);
+        let at = Some((now as f64 / 1e9 - self.left) / shown).filter(|v| (0.0..=1.0).contains(v)).unwrap_or(0.5);
+        self.zoom_to(zoom, at, length);
+    }
+
+    /// `at` is the part of the row that stays where it is.
+    fn zoom_to(&mut self, zoom: f32, at: f64, length: i64) {
+        let whole = length as f64 / 1e9;
+        let still = self.left + whole / f64::from(self.zoom) * at;
+        self.zoom = zoom.clamp(1.0, Self::most(length));
+        self.left = still - whole / f64::from(self.zoom) * at;
+        self.keep(length);
+    }
+
+    fn keep(&mut self, length: i64) {
+        let whole = length as f64 / 1e9;
+        self.zoom = self.zoom.clamp(1.0, Self::most(length));
+        self.left = self.left.clamp(0.0, whole - whole / f64::from(self.zoom));
+    }
+
+    /// Puts the scissors away and chooses nothing.
+    pub fn leave(&mut self) {
+        self.scissors = false;
+        self.chosen.clear();
+    }
+
+    /// E17. After a click on something. With Ctrl or Shift it joins what is
+    /// chosen, and nothing else happens. Returns whether it was a plain click.
+    fn choose(&mut self, ui: &Ui, g: &Given, t: Thing) -> bool {
+        let keys = ui.input(|i| i.modifiers);
+        if keys.command {
+            self.chosen.toggle(t);
+        } else if keys.shift {
+            let row = in_row(t, g.cuts, g.zooms, g.markers, g.parts());
+            self.chosen.reach(t, &row.into_iter().map(|r| r.0).collect::<Vec<_>>());
+        } else {
+            self.chosen.set(t);
+            return true;
+        }
+        false
+    }
+
+    /// Fills the place that `ui` has.
+    pub fn show(&mut self, ui: &mut Ui, g: &Given) -> Option<Act> {
+        let all = ui.max_rect();
+        let head = if g.small { heads::SMALL } else { heads::width(ui, g.lanes) };
+        let field = all.with_min_x(all.left() + head);
+        let line = Rect::from_x_y_ranges(field.left() + BEGIN..=field.right() - RIGHT, field.y_range());
+        let rows = Rect::from_min_max(pos2(all.left(), all.top() + RULER), all.max - vec2(0.0, FOOT));
+        // More room than needed makes the video higher, less lets them scroll.
+        let least = VIDEO[usize::from(!g.small)];
+        let need = rows_height(g.lanes, least) - GAP;
+        let video = (least + rows.height() - need).clamp(least, VIDEO[2]);
+        let over = (need - rows.height()).max(0.0);
+
+        let back = ui.interact(field, id("back"), Sense::click_and_drag());
+        if self.pull.is_none() {
+            self.scroll(ui, &back, all, line, over, g);
+        }
+        self.down = self.down.clamp(0.0, over);
+        let mut top = rows.top() - self.down;
+        let placed: Vec<(Lane, Rect)> = g.lanes.iter().map(|l| {
+            let r = Rect::from_x_y_ranges(field.x_range(), top..=top + l.height(video));
+            top = r.bottom() + GAP;
+            (*l, r)
+        }).collect();
+        let row = |lane: Lane| placed.iter().find(|l| l.0 == lane).map_or(Rect::NOTHING, |l| l.1);
+
+        let whole = g.cuts.length();
+        let s = match &self.pull {
+            Some(p) => {
+                let still = if p.start { g.cuts.place(p.clip).end } else { g.cuts.place(p.clip).start };
+                Scale { line, left: still as f64 / 1e9 - f64::from(p.fixed / p.scale), k: p.scale }
+            }
+            None => Scale { line, left: self.left, k: line.width() * self.zoom / (whole as f32 / 1e9) },
+        };
+        let n = Now { g, s, snapping: !ui.input(|i| i.modifiers.alt) };
+
+        let mut left = within(ui, rows.with_max_x(field.left()));
+        if g.frozen {
+            left.disable();
+        }
+        let mut act = heads::show(&mut left, g, &placed, &mut self.strip);
+        ui.painter().vline(field.left() - 0.5, all.y_range(), Stroke::new(1.0, colors().line));
+        let area = rows.with_min_x(field.left());
+        let mut body = within(ui, area);
+        let body = &mut body;
+        for (lane, r) in placed.iter().filter(|l| l.0 != Lane::Video) {
+            let ground = Rect::from_x_y_ranges(r.left() + 2.0..=line.right() + 4.0, r.y_range());
+            body.painter().rect_filled(ground, 7.0, colors().row);
+            if lane.is_sound() {
+                bars::sound(body, *lane, *r, &n);
+            }
+        }
+        // The rest is pulled over what is behind it, so it gets the mouse first.
+        let mut band = None;
+        if !self.scissors {
+            let more = !g.frozen && ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            // A free place below the video begins a box, and with Ctrl or Shift
+            // every place does. The rest moves the white line.
+            if back.drag_started()
+                && let Some(from) = ui.input(|i| i.pointer.press_origin())
+                && (more || !g.frozen && from.y > row(Lane::Video).bottom() && !row(Lane::Camera).contains(from))
+            {
+                self.band = Some(Band { t: n.s.t(from.x), y: from.y - rows.top() + self.down, before: if more { self.chosen.clone() } else { Chosen::default() } });
+            }
+            if let (Some(b), Some(at)) = (&self.band, back.interact_pointer_pos()) {
+                let box_ = Rect::from_two_pos(pos2(n.s.x(b.t), rows.top() - self.down + b.y), at);
+                self.chosen = b.before.clone();
+                let flags = Rect::from_x_y_ranges(field.x_range(), all.top()..=rows.top());
+                for (row, like) in [(flags, Thing::Marker(0)), (row(Lane::Video), Thing::Clip(0)), (row(Lane::Zoom), Thing::Zoom(0)), (row(Lane::Camera), Thing::Part(0))] {
+                    let locked = like.lane().is_some_and(|l| g.locked(l));
+                    // A flag stands to the right of its moment.
+                    let wide = if row == flags { ruler::FLAG } else { 0.0 };
+                    let touched = |r: &Range<i64>| n.s.x(r.start) <= box_.right() && n.s.x(r.end) + wide >= box_.left();
+                    if !locked && row.is_positive() && row.y_range().intersects(box_.y_range()) {
+                        self.chosen.add(in_row(like, g.cuts, g.zooms, g.markers, g.parts()).into_iter().filter(|t| touched(&t.1)).map(|t| t.0));
+                    }
+                }
+                band = Some(box_.intersect(field));
+            } else if let Some(at) = back.interact_pointer_pos().filter(|_| back.dragged() || back.clicked() && !more) {
+                if back.clicked() {
+                    self.chosen.clear();
+                }
+                act = Some(Act::To(n.moment(at), back.dragged()));
+            }
+            if back.drag_stopped() && self.band.is_none() {
+                act = Some(Act::To(g.now, false));
+            }
+            if !back.dragged() {
+                self.band = None;
+            }
+        }
+        act = self.video(body, row(Lane::Video), &n).or(act);
+        act = self.zooms(body, row(Lane::Zoom), &n).or(act);
+        if let Some(track) = &g.camera {
+            act = self.parts(body, row(Lane::Camera), &n, track).or(act);
+        }
+
+        let mut front = within(ui, field.with_max_y(rows.bottom()));
+        let flags = ruler::places(&front, field, &n);
+        ruler::numbers(&front, field, &n, &flags);
+        ruler::white_line(&front, field, rows.bottom(), n.s.x(g.now));
+        act = self.flags(&mut front, row(Lane::Video), &n, &flags).or(act);
+        if self.scissors {
+            act = self.cut(&front, &back, &n, [(Lane::Video, row(Lane::Video)), (Lane::Camera, row(Lane::Camera))], area).or(act);
+        }
+        self.bars(ui, line, rows, over, whole);
+        if let Some(b) = band {
+            ui.painter().rect(b, 3.0, colors().accent.gamma_multiply(0.12), Stroke::new(1.0, colors().accent.gamma_multiply(0.8)), StrokeKind::Inside);
+        }
+        self.last = g.now;
+        act
+    }
+
+    /// The scissors: where a click would cut.
+    fn cut(&mut self, ui: &Ui, back: &Response, n: &Now, rows: [(Lane, Rect); 2], area: Rect) -> Option<Act> {
+        let at = ui.input(|i| i.pointer.hover_pos()).filter(|at| area.contains(*at) && back.contains_pointer())?;
+        let (lane, row) = rows.into_iter().find(|r| r.1.contains(at))?;
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        // The camera is often cut where the video is.
+        let c = n.g.cuts;
+        let to = n.g.markers.iter().filter_map(|m| c.video(m.t)).chain([n.g.now]).chain((1..c.clips().len()).filter(|_| lane == Lane::Camera).map(|i| c.place(i).start));
+        let t = n.s.t(at.x).clamp(0, c.length());
+        let t = if n.snapping { snap(&n.s, t, to).unwrap_or(t) } else { t };
+        let (p, x) = (ui.painter(), n.s.x(t));
+        p.vline(x, row.top() - 3.0..=row.bottom() + 3.0, Stroke::new(1.5, colors().accent));
+        let sign = Rect::from_center_size(pos2(x, (row.top() - 11.0).max(area.top() - 11.0)), vec2(66.0, 18.0));
+        p.rect_filled(sign, 6.0, colors().accent);
+        icon(p, Icon::Scissors, sign.left_center() + vec2(12.0, 0.0), 13.0, colors().on_accent);
+        p.text(sign.right_center() - vec2(7.0, 0.0), Align2::RIGHT_CENTER, clock(t), medium(11.0), colors().on_accent);
+        if !ui.input(|i| i.pointer.primary_clicked()) {
+            return None;
+        }
+        self.strip = lane;
+        Some(Act::CutAt(lane, t))
+    }
+
+    /// The wheel moves along, and with Ctrl it zooms. Over the heads, and while
+    /// the whole video shows, it scrolls the rows. Playing turns the page.
+    fn scroll(&mut self, ui: &Ui, back: &Response, all: Rect, line: Rect, over: f32, g: &Given) {
+        let whole = g.cuts.length();
+        let seconds = whole as f64 / 1e9;
+        self.keep(whole);
+        if ui.rect_contains_pointer(all) {
+            let (wheel, zoom, at) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.pointer.hover_pos().unwrap_or_default()));
+            if zoom != 1.0 {
+                self.zoom_to(self.zoom * zoom, f64::from(((at.x - line.left()) / line.width()).clamp(0.0, 1.0)), whole);
+            }
+            let along = wheel.x.abs() > wheel.y.abs();
+            if !along && over > 0.0 && (at.x < line.left() || self.zoom <= 1.001) {
+                self.down -= wheel.y;
+            } else {
+                self.left -= f64::from(if along { wheel.x } else { wheel.y } / line.width()) * seconds / f64::from(self.zoom);
+            }
+        }
+        let shown = seconds / f64::from(self.zoom);
+        let now = g.now as f64 / 1e9;
+        if g.now != self.last && !(self.left..=self.left + shown).contains(&now) {
+            self.left = if g.playing { now - shown * 0.05 } else { now - shown * 0.5 };
+        }
+        // Pulling the white line to a side goes on there.
+        if back.dragged()
+            && let Some(at) = back.interact_pointer_pos()
+        {
+            let past = (at.x - line.right()).max(0.0) - (line.left() - at.x).max(0.0);
+            self.left += f64::from(past / line.width()) * shown * 0.1;
+            if past != 0.0 {
+                ui.ctx().request_repaint();
+            }
+        }
+        self.keep(whole);
+    }
+
+    /// One moves along a video that is larger than the row, the other one down
+    /// to rows that have no room.
+    fn bars(&mut self, ui: &Ui, line: Rect, rows: Rect, over: f32, whole: i64) {
+        let look = |r: &Response| if r.hovered() || r.dragged() { colors().dim } else { colors().track };
+        let bar = |body: Rect, name: &str| {
+            let r = ui.interact(body.expand(4.0), id(name), Sense::drag());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ScrollBar, true, name));
+            ui.painter().rect_filled(body, 2.0, look(&r));
+            r.drag_delta()
+        };
+        if self.zoom > 1.001 && self.pull.is_none() {
+            let seconds = whole as f64 / 1e9;
+            let width = (line.width() / self.zoom).max(24.0);
+            let k = (line.width() - width) / (seconds - seconds / f64::from(self.zoom)) as f32;
+            let body = Rect::from_min_size(pos2(line.left() + self.left as f32 * k, rows.bottom() + 3.0), vec2(width, 4.0));
+            let by = bar(body, w().move_along).x;
+            if by != 0.0 {
+                self.left += f64::from(by / k);
+                self.keep(whole);
+            }
+        }
+        if over > 0.0 {
+            let height = (rows.height() * rows.height() / (rows.height() + over)).max(20.0);
+            let k = (rows.height() - height) / over;
+            let body = Rect::from_min_size(pos2(rows.right() - 9.0, rows.top() + self.down * k), vec2(4.0, height));
+            self.down = (self.down + bar(body, w().move_down).y / k).clamp(0.0, over);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swoomo_project::View;
+
+    const S: i64 = 1_000_000_000;
+
+    #[test]
+    fn times_are_easy_to_read() {
+        assert_eq!([clock(83_450_000_000), clock(2_499_999_999), clock(-5)], ["1:23.4", "0:02.4", "0:00.0"]);
+        assert_eq!([length(8_140_000_000), length(59_990_000_000), length(125 * S)], ["8.1 s", "1:00", "2:05"]);
+        assert_eq!([times(1.0), times(1.25), times(0.5), times(8.0)], ["1×", "1.25×", "0.5×", "8×"]);
+    }
+
+    #[test]
+    fn e6_zooming_keeps_the_place_under_the_mouse() {
+        let mut t = Timeline::default();
+        t.zoom_to(10.0, 0.25, 100 * S);
+        assert!((t.left - 22.5).abs() < 1e-6 && t.zoom == 10.0);
+        t.zoom_to(9999.0, 0.0, 100 * S);
+        assert_eq!(t.zoom, 50.0, "two seconds are the closest look");
+        // Never past an end.
+        t.left = 99.9;
+        t.keep(100 * S);
+        assert!((t.left - 98.0).abs() < 1e-6);
+        t.set_closeness(0.0, 100 * S, 0);
+        assert_eq!((t.zoom, t.left, t.closeness(100 * S)), (1.0, 0.0, 0.0));
+        // Both directions of the slider agree.
+        for v in [0.1, 0.5, 1.0] {
+            t.set_closeness(v, 1800 * S, 700 * S);
+            assert!((t.closeness(1800 * S) - v).abs() < 1e-4);
+        }
+        // A cut made the video too short for that.
+        t.keep(S);
+        assert_eq!((t.zoom, t.left), (1.0, 0.0));
+    }
+
+    #[test]
+    fn l5_a_cut_in_the_video_does_not_divide_the_camera() {
+        use swoomo_project::Clip;
+        let parts = [(0, View::Small), (5, View::Full), (8, View::Full)].map(|v| CameraPart::new(v.0 * S, v.1));
+        let list = |cuts: &Cuts| spans(&parts, cuts).into_iter().map(|(i, r)| (i, r.start / S, r.end / S)).collect::<Vec<_>>();
+        assert_eq!(list(&Cuts::new(&[], 10 * S)), [(0, 0, 5), (1, 5, 8), (2, 8, 10)]);
+        let clip = |a: i64, b: i64, speed| Clip { start: a * S, end: b * S, speed };
+        assert_eq!(list(&Cuts::new(&[clip(0, 2, 1.0), clip(3, 5, 2.0), clip(8, 10, 1.0)], 10 * S)), [(0, 0, 3), (2, 3, 5)]);
+    }
+
+    #[test]
+    fn e6_it_snaps_only_to_what_is_near() {
+        let s = Scale { line: Rect::from_min_size(pos2(14.0, 0.0), vec2(1000.0, 10.0)), left: 5.0, k: 100.0 };
+        assert_eq!((s.x(6 * S), s.t(114.0)), (114.0, 6 * S));
+        assert_eq!(snap(&s, 6 * S, [5 * S, 6 * S + S / 20, 9 * S].into_iter()), Some(6 * S + S / 20));
+        assert_eq!(snap(&s, 6 * S, [5 * S, 6 * S + S / 10].into_iter()), None);
+    }
+
+    #[test]
+    fn u1_only_rows_with_something_in_them_show() {
+        assert_eq!(lanes(false, false, false), [Lane::Video, Lane::Zoom]);
+        let all = lanes(true, true, true);
+        assert_eq!(all, [Lane::Video, Lane::Zoom, Lane::Camera, Lane::Microphone, Lane::Sound]);
+        // Every one of them can be hidden and locked by itself.
+        for l in all {
+            let mut rows = Rows::default();
+            *l.of_mut(&mut rows) = Row { hidden: true, locked: true };
+            let on = [Lane::Video, Lane::Zoom, Lane::Camera, Lane::Microphone, Lane::Sound].into_iter().filter(|o| o.of(&rows).locked).collect::<Vec<_>>();
+            assert_eq!(on, [l]);
+        }
+        let [least, usual, most] = heights(&lanes(true, true, true), false);
+        assert!(least < usual && usual < most && usual < 230.0, "{least} {usual} {most}");
+    }
+}

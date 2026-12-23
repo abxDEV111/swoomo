@@ -410,6 +410,43 @@ One key for all automatic zooms (Z1), jump buttons (E7), cutting at markers (E1)
 | Used like a person | **Pass**: `scripts/test-editor.sh`, now 94 checks on each of two desktops, 188 in all |
 | All checks | **Pass**: `scripts/check.sh x11` reports 175 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11 |
 
+## Phase 3, step 2 of 10: the new design
+
+The side panel and the timeline (U1), light and dark (U2), the settings (U3), small screens (U4) and the logo (U6). The approved look, and what differs from it, is in `docs/design/`.
+
+- **The settings of a chosen thing are in the side panel**, so nothing covers the video or the timeline any more. "Back" leads to the group from before.
+- **A hidden row is also missing in the saved video**, and a sound is muted there. The export window names such rows. The video itself can only be locked. This is in `project.json`, version 7.
+- **A locked row can still be hidden or shown.** The lock is against changes by mistake, and the eye is a click on purpose.
+- **Keys do nothing while something is in front:** the export, the settings, the list of keys, an open menu, or a text field.
+- **While the crop tool is open, the timeline only moves the white line.** It shows the whole recording then, so changes there would not be seen.
+- **The side panel is 260 to 480 wide, and the picture never gets smaller than 320×170.** Both sizes are saved once the mouse lets go, as `panel_width` and `timeline_height`.
+- **A window opens no larger than the screen**, less 90 for the bars of the desktop. Before, it could end below a screen of 768 lines.
+- **Below 1180 the tools lose their names, below 1040×640 the panel gets narrower** and the top row gets a ☰. Tools without room go into a menu at the end of their row.
+- **A key pressed quickly several times counts every time**, in the order of the presses. Before, the editor saw all presses of one picture as one.
+- **Short news goes away by itself, an error stays** until it is closed. Both show over the picture, so they never cover the settings.
+- **After undo and redo, the settings of the chosen thing stay open.**
+- **"Like the system" asks the desktop's portal** (`org.freedesktop.appearance`, `color-scheme`) and listens for changes. Without an answer Swoomo is dark, as before.
+- **The settings window is the same in the bar and in the editor**, which are two programs. Each saves to one file, and the other one reads it again at once. The shortcuts belong to the bar, so the editor asks it through its socket to free and to take them.
+- **A folder for recordings that is not there** (an unplugged disk) is not made again. Recordings go to the usual folder, and the bar says so.
+- **The bar shows only icons if its screen is narrower than 1032 points.** It is then 632 wide, without the logo. Names show under the mouse.
+- **Found on the way and repaired:** changing a shortcut took Ctrl alone as the new one, so it never worked. Saving a setting while the disk was busy stopped the bar for up to 728 ms, now 208 ms at most. The tray icon could stop answering while the bar was hidden.
+- **Not tried:** new shortcuts on a real Wayland desktop. The test there has no portal for them.
+- **For step 7:** the buttons of the bar have fixed widths, so other languages need short words there, or measured widths.
+
+| Check | Result |
+| --- | --- |
+| Used like a person: the editor | **Pass**: `scripts/test-editor.sh`, 389 checks on two desktops. All steps of the old test are in it, by name. Run twice: with a small light and a large dark window, and with `SWAP=1` the other way round |
+| Every size | **Pass**: at 720×480, 1024×600, 1366×768, 1920×1080, 1080×1920 and 3840×2160 at 200%, a click reaches every control as a whole, if need be after the wheel, and no text leaves the window |
+| Used like a person: the bar | **Pass**: `scripts/test-bar.sh`, 212 checks on two X11 desktops, on Wayland and on a screen of 720×480 |
+| Two programs, one set of settings | **Pass**: the editor changes a shortcut, the old one does nothing any more, and the new one records. Light and dark follow the desktop at once, with a made-up portal (`spikes/test-portal`) |
+| Contrast of text | **Pass**: at least 4.5 to 1 for every pair in both themes, measured by a unit test in `theme.rs` |
+| Playing | **Pass**: 60 pictures a second before and now, longest wait 19 ms, in turns with the version before. 45 to 47% of one processor core, both |
+| Export speed | **Pass**: the same 6 s six times in turns: 4.0, 4.0 and 4.1 s before, 3.9, 3.9 and 4.1 s now. The file is the same |
+| Old projects | **Pass**: six made-up ones give the same file, byte for byte |
+| Hidden rows | **Pass**: `u1_hidden_rows…` gives the same pictures and sound as without zooms, camera or that sound |
+| Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10 |
+| All checks | **Pass**: `scripts/check.sh x11` reports 193 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11 |
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

@@ -5,10 +5,13 @@
 //! has none, so the app offers to add a shortcut to GNOME's own settings.
 
 use crate::engine::{Do, Handle, on_x11};
+use crate::words::settings as w;
 use anyhow::{Context, bail, ensure};
+use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use swoomo_control::lasting_command;
 use x11rb::connection::Connection;
@@ -44,20 +47,20 @@ impl Keys {
                 "Shift" => k.shift = true,
                 "Super" => k.meta = true,
                 key => {
-                    ensure!(!found, "a shortcut has one key: {text}");
+                    ensure!(!found, w().one_key);
                     found = true;
                     let mut c = key.chars();
                     k.key = match (c.next(), c.as_str()) {
                         (Some(l), "") if l.is_ascii_alphanumeric() => Key::Plain(l.to_ascii_uppercase()),
-                        (Some('F'), n) => Key::F(n.parse().ok().filter(|n| (1..=12).contains(n)).context("unknown key")?),
-                        _ => bail!("unknown key in {text}"),
+                        (Some('F'), n) => Key::F(n.parse().ok().filter(|n| (1..=12).contains(n)).context(w().unknown_key)?),
+                        _ => bail!(w().unknown_key),
                     };
                 }
             }
         }
-        ensure!(found, "the shortcut has no key: {text}");
+        ensure!(found, w().one_key);
         // Otherwise the letter could not be typed any more.
-        ensure!(k.ctrl || k.alt || k.meta || matches!(k.key, Key::F(_)), "add Ctrl, Alt or Super");
+        ensure!(k.ctrl || k.alt || k.meta || matches!(k.key, Key::F(_)), w().needs_more);
         Ok(k)
     }
 
@@ -109,7 +112,8 @@ impl std::fmt::Display for Keys {
 }
 
 /// How shortcuts work here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Way {
     /// They work now.
     Working,
@@ -122,38 +126,80 @@ pub enum Way {
     Failed(String),
 }
 
+impl Way {
+    pub fn works(&self) -> bool {
+        matches!(self, Self::Working | Self::InGnome)
+    }
+}
+
+/// The shortcuts as the bar has them now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+    pub toggle: String,
+    pub pause: String,
+    pub way: Way,
+}
+
 /// Reserved combinations. Dropping it frees them.
 pub struct Shortcuts {
     pub way: Way,
     stop: Arc<AtomicBool>,
+    /// X11 frees the keys when this thread ends.
+    grab: Option<JoinHandle<()>>,
 }
 
 impl Drop for Shortcuts {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
+        self.grab.take().map(JoinHandle::join);
     }
 }
 
 impl Shortcuts {
+    /// Can take two seconds where a portal does not answer.
     pub fn start(me: &Handle, toggle: &str, pause: &str) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let keys = Keys::parse(toggle).and_then(|t| Ok((t, Keys::parse(pause)?)));
-        let way = match keys {
-            Err(e) => Way::Failed(format!("{e:#}")),
+        let (way, grab) = match keys {
+            Err(e) => (Way::Failed(format!("{e:#}")), None),
             Ok((t, p)) if on_x11() => match grab(me.clone(), t, p, stop.clone()) {
-                Ok(()) => Way::Working,
-                Err(e) => Way::Failed(format!("{e:#}")),
+                Ok(thread) => (Way::Working, Some(thread)),
+                Err(e) => (Way::Failed(format!("{e:#}")), None),
             },
-            Ok((t, p)) if portal(me.clone(), t, p, stop.clone()) => Way::Working,
-            Ok(_) if gnome::added() => Way::InGnome,
-            Ok(_) if gnome::possible() => Way::AddToGnome,
-            Ok(_) => Way::ByHand,
+            Ok((t, p)) if portal(me.clone(), t, p, stop.clone()) => (Way::Working, None),
+            Ok(_) => (without_portal(), None),
         };
-        Self { way, stop }
+        Self { way, stop, grab }
     }
 }
 
-fn grab(me: Handle, toggle: Keys, pause: Keys, stop: Arc<AtomicBool>) -> anyhow::Result<()> {
+fn without_portal() -> Way {
+    if gnome::added() {
+        Way::InGnome
+    } else if gnome::possible() {
+        Way::AddToGnome
+    } else {
+        Way::ByHand
+    }
+}
+
+/// How they will work once the bar is open. For the editor alone.
+pub fn expected() -> Way {
+    let portal = || -> Option<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+        runtime.block_on(async {
+            let ask = async {
+                let bus = zbus::Connection::session().await.ok()?;
+                let proxy = ashpd::desktop::global_shortcuts::GlobalShortcuts::with_connection(bus).await.ok()?;
+                proxy.create_session(Default::default()).await.ok().map(drop)
+            };
+            tokio::time::timeout(Duration::from_secs(2), ask).await.ok()?
+        })
+    };
+    if on_x11() || portal().is_some() { Way::Working } else { without_portal() }
+}
+
+fn grab(me: Handle, toggle: Keys, pause: Keys, stop: Arc<AtomicBool>) -> anyhow::Result<JoinHandle<()>> {
     let (conn, screen) = x11rb::connect(None)?;
     let setup = conn.setup();
     let root = setup.roots[screen].root;
@@ -163,16 +209,16 @@ fn grab(me: Handle, toggle: Keys, pause: Keys, stop: Arc<AtomicBool>) -> anyhow:
     let code = |k: Keys| map.keysyms.chunks(per).position(|s| s.contains(&k.keysym())).map(|i| low + i as u8);
     let mut wanted = vec![];
     for (keys, action) in [(toggle, Do::Toggle), (pause, Do::TogglePause)] {
-        let code = code(keys).with_context(|| format!("your keyboard has no key for {keys}"))?;
+        let code = code(keys).with_context(|| (w().not_on_keyboard)(&keys.to_string()))?;
         // Caps Lock and Num Lock count as modifiers, but should not matter.
         for lock in [0, u16::from(ModMask::LOCK), u16::from(ModMask::M2), u16::from(ModMask::LOCK | ModMask::M2)] {
             let mask = ModMask::from(keys.mask() | lock);
             let taken = conn.grab_key(true, root, mask, code, GrabMode::ASYNC, GrabMode::ASYNC)?.check();
-            ensure!(taken.is_ok(), "another program already uses {keys}. Choose a different shortcut");
+            ensure!(taken.is_ok(), (w().taken)(&keys.to_string()));
         }
         wanted.push((code, keys.mask(), action));
     }
-    std::thread::Builder::new().name("shortcuts".into()).spawn(move || {
+    let thread = std::thread::Builder::new().name("shortcuts".into()).spawn(move || {
         let used = u16::from(ModMask::CONTROL | ModMask::M1 | ModMask::SHIFT | ModMask::M4);
         let mut last: Option<Instant> = None;
         while !stop.load(Relaxed) {
@@ -191,7 +237,7 @@ fn grab(me: Handle, toggle: Keys, pause: Keys, stop: Arc<AtomicBool>) -> anyhow:
             }
         }
     })?;
-    Ok(())
+    Ok(thread)
 }
 
 /// Whether the desktop's portal took the shortcuts. It may ask the user.
@@ -203,11 +249,13 @@ fn portal(me: Handle, toggle: Keys, pause: Keys, stop: Arc<AtomicBool>) -> bool 
     let spawned = std::thread::Builder::new().name("shortcuts".into()).spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         let work = async {
-            let proxy = GlobalShortcuts::new().await?;
+            // The library would keep a connection of its own, which stops
+            // working once this runtime ends.
+            let proxy = GlobalShortcuts::with_connection(zbus::Connection::session().await?).await?;
             let session = proxy.create_session(Default::default()).await?;
             let _ = tx.send(());
             let new = |id: &str, text: &str, k: Keys| NewShortcut::new(id, text).preferred_trigger(Some(k.portal().as_str()));
-            let wanted = [new("toggle", "Start or stop recording", toggle), new("pause", "Pause or resume", pause)];
+            let wanted = [new("toggle", w().portal_toggle, toggle), new("pause", w().portal_pause, pause)];
             proxy.bind_shortcuts(&session, &wanted, None, Default::default()).await?.response()?;
             let mut pressed = proxy.receive_activated().await?;
             while !stop.load(Relaxed) {
@@ -231,7 +279,7 @@ pub mod gnome {
     const BASE: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings";
 
     fn gsettings(args: &[&str]) -> anyhow::Result<String> {
-        let o = Command::new("gsettings").args(args).output().context("gsettings is missing")?;
+        let o = Command::new("gsettings").args(args).output().context(w().no_gsettings)?;
         ensure!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr).trim());
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_owned())
     }
@@ -262,8 +310,8 @@ pub mod gnome {
     pub fn add(toggle: &str, pause: &str) -> anyhow::Result<()> {
         let swoomo = lasting_command();
         let swoomo = swoomo.to_string_lossy();
-        ensure!(!swoomo.contains(['\'', '"', '\\']), "the path of Swoomo has a quote in it");
-        let commands = [("Swoomo: start or stop", "record toggle", toggle), ("Swoomo: pause or resume", "toggle", pause)];
+        ensure!(!swoomo.contains(['\'', '"', '\\']), w().quote_in_path);
+        let commands = [(w().gnome_toggle, "record toggle", toggle), (w().gnome_pause, "toggle", pause)];
         for (path, (name, command, keys)) in paths().iter().zip(commands) {
             let at = format!("{SCHEMA}.custom-keybinding:{path}");
             gsettings(&["set", &at, "name", name])?;
@@ -302,6 +350,11 @@ mod tests {
         let f = Keys::parse("Super+Shift+F9").unwrap();
         assert_eq!((f.to_string(), f.keysym(), f.mask()), ("Shift+Super+F9".into(), 0xffc6, 1 | 64));
         assert!(Keys::parse("F10").is_ok());
+        // This is how the bar tells the settings window about them.
+        for way in [Way::Working, Way::InGnome, Way::Failed("why".into())] {
+            let sent = serde_json::json!({ "way": way });
+            assert_eq!(serde_json::from_value::<Way>(sent["way"].clone()).unwrap(), way);
+        }
         for bad in ["R", "Shift+R", "Ctrl+", "Ctrl+Alt", "Ctrl+A+B", "Ctrl+F13", "", "Ctrl+é"] {
             assert!(Keys::parse(bad).is_err(), "{bad}");
         }

@@ -6,15 +6,19 @@ mod desktop;
 mod editor;
 mod engine;
 mod eye;
+mod icons;
+mod logo;
 mod panels;
 mod picker;
 mod places;
 mod recent;
 mod settings;
+mod settings_window;
 mod shortcuts;
 mod theme;
 mod tray;
 mod wayland;
+mod words;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -73,6 +77,7 @@ fn main() -> std::process::ExitCode {
             return 2.into();
         }
     };
+    desktop::follow_scheme(theme::repaint);
     if let Some(p) = a.edit {
         return start(|gl| edit(&p, gl));
     }
@@ -129,7 +134,7 @@ fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("{name} - Swoomo"))
             .with_app_id("swoomo")
-            .with_icon(app::window_icon())
+            .with_icon(logo::window_icon())
             .with_inner_size(editor::SIZE)
             .with_min_inner_size(editor::LEAST_SIZE),
         centered: true,
@@ -150,11 +155,12 @@ fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
 fn run(a: Args, server: Server, gl: bool) -> eframe::Result {
     let x11 = engine::on_x11();
     let cover = !x11 && wayland::can_cover();
+    let (size, place) = app::first_window();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Swoomo")
         .with_app_id("swoomo")
-        .with_icon(app::window_icon())
-        .with_inner_size(bar::window(bar::SIZE).0)
+        .with_icon(logo::window_icon())
+        .with_inner_size(size)
         .with_decorations(false)
         .with_transparent(true)
         // Creating a fixed-size window with plain OpenGL crashes the X11
@@ -162,7 +168,7 @@ fn run(a: Args, server: Server, gl: bool) -> eframe::Result {
         .with_resizable(cover || (x11 && gl))
         .with_maximized(cover)
         .with_always_on_top();
-    if let Some(p) = app::first_place() {
+    if let Some(p) = place {
         viewport = viewport.with_position(p);
     }
     let options = eframe::NativeOptions {

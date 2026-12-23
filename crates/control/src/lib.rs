@@ -3,7 +3,7 @@
 
 mod folders;
 
-pub use folders::{config_folder, default_folder, lasting_command, program};
+pub use folders::{can_be_used, config_folder, default_folder, lasting_command, missing_folder, program, recordings_folder, recordings_folders};
 
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};

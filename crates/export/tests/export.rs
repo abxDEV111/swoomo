@@ -9,7 +9,7 @@ use swoomo_cursors::{Shape, Style, draw};
 use swoomo_export::{Look, Mixer, Movie, Quality, Settings, in_video};
 use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, JpegEncoder, MkvReader, MkvWriter, Packet};
-use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track, View, ZoomPart};
+use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, Track, View, ZoomPart};
 use swoomo_render::{Format, Renderer};
 use swoomo_recorder::{DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Options, Recorder, Sound};
 
@@ -416,7 +416,7 @@ fn e1_joins_are_silent_and_secrets_stay_out() {
     let hear = |clips: Vec<Clip>| {
         let cuts = movie.cuts(&Edit { clips, ..Edit::plain() });
         let mut all = vec![0; (cuts.length() * i64::from(RATE) / s) as usize * 2 + 4000];
-        let n = Mixer::open(&movie, &cuts, 0).unwrap().unwrap().read(&mut all).unwrap();
+        let n = Mixer::open(&movie, &cuts, &Rows::default(), 0).unwrap().unwrap().read(&mut all).unwrap();
         assert!((n as i64 / 2 - cuts.length() * i64::from(RATE) / s).abs() <= 1);
         all[..n].iter().step_by(2).map(|v| i32::from(*v)).collect::<Vec<i32>>()
     };
@@ -838,6 +838,52 @@ fn z1_automatic_zooms_go_and_come_back() {
         }
         assert!(changed > 60, "{changed}");
     }
+}
+
+/// U1: what is hidden on the timeline is not in the video either.
+#[test]
+fn u1_hidden_rows_are_missing_in_the_video() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let camera = swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, ..Default::default() });
+    let p = record_with(dir.path(), Fake::default(), None, &[4000], Some(camera));
+    let movie = Movie::open(&p).unwrap();
+    let hidden = Row { hidden: true, locked: false };
+    let all = Edit { camera: views(&[(0, View::Small)]), ..Edit::default() };
+    let same = |a: &Edit, b: &Edit| {
+        let (a, b, size) = (Look::new(&movie, a).unwrap(), Look::new(&movie, b).unwrap(), movie.size(&all, None));
+        (0..movie.length() * 60 / 1_000_000_000).all(|n| a.scene(n * 1_000_000_000 / 60, size) == b.scene(n * 1_000_000_000 / 60, size))
+    };
+    let with = |rows: Rows| Edit { rows, ..all.clone() };
+    let locked = Row { hidden: false, locked: true };
+    assert!(same(&all, &with(Rows { video: locked, zoom: locked, camera: locked, microphone: hidden, system: hidden })), "a lock changes nothing");
+    let (zoom, film) = (with(Rows { zoom: hidden, ..Rows::default() }), with(Rows { camera: hidden, ..Rows::default() }));
+    assert!(same(&zoom, &Edit { zooms: Some(vec![]), ..all.clone() }) && !same(&zoom, &all));
+    assert!(same(&film, &Edit { camera: CameraLook::hidden(), ..all.clone() }) && !same(&film, &all));
+
+    // The recording has a microphone, and another tone is put beside it.
+    let mut rec = p.load().unwrap();
+    let mut w = WavWriter::create(&p.media("system.wav").unwrap(), 2, RATE).unwrap();
+    w.write(&vec![5000; 4 * RATE as usize * 2]).unwrap();
+    w.finish().unwrap();
+    rec.sections[0].system = Some("system.wav".into());
+    p.save(&rec).unwrap();
+    let movie = Movie::open(&p).unwrap();
+    assert!(movie.has_sound(Track::Microphone) && movie.has_sound(Track::System));
+    let hear = |rows: Rows| Mixer::open(&movie, &movie.cuts(&all), &rows, 0).unwrap().map(|mut m| { let mut v = vec![0; RATE as usize * 6]; m.read(&mut v).unwrap(); v });
+    let (both, one, other) = (hear(Rows::default()).unwrap(), hear(Rows { system: hidden, ..Rows::default() }).unwrap(), hear(Rows { microphone: hidden, ..Rows::default() }).unwrap());
+    assert!(one != both && other[RATE as usize..].iter().all(|v| (*v - 5000).abs() < 3));
+    // Together they are as loud as a file allows, but not louder.
+    let most = |v: i32| v.clamp(i16::MIN.into(), i16::MAX.into());
+    assert!(both.iter().zip(one.iter().zip(&other)).all(|(b, (x, y))| (i32::from(*b) - most(i32::from(*x) + i32::from(*y))).abs() <= 2));
+    let silent = Rows { microphone: hidden, system: hidden, ..Rows::default() };
+    assert!(hear(silent).is_none());
+    // A video without any sound has no empty sound track.
+    let out = dir.path().join("silent.mp4");
+    swoomo_export::export(&p, &with(silent), &Settings { lines: Some(180), fps: 30, quality: Quality::Small }, &out, |_| true).unwrap();
+    let ffmpeg: PathBuf = [env!("CARGO_MANIFEST_DIR"), "../../.deps/sw/bin/ffmpeg"].iter().collect();
+    let told = String::from_utf8(Command::new(ffmpeg).args(["-nostdin", "-hide_banner", "-i"]).arg(&out).output().unwrap().stderr).unwrap();
+    assert!(told.contains("Video:") && !told.contains("Audio:"), "{told}");
 }
 
 /// R5: a damaged camera file costs the camera and nothing else.

@@ -1,6 +1,8 @@
 //! E17. What is chosen on the timeline, and what happens to all of it at once.
 
+use super::timeline::Lane;
 use super::zoom::Zooms;
+use crate::words::editor as w;
 use swoomo_project::{Cuts, Edit, View};
 
 /// One thing on the timeline.
@@ -16,11 +18,23 @@ pub enum Thing {
 
 /// One of the kinds above, such as `Thing::Clip`.
 type Kind = fn(usize) -> Thing;
+/// Says how many there are, such as "2 zooms".
+type Say = fn(usize) -> String;
 
 impl Thing {
     fn number(self) -> usize {
         match self {
             Self::Clip(i) | Self::Marker(i) | Self::Part(i) | Self::Zoom(i) => i,
+        }
+    }
+
+    /// The row it is in. Markers stand above all rows.
+    pub fn lane(self) -> Option<Lane> {
+        match self {
+            Self::Clip(_) => Some(Lane::Video),
+            Self::Marker(_) => None,
+            Self::Part(_) => Some(Lane::Camera),
+            Self::Zoom(_) => Some(Lane::Zoom),
         }
     }
 }
@@ -139,18 +153,9 @@ impl Chosen {
 
     /// "2 segments and 1 marker".
     pub fn say(&self) -> String {
-        let kinds: [(Kind, &str); 4] = [(Thing::Clip, "segment"), (Thing::Zoom, "zoom"), (Thing::Marker, "marker"), (Thing::Part, "camera part")];
-        let count = |(kind, name): (Kind, &str)| match self.numbers(kind).len() {
-            0 => None,
-            1 => Some(format!("1 {name}")),
-            n => Some(format!("{n} {name}s")),
-        };
-        let all: Vec<String> = kinds.into_iter().filter_map(count).collect();
-        match all.split_last() {
-            Some((last, [])) => last.clone(),
-            Some((last, others)) => format!("{} and {last}", others.join(", ")),
-            None => String::new(),
-        }
+        let kinds: [(Kind, Say); 4] = [(Thing::Clip, w().segments), (Thing::Zoom, w().zooms), (Thing::Marker, w().markers), (Thing::Part, w().camera_parts)];
+        let all: Vec<String> = kinds.into_iter().map(|(kind, say)| (self.numbers(kind).len(), say)).filter(|(n, _)| *n > 0).map(|(n, say)| say(n)).collect();
+        crate::words::list(&all, w().and)
     }
 }
 

@@ -1,9 +1,9 @@
-//! Z2, Z3, Z4. Zooms in the editor: changing the list, the small menu of one,
-//! and choosing in the picture what it shows.
+//! Z2, Z3, Z4. Zooms in the editor: changing the list, the settings of one, and
+//! choosing in the picture what it shows.
 
-use super::timeline::times;
-use crate::theme::{ACCENT, above, dim, named, pulled, segments, slider, switch};
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use crate::theme::{TIMES, colors, dim, named, pulled, segments, sign, slider, switch};
+use crate::words::editor as w;
+use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::ops::Range;
 use swoomo_export::{Ground, in_video};
 use swoomo_motion::LEAD;
@@ -123,34 +123,17 @@ pub fn arrives(place: &Range<i64>) -> i64 {
     place.start + LEAD.min((place.end - place.start) / 2)
 }
 
-pub enum Change {
-    To(ZoomPart),
-    Delete,
-}
-
-/// The settings of one zoom, right above it. Also returns whether they are
-/// under the mouse.
-pub fn menu(ui: &Ui, x: f32, bottom: f32, z: &ZoomPart) -> (Option<Change>, bool) {
-    above(ui, "zoom menu", x, bottom, |ui| {
-        let mut new = *z;
-        let mut delete = false;
-        egui::Frame::new().inner_margin(5.0).show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            slider(ui, "Size", &mut new.level, ZoomPart::LEVELS, &|v| times((v * 10.0).round() / 10.0));
-            if new.level != z.level {
-                new.level = (new.level * 10.0).round() / 10.0;
-            }
-            segments(ui, &mut new.stay, &[(false, "Follow the mouse"), (true, "Stay at a spot")]);
-            if new.stay {
-                ui.label(dim("Drag the frame in the picture to the spot."));
-            }
-            ui.horizontal(|ui| {
-                ui.allocate_ui(vec2(196.0, 26.0), |ui| switch(ui, &mut new.at_once, "Jump in at once"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| delete = ui.button("Delete").on_hover_text("Delete or X").clicked());
-            });
-        });
-        if delete { Some(Change::Delete) } else { (new != *z).then_some(Change::To(ZoomPart { auto: false, ..new })) }
-    })
+/// The settings of one zoom.
+pub fn settings(ui: &mut Ui, z: &mut ZoomPart) {
+    let before = *z;
+    slider(ui, w().size, &mut z.level, ZoomPart::LEVELS, TIMES, None);
+    segments(ui, &mut z.stay, &[(false, w().follow_mouse), (true, w().stay)]);
+    if z.stay {
+        ui.label(dim(w().stay_hint));
+    }
+    switch(ui, &mut z.at_once, w().at_once);
+    // From here on it is someone's own.
+    z.auto &= *z == before;
 }
 
 /// The corners of the frame, seen from its middle.
@@ -173,7 +156,7 @@ pub fn over(ui: &mut Ui, place: Rect, picture: &Response, ground: &Ground, z: &m
     }
     let id = ui.scope_id().with("zoom frame");
     let body = ui.interact(at, id, Sense::drag()).on_hover_cursor(CursorIcon::Grab);
-    named(&body, "What this zoom shows. Drag it to move it", None);
+    named(&body, w().zoom_frame, None);
     if let Some(middle) = pulled(&body, at.center()) {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         // At an edge it stops, and comes back as soon as the mouse does.
@@ -184,7 +167,7 @@ pub fn over(ui: &mut Ui, place: Rect, picture: &Response, ground: &Ground, z: &m
         let corner = at.center() + at.size() / 2.0 * side;
         let look = if s.0 == s.1 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw };
         let r = ui.interact(Rect::from_center_size(corner, vec2(20.0, 20.0)), id.with(s), Sense::drag()).on_hover_cursor(look);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Corner of what this zoom shows"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, w().zoom_corner));
         if let Some(m) = pulled(&r, corner) {
             // The corner on the other side stays where it is.
             let still = at.center() - at.size() / 2.0 * side;
@@ -205,14 +188,11 @@ pub fn over(ui: &mut Ui, place: Rect, picture: &Response, ground: &Ground, z: &m
     ] {
         p.rect_filled(r, 0.0, shade);
     }
-    p.rect_stroke(at, 0.0, Stroke::new(2.0, ACCENT), StrokeKind::Middle);
+    p.rect_stroke(at, 0.0, Stroke::new(2.0, colors().accent), StrokeKind::Middle);
     for c in [at.left_top(), at.right_top(), at.left_bottom(), at.right_bottom()] {
-        p.rect(Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, Color32::WHITE, Stroke::new(1.5, ACCENT), StrokeKind::Outside);
+        p.rect(Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, Color32::WHITE, Stroke::new(1.5, colors().accent), StrokeKind::Outside);
     }
-    let text = p.layout_no_wrap("This part fills the video. Press Esc to see it".into(), FontId::proportional(12.5), Color32::WHITE);
-    let sign = Align2::CENTER_BOTTOM.anchor_size(pos2(place.center().x, place.bottom() - 10.0), text.size() + vec2(20.0, 10.0));
-    p.rect_filled(sign, 8.0, Color32::from_black_alpha(190));
-    p.galley(sign.min + vec2(10.0, 5.0), text, Color32::WHITE);
+    sign(&p, pos2(place.center().x, place.bottom() - 10.0), Align2::CENTER_BOTTOM, w().zoom_fills, 12.0);
 }
 
 #[cfg(test)]

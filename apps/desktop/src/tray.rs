@@ -7,8 +7,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use swoomo_control::default_folder;
+use swoomo_control::recordings_folders;
 use crate::desktop::call;
+use crate::logo::{self, Ground};
+use crate::words::bar as w;
 use zbus::{Connection, block_on};
 use zbus::{ObjectPath, OwnedVariant, Str, Structure, Variant};
 
@@ -39,16 +41,16 @@ fn menu(v: &View, recent: &[PathBuf]) -> Vec<Entry> {
     let mut m = vec![];
     match &v.stage {
         Stage::Recording { paused } => {
-            m.push(entry("Stop recording", Do::Stop));
-            m.push(entry(if *paused { "Resume" } else { "Pause" }, Do::TogglePause));
+            m.push(entry(w().stop_recording, Do::Stop));
+            m.push(entry(if *paused { w().resume } else { w().pause }, Do::TogglePause));
         }
-        Stage::Opening | Stage::Countdown(_) => m.push(entry("Cancel", Do::Cancel)),
-        Stage::Saving => m.push(Entry { text: "Saving…".into(), action: None }),
-        Stage::Ready | Stage::Done(_) => m.push(entry("Start recording", Do::Toggle)),
+        Stage::Opening | Stage::Countdown(_) => m.push(entry(w().cancel, Do::Cancel)),
+        Stage::Saving => m.push(Entry { text: w().saving.into(), action: None }),
+        Stage::Ready | Stage::Done(_) => m.push(entry(w().start_recording, Do::Toggle)),
     }
-    m.extend([separator(), entry("Open Swoomo", Do::Show)]);
+    m.extend([separator(), entry(w().open, Do::Show)]);
     if matches!(v.stage, Stage::Ready | Stage::Done(_)) && !recent.is_empty() {
-        m.extend([separator(), Entry { text: "Recent recordings".into(), action: None }]);
+        m.extend([separator(), Entry { text: w().recent.into(), action: None }]);
         for p in recent {
             let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             // An underscore would mark a keyboard letter in menus.
@@ -57,16 +59,17 @@ fn menu(v: &View, recent: &[PathBuf]) -> Vec<Entry> {
     }
     // Without this app, nothing would show that a recording goes on.
     if !matches!(v.stage, Stage::Recording { .. } | Stage::Saving) {
-        m.extend([separator(), entry("Quit", Do::Quit)]);
+        m.extend([separator(), entry(w().quit_short, Do::Quit)]);
     }
     m
 }
 
-/// The newest projects first.
+/// The newest projects first, from all folders with recordings.
 pub fn recent() -> Vec<PathBuf> {
-    let Some(dir) = default_folder().ok().and_then(|f| std::fs::read_dir(f).ok()) else { return vec![] };
-    let mut all: Vec<_> = dir
-        .flatten()
+    let mut all: Vec<_> = recordings_folders()
+        .iter()
+        .filter_map(|f| std::fs::read_dir(f).ok())
+        .flat_map(Iterator::flatten)
         .filter(|e| e.path().extension().is_some_and(|x| x == "swoomo"))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
@@ -84,25 +87,20 @@ struct Item(Shared<State>, Handle);
 
 type Pixmap = (i32, i32, Vec<u8>);
 
-/// A ring, or a filled dot while recording. 32-bit ARGB, high byte first.
+/// The logo, or a red dot while recording. 32-bit ARGB, high byte first. Panels
+/// can be dark or light, so the logo brings its own tile.
 fn icon(recording: bool) -> Vec<Pixmap> {
-    [22i32, 44]
-        .map(|size| {
-            let (c, r) = (size as f32 / 2.0 - 0.5, size as f32 * 0.4);
-            let ring = size as f32 * 0.13;
-            let mut data = Vec::with_capacity((size * size * 4) as usize);
-            for y in 0..size {
-                for x in 0..size {
-                    let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-                    let outside = (d - r).clamp(0.0, 1.0);
-                    let inside = if recording { 0.0 } else { (r - ring - d + 0.5).clamp(0.0, 1.0) };
-                    let alpha = ((1.0 - outside) * (1.0 - inside) * 255.0) as u8;
-                    data.extend(if recording { [alpha, 255, 82, 82] } else { [alpha, 235, 236, 240] });
-                }
-            }
-            (size, size, data)
-        })
-        .into()
+    let all = [22u32, 44].map(|size| {
+        let data = if recording { dot(size) } else { logo::draw(size, Ground::Tile).as_chunks::<4>().0.iter().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect() };
+        (size as i32, size as i32, data)
+    });
+    all.into()
+}
+
+fn dot(size: u32) -> Vec<u8> {
+    let (c, r) = (size as f32 / 2.0 - 0.5, size as f32 * 0.4);
+    let alpha = |x: u32, y: u32| (1.0 - ((x as f32 - c).hypot(y as f32 - c) - r).clamp(0.0, 1.0)) * 255.0;
+    (0..size * size).flat_map(|i| [alpha(i % size, i / size) as u8, 255, 82, 82]).collect()
 }
 
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
@@ -268,14 +266,16 @@ impl Tray {
         let name = bus.unique_name()?.to_string();
         let watcher = "org.kde.StatusNotifierWatcher";
         call(&bus, watcher, "/StatusNotifierWatcher", watcher, "RegisterStatusNotifierItem", &(name,))?;
+        // The library answers the desktop only while a thread waits inside it.
+        std::thread::Builder::new().name("tray".into()).spawn(|| block_on(std::future::pending::<()>())).ok()?;
         Some(Self { bus, state, revision })
     }
 
     pub fn update(&self, v: &View) {
         let recording = matches!(v.stage, Stage::Recording { .. });
         let title = match v.stage {
-            Stage::Recording { paused: false } => format!("Swoomo: recording {}", clock(v.seconds)),
-            Stage::Recording { paused: true } => format!("Swoomo: paused at {}", clock(v.seconds)),
+            Stage::Recording { paused: false } => (w().now_recording)(&clock(v.seconds)),
+            Stage::Recording { paused: true } => (w().now_paused)(&clock(v.seconds)),
             _ => "Swoomo".into(),
         };
         let entries = menu(v, &if recording { vec![] } else { recent() });

@@ -1,4 +1,5 @@
-//! What the user chose last time.
+//! What the user chose last time. The bar and each editor are programs of their
+//! own, so every one of them notices when another one changes the file.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
@@ -12,6 +13,16 @@ pub enum Source {
     Screen,
     Window,
     Area,
+}
+
+/// U2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// An area, and the size of the screen it was chosen on.
@@ -44,6 +55,15 @@ pub struct Settings {
     pub setup_seen: bool,
     /// Where the user put the bar: its bottom middle, in screen pixels.
     pub bar_at: Option<(i32, i32)>,
+    pub theme: Theme,
+    /// Where recordings go. `None` is Swoomo in the folder for videos. The
+    /// recorder reads this too, in `swoomo_control::recordings_folder`.
+    pub folder: Option<PathBuf>,
+    /// Z1. New recordings start with automatic zooms.
+    pub auto_zoom: bool,
+    /// U1. In the editor, in points. `None` is the usual size.
+    pub panel_width: Option<f32>,
+    pub timeline_height: Option<f32>,
 }
 
 /// It used to be on or off, and on meant three seconds.
@@ -76,6 +96,11 @@ impl Default for Settings {
             pause_key: "Ctrl+Alt+P".into(),
             setup_seen: false,
             bar_at: None,
+            theme: Theme::System,
+            folder: None,
+            auto_zoom: true,
+            panel_width: None,
+            timeline_height: None,
         }
     }
 }
@@ -90,11 +115,54 @@ impl Settings {
         file().and_then(|f| Ok(serde_json::from_slice(&std::fs::read(f)?)?)).unwrap_or_default()
     }
 
-    pub fn save(&self) -> anyhow::Result<()> {
+    /// Every program sees it at once, and never half of it. Another thread waits
+    /// for the disk, which can take a second while something large is written.
+    fn save(&self) -> anyhow::Result<()> {
         let f = file()?;
         std::fs::create_dir_all(config_folder()?)?;
-        swoomo_project::write_atomic(&f, &serde_json::to_vec_pretty(self)?)
+        let new = f.with_extension("json.tmp");
+        std::fs::write(&new, serde_json::to_vec_pretty(self)?)?;
+        let written = std::fs::File::open(&new)?;
+        std::fs::rename(&new, &f)?;
+        std::thread::spawn(move || written.sync_all());
+        Ok(())
     }
+
+    /// Changes only this, in the newest file, because another window may have
+    /// changed something else. The new settings are in `self` in any case.
+    pub fn change(&mut self, f: impl FnOnce(&mut Self)) -> anyhow::Result<()> {
+        if file().is_ok_and(|f| f.exists()) {
+            *self = Self::load();
+        }
+        f(self);
+        self.save()
+    }
+}
+
+/// Calls `changed` whenever the file is written, by whatever program.
+pub fn watch(changed: impl Fn(Settings) + Send + 'static) {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let ready = || -> anyhow::Result<_> {
+        let folder = config_folder()?;
+        std::fs::create_dir_all(&folder)?;
+        let watcher = inotify::init(CreateFlags::CLOEXEC)?;
+        // A finished file is moved to its place.
+        inotify::add_watch(&watcher, &folder, WatchFlags::MOVED_TO | WatchFlags::CLOSE_WRITE)?;
+        Ok(watcher)
+    };
+    let watcher = match ready() {
+        Ok(w) => w,
+        Err(e) => return eprintln!("other windows cannot change the settings of this one: {e:#}"),
+    };
+    let _ = std::thread::Builder::new().name("settings".into()).spawn(move || {
+        let mut room = [std::mem::MaybeUninit::uninit(); 4096];
+        let mut events = inotify::Reader::new(watcher, &mut room);
+        while let Ok(e) = events.next() {
+            if e.file_name().is_some_and(|n| n.to_bytes() == b"settings.json") {
+                changed(Settings::load());
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -117,6 +185,7 @@ mod tests {
         assert_eq!((s.source, s.monitor.as_deref(), s.microphone, s.microphone_id.as_deref()), (Source::Window, Some("eDP"), false, Some("usb")));
         assert_eq!((s.area.unwrap().rect.width, s.system, s.countdown, s.bar_at), (300, false, 0, None));
         assert_eq!((s.toggle_key.as_str(), s.pause_key.as_str(), s.setup_seen), ("Ctrl+Alt+T", "Ctrl+Alt+Y", true));
+        assert_eq!((s.theme, s.folder, s.auto_zoom, s.panel_width, s.timeline_height), (Theme::System, None, true, None, None));
         assert_eq!(serde_json::from_str::<Settings>(r#"{"countdown":true}"#).unwrap().countdown, 3);
         assert_eq!(serde_json::from_str::<Settings>(r#"{"countdown":10}"#).unwrap().countdown, 10);
     }

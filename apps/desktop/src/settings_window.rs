@@ -1,0 +1,922 @@
+//! U3. The settings: in front of the editor, and above the recording bar. Both
+//! are programs of their own. What changes here reaches the other one through
+//! the file of `settings`, and the shortcuts through the bar's socket.
+
+use crate::desktop::{self, Check, Level};
+use crate::engine::{Shared, lock, on_x11};
+use crate::icons::{Icon, icon};
+use crate::settings::{Settings, Theme};
+use crate::shortcuts::{self, Keys, Way, gnome};
+use crate::theme::{button, colors, dim, entry, focus_ring, heading, icon_button, labelled, medium, mix, named, primary, segments, sheet, small_button, strong, title, toggle};
+use crate::words::{bar, settings as w};
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Key, Label, Layout, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::time::{Duration, Instant};
+use swoomo_control::{Who, can_be_used, default_folder, lasting_command, recordings_folder, recordings_folders, send};
+
+pub const SIZE: Vec2 = vec2(700.0, 500.0);
+/// The list of pages at the left, and the same without names for a window that
+/// cannot have its full width.
+const LIST: f32 = 184.0;
+const ICONS: f32 = 56.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Page {
+    #[default]
+    General,
+    Recording,
+    Editor,
+    Shortcuts,
+    Storage,
+    About,
+}
+
+const PAGES: [(Page, Icon); 6] = [
+    (Page::General, Icon::Gear),
+    (Page::Recording, Icon::Record),
+    (Page::Editor, Icon::Cut),
+    (Page::Shortcuts, Icon::Keys),
+    (Page::Storage, Icon::Disk),
+    (Page::About, Icon::Info),
+];
+
+impl Page {
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => w().general,
+            Self::Recording => w().recording,
+            Self::Editor => w().editor,
+            Self::Shortcuts => w().shortcuts,
+            Self::Storage => w().storage,
+            Self::About => w().about,
+        }
+    }
+}
+
+/// An open settings window.
+pub struct SettingsWindow {
+    page: Page,
+    /// How large it can be, and how round its corners are.
+    room: Vec2,
+    round: u8,
+    checks: Checks,
+    keys: GlobalKeys,
+    choosing: Choosing,
+    kept: Option<Shared<Option<Vec<Kept>>>>,
+    /// Something the user has to know about the last change.
+    wrong: Option<String>,
+}
+
+impl SettingsWindow {
+    pub fn new(page: Page) -> Self {
+        Self { page, room: SIZE, round: 0, checks: Checks::default(), keys: GlobalKeys::default(), choosing: Choosing::No, kept: None, wrong: None }
+    }
+
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    /// Where it is shown decides how large it can be.
+    pub fn within(&mut self, room: Vec2, round: u8) -> &mut Self {
+        (self.room, self.round) = (room, round);
+        self
+    }
+
+    /// The desktop's own window for folders is open. It must not be covered, and
+    /// this one has to wait for its answer.
+    pub fn is_busy(&self) -> bool {
+        matches!(self.choosing, Choosing::Desktop(_))
+    }
+
+    /// The list of pages and the open page. Returns true when it should close.
+    pub fn show(&mut self, ui: &mut Ui, settings: &Shared<Settings>) -> bool {
+        self.follow_folder(ui.ctx(), settings);
+        let (all, _) = ui.allocate_exact_size(SIZE.min(self.room).floor(), Sense::hover());
+        let narrow = all.width() < SIZE.x;
+        let (list, page) = all.split_left_right_at_x(all.left() + if narrow { ICONS } else { LIST });
+        let round = CornerRadius { nw: self.round, sw: self.round, ne: 0, se: 0 };
+        ui.painter().rect_filled(list, round, colors().ground);
+        ui.painter().vline(list.right(), list.y_range(), Stroke::new(1.0, colors().line));
+        ui.scope_builder(UiBuilder::new().max_rect(list), |ui| self.list(ui, narrow));
+        ui.scope_builder(UiBuilder::new().max_rect(page), |ui| self.open_page(ui, settings)).inner
+    }
+
+    /// The first thing that someone new sees. Returns true when it should close.
+    pub fn welcome(&mut self, ui: &mut Ui, settings: &Shared<Settings>) -> bool {
+        ui.horizontal(|ui| {
+            crate::logo::show(ui, 26.0, None);
+            ui.label(RichText::new(bar().welcome).font(strong(18.0)));
+        });
+        ui.label(dim(bar().welcome_about));
+        ui.add_space(2.0);
+        self.checks.show(ui);
+        ui.add_space(4.0);
+        heading(ui, bar().shortcuts);
+        self.keys.show(ui, settings);
+        ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| primary(ui, bar().start).clicked()).inner).inner
+    }
+
+    fn list(&mut self, ui: &mut Ui, narrow: bool) {
+        // It would have the other side's colour.
+        ui.spacing_mut().scroll.fade.strength = 0.0;
+        ScrollArea::vertical().id_salt("pages").auto_shrink([false, false]).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin::symmetric(10, 16)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                if !narrow {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::hover());
+                    ui.painter().text(r.left_top() + vec2(10.0, 0.0), Align2::LEFT_TOP, w().settings, strong(15.0), colors().text);
+                }
+                for (page, i) in PAGES {
+                    if self.entry(ui, page, i, narrow).clicked() && page != self.page {
+                        self.keys.leave(ui.ctx());
+                        (self.page, self.kept, self.wrong) = (page, None, None);
+                    }
+                }
+            });
+        });
+    }
+
+    fn entry(&self, ui: &mut Ui, page: Page, i: Icon, narrow: bool) -> Response {
+        let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+        let on = page == self.page;
+        if on || b.hovered() {
+            let c = colors();
+            ui.painter().rect_filled(r, 9.0, if on { mix(c.ground, c.accent, 0.12) } else { c.hover });
+        }
+        let color = if on { colors().on_lit } else if b.hovered() { colors().text } else { colors().dim };
+        let middle = if narrow { r.center() } else { r.left_center() + vec2(19.0, 0.0) };
+        icon(ui.painter(), i, middle, 18.0, color);
+        if !narrow {
+            ui.painter().text(r.left_center() + vec2(38.0, 0.0), Align2::LEFT_CENTER, page.name(), medium(12.5), color);
+        }
+        named(&b, page.name(), Some(on));
+        focus_ring(ui, &b, 9);
+        if narrow { b.on_hover_text(page.name()) } else { b }
+    }
+
+    fn open_page(&mut self, ui: &mut Ui, settings: &Shared<Settings>) -> bool {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let head = egui::Frame::new().inner_margin(Margin { left: 22, right: 14, top: 10, bottom: 4 });
+        let close = head.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_height(32.0);
+                ui.label(RichText::new(self.page.name()).font(strong(14.5)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| icon_button(ui, Icon::Close, w().close).clicked()).inner
+            })
+            .inner
+        });
+        // What fades out at the end is square, so it stays inside the round corner.
+        let mut room = ui.available_rect_before_wrap();
+        room.max -= vec2(4.0, 5.0);
+        let ui = &mut ui.new_child(UiBuilder::new().max_rect(room));
+        ScrollArea::vertical().id_salt(("page", self.page)).auto_shrink([false, false]).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin { left: 22, right: 18, top: 4, bottom: 13 }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 9.0;
+                if let Some(e) = &self.wrong {
+                    ui.add(Label::new(RichText::new(e).color(colors().yellow)).wrap());
+                }
+                match self.page {
+                    Page::General => self.general(ui, settings),
+                    Page::Recording => self.recording(ui, settings),
+                    Page::Editor => self.editor(ui, settings),
+                    Page::Shortcuts => self.shortcuts(ui, settings),
+                    Page::Storage => self.storage(ui),
+                    Page::About => about(ui),
+                }
+            });
+        });
+        close.inner
+    }
+
+    fn change(&mut self, settings: &Shared<Settings>, f: impl FnOnce(&mut Settings)) {
+        self.wrong = lock(settings).change(f).err().map(|e| (w().not_saved)(&format!("{e:#}")));
+    }
+
+    fn general(&mut self, ui: &mut Ui, settings: &Shared<Settings>) {
+        if let Choosing::Here(_) = self.choosing {
+            return self.pick_folder(ui, settings);
+        }
+        let now = lock(settings).clone();
+        heading(ui, w().theme);
+        let mut theme = now.theme;
+        themes(ui, &mut theme);
+        if theme != now.theme {
+            self.change(settings, |s| s.theme = theme);
+        }
+        line(ui);
+        let usual = default_folder().unwrap_or_default();
+        let folder = now.folder.clone().unwrap_or_else(|| usual.clone());
+        let (mut ask, mut back) = (false, false);
+        row(ui, w().folder, &place_name(&folder), |ui| {
+            ui.add_enabled_ui(!self.is_busy(), |ui| {
+                ask = labelled(ui, Icon::Folder, w().change).clicked();
+                back = now.folder.is_some() && button(ui, w().usual_folder).clicked();
+            });
+        });
+        if now.folder.as_ref().is_some_and(|f| !can_be_used(f)) {
+            ui.add(Label::new(RichText::new((w().folder_gone)(&place_name(&usual))).size(12.0).color(colors().yellow)).wrap());
+        }
+        if ask {
+            // Beside the folder of now, or the nearest one that is there.
+            let start = folder.ancestors().skip(1).find(|f| f.is_dir()).unwrap_or(Path::new("/")).to_owned();
+            self.wrong = None;
+            self.choosing = Choosing::Desktop(ask_desktop(start, ui.ctx().clone()));
+        }
+        if back {
+            self.change(settings, |s| s.folder = None);
+        }
+        ui.add_space(6.0);
+        let mut zooms = now.auto_zoom;
+        row(ui, w().auto_zoom, w().auto_zoom_about, |ui| toggle(ui, &mut zooms, w().auto_zoom));
+        if zooms != now.auto_zoom {
+            self.change(settings, |s| s.auto_zoom = zooms);
+        }
+    }
+
+    /// Takes the answer of the desktop's own window.
+    fn follow_folder(&mut self, ctx: &egui::Context, settings: &Shared<Settings>) {
+        let Choosing::Desktop(answer) = &self.choosing else { return };
+        let (start, answer) = match answer.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => (default_folder().ok().and_then(|f| f.parent().map(Path::to_owned)), Answer::NoWindow),
+            Ok((start, a)) => (Some(start), a),
+        };
+        self.choosing = match answer {
+            Answer::NoWindow => Choosing::Here(Folders::new(start.unwrap_or_else(|| "/".into()), ctx)),
+            _ => Choosing::No,
+        };
+        if let Answer::Folder(f) = answer {
+            self.use_folder(f, settings);
+        }
+    }
+
+    fn use_folder(&mut self, f: PathBuf, settings: &Shared<Settings>) {
+        if !can_be_used(&f) {
+            self.wrong = Some((w().cannot_write)(&place_name(&f)));
+            return;
+        }
+        let usual = default_folder().is_ok_and(|d| d == f);
+        self.change(settings, |s| s.folder = (!usual).then_some(f));
+    }
+
+    /// For desktops without a window for folders.
+    fn pick_folder(&mut self, ui: &mut Ui, settings: &Shared<Settings>) {
+        let Choosing::Here(here) = &self.choosing else { return };
+        title(ui, w().choose_folder);
+        let up = here.at.parent().map(Path::to_owned);
+        let mut go = None;
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(up.is_some(), |ui| {
+                if small_button(ui, Icon::Back, w().folder_up, 32.0, 18.0).clicked() {
+                    go = up;
+                }
+            });
+            ui.add(Label::new(RichText::new(place_name(&here.at)).font(medium(12.5))).truncate());
+        });
+        let good = can_be_used(&here.at);
+        if !good {
+            ui.add(Label::new(RichText::new((w().cannot_write)(&place_name(&here.at))).color(colors().yellow)).wrap());
+        }
+        let (mut take, mut cancel) = (false, false);
+        ui.horizontal(|ui| {
+            take = ui.add_enabled_ui(good, |ui| primary(ui, w().use_folder).clicked()).inner;
+            cancel = button(ui, w().cancel).clicked();
+        });
+        ui.add_space(4.0);
+        match &*lock(&here.inside) {
+            None => waiting(ui, w().looking),
+            Some(all) if all.is_empty() => drop(ui.label(dim(w().no_folders))),
+            Some(all) => {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for name in all {
+                    if entry(ui, Icon::Folder, name, colors().text).clicked() {
+                        go = Some(here.at.join(name));
+                    }
+                }
+            }
+        }
+        let at = here.at.clone();
+        if let Some(to) = go {
+            self.choosing = Choosing::Here(Folders::new(to, ui.ctx()));
+        } else if take {
+            self.choosing = Choosing::No;
+            self.use_folder(at, settings);
+        } else if cancel {
+            self.choosing = Choosing::No;
+        }
+    }
+
+    fn recording(&mut self, ui: &mut Ui, settings: &Shared<Settings>) {
+        heading(ui, w().countdown);
+        let before = lock(settings).countdown;
+        let mut now = before;
+        let names = [3, 5, 10].map(|n| (n, (w().seconds)(n)));
+        let mut all = vec![(0, w().none)];
+        all.extend(names.iter().map(|(n, name)| (*n, name.as_str())));
+        segments(ui, &mut now, &all);
+        ui.label(dim(w().countdown_about));
+        if now != before {
+            self.change(settings, |s| s.countdown = now);
+        }
+        line(ui);
+        heading(ui, w().this_desktop);
+        self.checks.show(ui);
+        line(ui);
+        heading(ui, w().the_bar);
+        ui.add(Label::new(dim(w().bar_hides)).wrap());
+        ui.add(Label::new(dim(if self.checks.bar_moves() { w().bar_moves } else { w().bar_moves_wayland })).wrap());
+    }
+
+    fn editor(&mut self, ui: &mut Ui, settings: &Shared<Settings>) {
+        let changed = {
+            let s = lock(settings);
+            s.panel_width.is_some() || s.timeline_height.is_some()
+        };
+        let back = row(ui, w().sizes, w().sizes_about, |ui| ui.add_enabled_ui(changed, |ui| button(ui, w().usual_sizes).clicked()).inner);
+        if back {
+            self.change(settings, |s| (s.panel_width, s.timeline_height) = (None, None));
+        }
+    }
+
+    fn shortcuts(&mut self, ui: &mut Ui, settings: &Shared<Settings>) {
+        heading(ui, w().everywhere);
+        self.keys.show(ui, settings);
+        line(ui);
+        heading(ui, w().in_editor);
+        crate::editor::key_table(ui);
+    }
+
+    fn storage(&mut self, ui: &mut Ui) {
+        let kept = self.kept.get_or_insert_with(|| count_all(ui.ctx().clone()));
+        let kept = lock(kept);
+        let Some(all) = &*kept else { return waiting(ui, w().looking) };
+        for k in all {
+            let mut text = (w().recordings)(k.recordings.0);
+            if k.recordings.0 > 0 {
+                text += &format!(", {}", amount(k.recordings.1));
+            }
+            if k.videos.0 > 0 {
+                text += &format!("\n{}, {}", (w().videos)(k.videos.0), amount(k.videos.1));
+            }
+            if let Some(free) = k.free {
+                text += &format!("\n{}", (w().free)(&amount(free)));
+            }
+            let open = row(ui, &place_name(&k.folder), &text, |ui| ui.add_enabled_ui(k.folder.is_dir(), |ui| labelled(ui, Icon::Folder, w().open_folder).clicked()).inner);
+            if open {
+                self.wrong = desktop::open(&k.folder).err().map(|e| format!("{e:#}"));
+            }
+            line(ui);
+        }
+        ui.add(Label::new(dim(w().storage_about)).wrap());
+    }
+}
+
+/// In front of the editor.
+pub fn modal(ctx: &egui::Context, open: &mut Option<SettingsWindow>, settings: &Shared<Settings>) {
+    let Some(window) = open else { return };
+    let room = ctx.content_rect().size() - Vec2::splat(24.0);
+    let m = egui::Modal::new(egui::Id::unique("settings")).frame(sheet(ctx).inner_margin(0.0)).show(ctx, |ui| window.within(room, 15).show(ui, settings));
+    if m.inner || m.should_close() && !window.is_busy() {
+        *open = None;
+    }
+}
+
+/// "Videos / Swoomo" is easier to read than the whole path.
+pub fn place_name(f: &Path) -> String {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    let Some(rest) = home.and_then(|h| f.strip_prefix(h).ok().map(Path::to_owned)) else { return f.display().to_string() };
+    if rest.as_os_str().is_empty() { w().home.into() } else { rest.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(" / ") }
+}
+
+/// A name with an explanation below it, and something to use at the right.
+fn row<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    // As wide as it was in the last picture, so that the text ends before it.
+    let id = ui.scope_id().with(("row", name));
+    let used = ui.data(|d| d.get_temp(id)).unwrap_or(110.0_f32);
+    let room = (ui.available_width() - used - 16.0).max(60.0);
+    let high = |text: &str, font: FontId| ui.painter().layout(text.into(), font, colors().text, room).size().y;
+    let height = (high(name, medium(12.5)) + 2.0 + high(about, FontId::proportional(12.0))).max(32.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.scope_builder(UiBuilder::new().max_rect(r.with_max_x(r.left() + room)).layout(Layout::top_down(Align::Min)), |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.add(Label::new(RichText::new(name).font(medium(12.5))).wrap());
+        ui.add(Label::new(dim(about)).wrap());
+    });
+    let shown = ui.scope_builder(UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)), control);
+    let now = shown.response.rect.width();
+    if (now - used).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_discard("the text beside a control has another width");
+    }
+    shown.inner
+}
+
+/// U2. Three small pictures of a window to choose from.
+fn themes(ui: &mut Ui, now: &mut Theme) {
+    const GAP: f32 = 16.0;
+    const HIGH: f32 = 74.0;
+    let dark = [0x08090b, 0x1a1c20, 0xd5d8e0, 0x555a66];
+    let light = [0xdfe2ea, 0xffffff, 0x454b5a, 0xc5cad6];
+    let color = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let (all, group) = ui.allocate_exact_size(vec2(ui.available_width(), HIGH + 30.0), Sense::hover());
+    let width = (all.width() - 4.0 - 2.0 * GAP) / 3.0;
+    for (n, (value, name, looks)) in [(Theme::System, w().system, vec![light, dark]), (Theme::Light, w().light, vec![light]), (Theme::Dark, w().dark, vec![dark])].into_iter().enumerate() {
+        let card = Rect::from_min_size(all.min + vec2(2.0 + n as f32 * (width + GAP), 3.0), vec2(width, HIGH));
+        let b = ui.interact(card.with_max_y(all.bottom()), group.id.with(n), Sense::click());
+        let p = ui.painter();
+        let half = width / looks.len() as f32;
+        for (i, look) in looks.iter().enumerate() {
+            let [ground, window, words, weak] = look.map(color);
+            let part = Rect::from_min_size(card.min + vec2(half * i as f32, 0.0), vec2(half, HIGH));
+            let at = |edge: bool| if edge { 11 } else { 0 };
+            let (first, last) = (at(i == 0), at(i + 1 == looks.len()));
+            p.rect_filled(part, CornerRadius { nw: first, sw: first, ne: last, se: last }, ground);
+            let inside = Rect::from_min_max(part.min + Vec2::splat(10.0), part.max);
+            p.rect_filled(inside, CornerRadius { nw: 7, sw: 0, ne: 0, se: last }, window);
+            let mut top = inside.top() + 8.0;
+            for (size, color) in [(vec2(34.0, 5.0), words), (vec2(22.0, 5.0), weak), (vec2(26.0, 9.0), color(0xff7a45))] {
+                p.rect_filled(Rect::from_min_size(pos2(inside.left() + 8.0, top), size), 2.5, color);
+                top += size.y + if size.x > 30.0 { 6.0 } else { 8.0 };
+            }
+        }
+        if *now == value {
+            p.rect_stroke(card.expand(2.0), 13.0, Stroke::new(2.0, colors().accent), StrokeKind::Outside);
+        } else {
+            p.rect_stroke(card, 11.0, Stroke::new(1.0, if b.hovered() { colors().dim } else { colors().line }), StrokeKind::Inside);
+        }
+        p.text(pos2(card.center().x, all.bottom()), Align2::CENTER_BOTTOM, name, medium(12.5), colors().text);
+        named(&b, name, Some(*now == value));
+        focus_ring(ui, &b, 11);
+        if b.clicked() {
+            *now = value;
+        }
+    }
+}
+
+/// Where the user looks for another folder.
+enum Choosing {
+    No,
+    /// In the desktop's own window.
+    Desktop(Receiver<(PathBuf, Answer)>),
+    /// In a list here.
+    Here(Folders),
+}
+
+enum Answer {
+    Folder(PathBuf),
+    Cancelled,
+    /// This desktop has no such window.
+    NoWindow,
+}
+
+/// Opens the desktop's own window for folders. The answer comes with the place
+/// where it started.
+fn ask_desktop(start: PathBuf, ctx: egui::Context) -> Receiver<(PathBuf, Answer)> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let answer = desktop::choose_folder(&start, w().choose_folder, w().use_folder);
+        let answer = answer.map_or(Answer::NoWindow, |f| f.map_or(Answer::Cancelled, Answer::Folder));
+        let _ = tx.send((start, answer));
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// A folder and what is in it.
+struct Folders {
+    at: PathBuf,
+    /// `None` until they are read.
+    inside: Shared<Option<Vec<String>>>,
+}
+
+impl Folders {
+    fn new(at: PathBuf, ctx: &egui::Context) -> Self {
+        let inside = Shared::default();
+        let (out, folder, ctx) = (Shared::clone(&inside), at.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let all = std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|e| e.path().is_dir());
+            let mut names: Vec<String> = all.filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.')).collect();
+            names.sort_by_key(|n| n.to_lowercase());
+            *lock(&out) = Some(names);
+            ctx.request_repaint();
+        });
+        Self { at, inside }
+    }
+}
+
+/// What works on this desktop. Finding out takes a moment.
+#[derive(Default)]
+struct Checks {
+    asked: bool,
+    /// Also whether the bar can be put anywhere.
+    found: Shared<Option<(Vec<Check>, bool)>>,
+}
+
+impl Checks {
+    fn show(&mut self, ui: &mut Ui) {
+        if !std::mem::replace(&mut self.asked, true) {
+            let (out, ctx) = (self.found.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let found = (desktop::checks(), on_x11() || crate::wayland::can_cover());
+                *lock(&out) = Some(found);
+                ctx.request_repaint();
+            });
+        }
+        match &*lock(&self.found) {
+            None => waiting(ui, w().checking),
+            Some((all, _)) => {
+                let wide = widest(ui, 72.0, all.iter().map(|c| c.name));
+                all.iter().for_each(|c| check(ui, c, wide));
+            }
+        }
+    }
+
+    fn bar_moves(&self) -> bool {
+        lock(&self.found).as_ref().is_none_or(|f| f.1)
+    }
+}
+
+fn check(ui: &mut Ui, c: &Check, wide: f32) {
+    let color = match c.level {
+        Level::Good => colors().green,
+        Level::Limited => colors().yellow,
+        Level::Missing => colors().red,
+    };
+    ui.horizontal_top(|ui| {
+        // As high as the first line beside them.
+        let high = ui.fonts_mut(|f| f.row_height(&FontId::proportional(12.0)));
+        let (r, _) = ui.allocate_exact_size(vec2(12.0, high), Sense::hover());
+        ui.painter().circle_filled(r.center(), 4.0, color);
+        column(ui, c.name, vec2(wide, high));
+        ui.vertical(|ui| {
+            ui.add(Label::new(dim(&c.text)).wrap());
+            if let Some(command) = &c.command {
+                copy_command(ui, command, w().copy_command);
+            }
+        });
+    });
+}
+
+fn copy_command(ui: &mut Ui, command: &str, name: &str) {
+    ui.horizontal(|ui| {
+        if ui.small_button(name).clicked() {
+            ui.ctx().copy_text(command.to_owned());
+        }
+        ui.add(Label::new(RichText::new(command).monospace().size(11.0).color(colors().dim)).truncate());
+    });
+}
+
+/// How wide a column of names has to be. Other languages have longer ones.
+fn widest<'a>(ui: &Ui, least: f32, names: impl Iterator<Item = &'a str>) -> f32 {
+    names.map(|n| ui.painter().layout_no_wrap(n.into(), FontId::proportional(12.5), Color32::PLACEHOLDER).size().x + 8.0).fold(least, f32::max)
+}
+
+/// A name at the left of a row, as wide as the others.
+fn column(ui: &mut Ui, text: &str, size: Vec2) {
+    let (r, label) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, text, FontId::proportional(12.5), colors().text);
+    label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+}
+
+pub fn waiting(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add(egui::Spinner::new().size(14.0).color(colors().accent));
+        ui.label(dim(text));
+    });
+}
+
+pub fn line(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, colors().line));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Toggle,
+    Pause,
+}
+
+/// R13. The two shortcuts that work in every app.
+#[derive(Default)]
+struct GlobalKeys {
+    /// The one that gets new keys now.
+    waiting: Option<Which>,
+    /// Since when this window has not had the keyboard.
+    away: Option<Instant>,
+    /// To the thread that talks to the bar.
+    talk: Option<Sender<Word>>,
+    heard: Shared<Heard>,
+    wrong: Option<String>,
+}
+
+#[derive(Default)]
+struct Heard {
+    way: Option<Way>,
+    wrong: Option<String>,
+}
+
+/// What this window has to say about the shortcuts.
+#[derive(Clone, Copy, PartialEq)]
+enum Word {
+    /// How do they work?
+    Look,
+    /// Someone presses new keys, so the old ones must come here as well.
+    Free,
+    Take,
+    /// The same with new keys.
+    Changed,
+    AddToGnome,
+    RemoveFromGnome,
+}
+
+/// Talks to the bar and to GNOME, which both take a moment.
+fn talk(inbox: &Receiver<Word>, heard: &Shared<Heard>, ctx: &egui::Context) {
+    let mut free = false;
+    loop {
+        // The bar takes the keys back unless it hears this again and again.
+        let word = if free { inbox.recv_timeout(Duration::from_secs(1)) } else { inbox.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let word = match word {
+            Ok(w) => w,
+            Err(RecvTimeoutError::Timeout) => Word::Free,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        free = word == Word::Free;
+        if free {
+            let _ = send(Who::App, "free-keys");
+            continue;
+        }
+        let result = match word {
+            Word::RemoveFromGnome => gnome::remove(),
+            Word::Changed if on_x11() || !gnome::added() => Ok(()),
+            Word::Changed | Word::AddToGnome => {
+                let s = Settings::load();
+                gnome::add(&s.toggle_key, &s.pause_key)
+            }
+            _ => Ok(()),
+        };
+        // Without an open bar, nobody has taken them yet.
+        let told = send(Who::App, if word == Word::Look { "keys" } else { "take-keys" });
+        let way = told.map_or_else(|_| Some(shortcuts::expected()), |v| serde_json::from_value(v["way"].clone()).ok());
+        *lock(heard) = Heard { way, wrong: result.err().map(|e| format!("{e:#}")) };
+        ctx.request_repaint();
+    }
+    if free {
+        let _ = send(Who::App, "take-keys");
+    }
+}
+
+impl GlobalKeys {
+    fn say(&mut self, ctx: &egui::Context, word: Word) {
+        let talk = self.talk.get_or_insert_with(|| {
+            let (tx, rx) = channel();
+            let (heard, ctx) = (self.heard.clone(), ctx.clone());
+            std::thread::spawn(move || talk(&rx, &heard, &ctx));
+            tx
+        });
+        let _ = talk.send(word);
+    }
+
+    /// Nobody chooses new keys any more.
+    fn leave(&mut self, ctx: &egui::Context) {
+        if self.waiting.take().is_some() {
+            self.say(ctx, Word::Take);
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui, settings: &Shared<Settings>) {
+        let ctx = ui.ctx().clone();
+        if self.talk.is_none() {
+            self.say(&ctx, Word::Look);
+        }
+        let (toggle, pause) = {
+            let s = lock(settings);
+            (s.toggle_key.clone(), s.pause_key.clone())
+        };
+        let wide = widest(ui, 130.0, [w().toggle, w().pause].into_iter());
+        for (which, name, keys) in [(Which::Toggle, w().toggle, &toggle), (Which::Pause, w().pause, &pause)] {
+            ui.horizontal(|ui| {
+                column(ui, name, vec2(wide, 32.0));
+                let waiting = self.waiting == Some(which);
+                let text = if waiting { RichText::new(w().press_keys).color(colors().accent) } else { RichText::new(keys) };
+                let b = ui.add(egui::Button::new(text).min_size(vec2(130.0, 32.0))).on_hover_text(w().click_to_change);
+                if b.clicked() && waiting {
+                    self.leave(&ctx);
+                } else if b.clicked() {
+                    (self.waiting, self.wrong, self.away) = (Some(which), None, None);
+                    self.say(&ctx, Word::Free);
+                }
+            });
+        }
+        if let Some(which) = self.waiting {
+            return self.wait(ui, which, settings);
+        }
+        let yellow = |ui: &mut Ui, text: &str| drop(ui.add(Label::new(RichText::new(text).color(colors().yellow)).wrap()));
+        let (way, wrong) = {
+            let h = lock(&self.heard);
+            (h.way.clone(), h.wrong.clone())
+        };
+        if let Some(e) = self.wrong.as_ref().or(wrong.as_ref()) {
+            yellow(ui, e);
+        }
+        match way {
+            // It takes only a moment. Words that come and go would disturb.
+            None => drop(ui.label(dim(" "))),
+            Some(Way::Working) => drop(ui.label(dim(w().works))),
+            Some(Way::InGnome) => drop(ui.horizontal(|ui| {
+                ui.label(dim(w().in_gnome));
+                if ui.small_button(w().remove).clicked() {
+                    self.say(&ctx, Word::RemoveFromGnome);
+                }
+            })),
+            Some(Way::AddToGnome) => {
+                ui.add(Label::new(dim(w().add_about)).wrap());
+                if button(ui, w().add).clicked() {
+                    self.say(&ctx, Word::AddToGnome);
+                }
+            }
+            Some(Way::ByHand) => {
+                ui.add(Label::new(dim(w().by_hand)).wrap());
+                copy_command(ui, &format!("\"{}\" record toggle", lasting_command().display()), w().copy);
+            }
+            Some(Way::Failed(why)) => yellow(ui, &why),
+        }
+    }
+
+    fn wait(&mut self, ui: &mut Ui, which: Which, settings: &Shared<Settings>) {
+        // Without the keyboard, no key can come. Between two windows, nobody has
+        // it for a moment.
+        if ui.input(|i| i.focused) {
+            self.away = None;
+        } else if self.away.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(1) {
+            return self.leave(ui.ctx());
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        let pressed = ui.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                // Ctrl, Alt and Shift alone are only the start of a shortcut.
+                egui::Event::Key { key, pressed: true, modifiers, .. } if !is_held(*key) => Some((*key, *modifiers)),
+                _ => None,
+            })
+        });
+        let Some((key, m)) = pressed else { return };
+        // This press belongs to the shortcut, so Escape must not close anything.
+        ui.input_mut(|i| i.events.clear());
+        self.waiting = None;
+        if key == Key::Escape {
+            return self.say(ui.ctx(), Word::Take);
+        }
+        let held: String = [(m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")].into_iter().filter(|h| h.0).map(|h| h.1).collect();
+        let keys = held + key.name();
+        let mut s = lock(settings);
+        let other = Keys::parse(if which == Which::Toggle { &s.pause_key } else { &s.toggle_key }).ok();
+        let new = Keys::parse(&keys).and_then(|k| if other == Some(k) { Err(anyhow::anyhow!(w().same_keys)) } else { Ok(k) });
+        let saved = match new {
+            Ok(k) => s.change(|s| *(if which == Which::Toggle { &mut s.toggle_key } else { &mut s.pause_key }) = k.to_string()).map_err(|e| (w().not_saved)(&format!("{e:#}"))),
+            Err(e) => Err((w().not_keys)(&keys, &format!("{e:#}"))),
+        };
+        drop(s);
+        self.wrong = saved.err();
+        self.say(ui.ctx(), if self.wrong.is_none() { Word::Changed } else { Word::Take });
+    }
+}
+
+/// Whether this key only goes with others.
+fn is_held(key: Key) -> bool {
+    use Key::*;
+    matches!(key, ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight)
+}
+
+/// What is in one folder: how many, and how many bytes.
+struct Kept {
+    folder: PathBuf,
+    recordings: (usize, u64),
+    /// Finished videos.
+    videos: (usize, u64),
+    free: Option<u64>,
+}
+
+/// Looks through all folders with recordings, which can take a while.
+fn count_all(ctx: egui::Context) -> Shared<Option<Vec<Kept>>> {
+    let out = Shared::default();
+    let found = Shared::clone(&out);
+    std::thread::spawn(move || {
+        let now = recordings_folder().ok();
+        // The other one is of interest only if something is in it.
+        let all = recordings_folders().iter().map(|f| count(f)).filter(|k| k.recordings.0 + k.videos.0 > 0 || Some(&k.folder) == now.as_ref()).collect();
+        *lock(&found) = Some(all);
+        ctx.request_repaint();
+    });
+    out
+}
+
+fn count(folder: &Path) -> Kept {
+    let mut k = Kept { folder: folder.to_owned(), recordings: (0, 0), videos: (0, 0), free: None };
+    for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = e.path();
+        let sum = match path.extension().and_then(|x| x.to_str()) {
+            Some("swoomo") => &mut k.recordings,
+            Some("mp4") => &mut k.videos,
+            _ => continue,
+        };
+        *sum = (sum.0 + 1, sum.1 + bytes(&path));
+    }
+    // It is made with the first recording.
+    let disk = folder.ancestors().find(|f| f.is_dir()).and_then(|f| rustix::fs::statvfs(f).ok());
+    k.free = disk.map(|d| d.f_bavail * d.f_frsize);
+    k
+}
+
+/// Of a file, or of all files in a folder.
+fn bytes(path: &Path) -> u64 {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_dir() => std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| bytes(&e.path())).sum(),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }
+}
+
+/// "3.4 GB", as file managers write it.
+fn amount(bytes: u64) -> String {
+    match bytes as f64 {
+        b if b >= 99.95e9 => format!("{:.0} GB", b / 1e9),
+        b if b >= 0.9995e9 => format!("{:.1} GB", b / 1e9),
+        b if b >= 1e6 => format!("{:.0} MB", b / 1e6),
+        b => format!("{:.0} kB", b / 1e3),
+    }
+}
+
+/// What is inside, with its licence.
+const PARTS: [(&str, &str); 5] = [
+    ("FFmpeg, x264", "GPL 2.0 or later"),
+    ("OpenH264, Cisco", "BSD 2-Clause"),
+    ("egui, wgpu, zbus", "MIT, Apache 2.0"),
+    ("Inter", "SIL Open Font License 1.1"),
+    ("libjpeg-turbo", "IJG, BSD 3-Clause"),
+];
+
+fn about(ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        crate::logo::show(ui, 60.0, None);
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(RichText::new("Swoomo").font(strong(18.0)));
+            ui.label(dim(w().what));
+            ui.label(dim((w().version)(env!("CARGO_PKG_VERSION"))));
+        });
+    });
+    ui.add_space(4.0);
+    ui.label(w().rights);
+    ui.add(Label::new(dim(w().licence)).wrap());
+    line(ui);
+    heading(ui, w().parts);
+    egui::Grid::new("parts").num_columns(2).spacing(vec2(24.0, 5.0)).show(ui, |ui| {
+        for (name, licence) in PARTS {
+            ui.label(name);
+            ui.label(dim(licence));
+            ui.end_row();
+        }
+    });
+    // Only an installed Swoomo has it.
+    let texts = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.parent()?.parent()?.join("share/doc/swoomo/copyright")));
+    if let Some(f) = texts.filter(|f| f.is_file())
+        && button(ui, w().all_licences).clicked()
+    {
+        let _ = desktop::open(&f);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn u3_sizes_read_as_in_a_file_manager() {
+        let all = [0, 900, 1_500_000, 999_400_000, 999_600_000, 3_440_000_000, 119_000_000_000];
+        assert_eq!(all.map(amount), ["0 kB", "1 kB", "2 MB", "999 MB", "1.0 GB", "3.4 GB", "119 GB"]);
+    }
+
+    #[test]
+    fn u3_recordings_and_videos_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Swoomo");
+        let k = count(&folder);
+        assert!(k.recordings == (0, 0) && k.free.is_some(), "a folder that is made later has a disk already");
+        for (name, size) in [("a.swoomo/recording.json", 10), ("a.swoomo/media/screen.mkv", 1000), ("b.swoomo/recording.json", 5), ("a.mp4", 300), ("notes.txt", 7)] {
+            let f = folder.join(name);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, vec![0; size]).unwrap();
+        }
+        let k = count(&folder);
+        assert_eq!((k.recordings, k.videos), ((2, 1015), (1, 300)));
+    }
+
+    #[test]
+    fn u3_folders_have_short_names() {
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        assert_eq!(place_name(&home.join("Videos/Swoomo")), "Videos / Swoomo");
+        assert_eq!(place_name(Path::new("/media/stick/a")), "/media/stick/a");
+        assert_eq!(place_name(&home), "Home folder");
+    }
+}

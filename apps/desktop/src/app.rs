@@ -2,16 +2,17 @@
 //! windows for choosing on the screen. What opens above it is in `panels`.
 
 use crate::eye::Eye;
-use crate::bar::{self, Bar, Now, Out, Panel, Press};
-use crate::desktop::{Check, checks, wants_no_animations};
+use crate::bar::{self, Bar, Form, Now, Out, Panel, Press};
+use crate::desktop::wants_no_animations;
 use crate::engine::{self, Do, Handle, Shared, Stage, Start, View, lock, on_x11};
-use crate::panels::{Page, Pop};
+use crate::panels::Pop;
 use crate::picker::{Answer, Picker, Place, Pointed, Pointing};
 use crate::recent::{self, Old};
 use crate::settings::{Settings, Source};
-use crate::shortcuts::{Shortcuts, Way};
-use crate::theme::{self, ACCENT, TEXT, YELLOW};
+use crate::settings_window::{Page, SettingsWindow};
+use crate::theme::{self, colors};
 use crate::wayland::Region;
+use crate::words::bar as w;
 use eframe::egui::{self, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -29,13 +30,6 @@ const VANISH: Duration = Duration::from_millis(200);
 const TURN: Duration = Duration::from_secs(5);
 /// How long the pointer rests on a button before its name shows.
 const REST: Duration = Duration::from_millis(350);
-
-/// Which shortcut is waiting for new keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rebind {
-    Toggle,
-    Pause,
-}
 
 /// What the user points at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,10 +54,15 @@ pub struct App {
     /// Something draws see-through windows.
     pub composited: bool,
     pub panel: Option<Panel>,
-    /// The middle of the button that opened it, in the bar's window.
-    pub panel_x: f32,
-    pub page: Page,
+    /// The middle of the button that opened it, in the bar's window. `None` is
+    /// the bar's own middle.
+    pub panel_x: Option<f32>,
+    /// U3. While they are open, and the page that they had last.
+    pub settings: Option<SettingsWindow>,
+    page: Page,
     pub pop: Option<Pop>,
+    /// The bar's screen has no room for names on its buttons.
+    narrow: bool,
     pub monitors: Vec<Monitor>,
     monitors_at: Instant,
     pub windows: Vec<WindowInfo>,
@@ -88,10 +87,7 @@ pub struct App {
     focus: Option<egui::Id>,
     picker: Option<Picker>,
     pointing: Option<Pointing>,
-    pub checks: Shared<Option<Vec<Check>>>,
     pub recent: Shared<Option<Vec<Old>>>,
-    pub shortcuts: Option<Shortcuts>,
-    pub rebind: Option<Rebind>,
     /// Deleting takes a second click.
     pub sure: bool,
     /// Size and place that the window was last given, in points.
@@ -108,13 +104,11 @@ pub struct App {
     let_go: bool,
     /// How many pixels a point had when the margins were last told.
     margins: f32,
-    hint: Option<(&'static str, Instant)>,
+    hint: Option<(String, Instant)>,
     /// How many warnings there are, and when that changed.
     warned: (usize, Instant),
     /// Nobody uses the bar, so it does not film or listen.
     away: bool,
-    /// Something to say for a few seconds.
-    note: Option<(&'static str, Instant)>,
 }
 
 /// Listens to one sound while the bar is open, for the level only.
@@ -178,20 +172,6 @@ impl Ear {
     }
 }
 
-pub fn window_icon() -> egui::IconData {
-    const N: u32 = 64;
-    let c = N as f32 / 2.0 - 0.5;
-    let rgba = (0..N * N)
-        .flat_map(|i| {
-            let d = ((i % N) as f32 - c).hypot((i / N) as f32 - c);
-            let ring = (1.0 - (d - 28.0).clamp(0.0, 1.0)) * (d - 17.0).clamp(0.0, 1.0);
-            let [r, g, b, _] = ACCENT.to_array();
-            [r, g, b, (ring * 255.0) as u8]
-        })
-        .collect();
-    egui::IconData { rgba, width: N, height: N }
-}
-
 /// Without a graphics card, the soft shadow is half of the work.
 fn draws_slowly(cc: &eframe::CreationContext) -> bool {
     use eframe::glow::{HasContext, RENDERER};
@@ -209,17 +189,19 @@ fn own_window(cc: &eframe::CreationContext) -> Option<u32> {
     }
 }
 
+/// The free part of the screen that the bar is on, and where the user put it
+/// there. The bar's middle decides.
+fn home(all: &[Monitor], saved: Option<(i32, i32)>, height: i32) -> Option<(Area, Option<(i32, i32)>)> {
+    let on = |s: &(i32, i32)| all.iter().find(|m| m.area.holds(s.0, s.1 - height / 2));
+    let main = || all.iter().find(|m| m.primary).or(all.first());
+    saved.and_then(|s| Some((on(&s)?.work, Some(s)))).or_else(|| Some((main()?.work, None)))
+}
+
 /// The bar's bottom middle, in screen pixels. `half` and `height` are the bar's
 /// own, and `gap` is what it keeps from a dock or the screen's edge.
 fn spot(all: &[Monitor], saved: Option<(i32, i32)>, aside: Option<Area>, (half, height, gap): (i32, i32, i32)) -> Option<(i32, i32)> {
-    let bottom_middle = |a: Area| (a.x + a.width as i32 / 2, a.y + a.height as i32 - gap);
-    if let Some(a) = aside {
-        return Some(bottom_middle(a));
-    }
-    let main = all.iter().find(|m| m.primary).or(all.first())?;
-    // The bar's middle decides which screen it is on.
-    let home = saved.and_then(|s| all.iter().find(|m| m.area.holds(s.0, s.1 - height / 2)).map(|m| (m.work, s)));
-    let Some((a, (x, y))) = home else { return Some(bottom_middle(main.work)) };
+    let (a, put) = aside.map(|a| (a, None)).or_else(|| home(all, saved, height))?;
+    let Some((x, y)) = put else { return Some((a.x + a.width as i32 / 2, a.y + a.height as i32 - gap)) };
     let (left, right) = (a.x + half, a.x + a.width as i32 - half);
     Some((if left < right { x.clamp(left, right) } else { a.x + a.width as i32 / 2 }, y.clamp(a.y + height, a.y + a.height as i32)))
 }
@@ -241,15 +223,23 @@ fn held(all: &[Monitor], own: (i32, i32, i32), d: Vec2, pointer: Pos2) -> Option
 
 /// The corner of the window for this place of the bar, in points. `k` is the
 /// number of pixels in one.
-fn corner(small: bool, k: f32, (x, y): (i32, i32)) -> Pos2 {
-    let (size, r) = bar::window(bar::size(small));
+fn corner(form: Form, k: f32, (x, y): (i32, i32)) -> Pos2 {
+    let (size, r) = bar::window(bar::size(form));
     pos2(x as f32 / k - size.x / 2.0, y as f32 / k - r.bottom())
 }
 
-/// Where the bar's window goes at the start, before its scale is known.
-pub fn first_place() -> Option<Pos2> {
-    let own = ((bar::SIZE.x / 2.0) as i32, bar::HEIGHT as i32, bar::MARGIN as i32);
-    Some(corner(false, 1.0, spot(&x11::monitors().ok()?, Settings::load().bar_at, None, own)?))
+/// Whether the bar's screen has no room for names. `k` as above.
+fn is_narrow(all: &[Monitor], saved: Option<(i32, i32)>, k: f32) -> bool {
+    home(all, saved, (bar::HEIGHT * k) as i32).is_some_and(|(a, _)| (a.width as f32 / k) < bar::size(Form::Full).x)
+}
+
+/// Size and place of the bar's window at the start, before its scale is known.
+pub fn first_window() -> (Vec2, Option<Pos2>) {
+    let (all, saved) = (x11::monitors().unwrap_or_default(), Settings::load().bar_at);
+    let form = if is_narrow(&all, saved, 1.0) { Form::Narrow } else { Form::Full };
+    let size = bar::size(form);
+    let at = spot(&all, saved, None, ((size.x / 2.0) as i32, size.y as i32, bar::MARGIN as i32));
+    (bar::window(size).0, at.map(|p| corner(form, 1.0, p)))
 }
 
 /// Round corners without a compositor: the rows of pixels that stay.
@@ -282,7 +272,8 @@ fn is_small(s: &Stage) -> bool {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, server: Server, start: Start) -> Self {
-        theme::style(&cc.egui_ctx);
+        theme::style(&cc.egui_ctx, Settings::load().theme);
+        crate::places::watch_bar(&cc.egui_ctx);
         // The bar would outgrow its window.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let ctx = cc.egui_ctx.clone();
@@ -301,9 +292,11 @@ impl App {
             x11,
             composited,
             panel: None,
-            panel_x: bar::window(bar::SIZE).1.center().x,
+            panel_x: None,
+            settings: None,
             page: Page::default(),
             pop: None,
+            narrow: false,
             monitors: x11::monitors().unwrap_or_default(),
             monitors_at: Instant::now(),
             windows: vec![],
@@ -323,10 +316,7 @@ impl App {
             focus: None,
             picker: None,
             pointing: None,
-            checks: Shared::default(),
             recent: Shared::default(),
-            shortcuts: None,
-            rebind: None,
             sure: false,
             sent: None,
             sent_at: Instant::now(),
@@ -338,30 +328,17 @@ impl App {
             hint: None,
             warned: (0, Instant::now()),
             away: false,
-            note: None,
         };
-        app.restart_shortcuts();
         if first {
             app.open(Panel::Settings, &cc.egui_ctx);
         }
         app
     }
 
-    pub fn restart_shortcuts(&mut self) {
-        // Frees the old keys first.
-        self.shortcuts = None;
-        let (t, p) = {
-            let s = lock(&self.me.settings);
-            (s.toggle_key.clone(), s.pause_key.clone())
-        };
-        self.shortcuts = Some(Shortcuts::start(&self.me, &t, &p));
-    }
-
     pub fn change(&self, f: impl FnOnce(&mut Settings)) {
-        let mut s = lock(&self.me.settings);
-        f(&mut s);
-        if let Err(e) = s.save() {
-            self.me.fail(&format!("your settings could not be saved: {e:#}"));
+        let saved = lock(&self.me.settings).change(f);
+        if let Err(e) = saved {
+            self.me.fail(&(w().not_saved)(&format!("{e:#}")));
         }
     }
 
@@ -388,15 +365,7 @@ impl App {
                     ctx.request_repaint();
                 });
             }
-            Panel::Settings => {
-                let (list, ctx) = (self.checks.clone(), ctx.clone());
-                *lock(&list) = None;
-                std::thread::spawn(move || {
-                    let found = checks(tray_host());
-                    *lock(&list) = Some(found);
-                    ctx.request_repaint();
-                });
-            }
+            Panel::Settings => self.settings = Some(SettingsWindow::new(self.page)),
         }
     }
 
@@ -408,21 +377,10 @@ impl App {
                 self.change(|s| s.setup_seen = true);
             }
         }
-        if self.rebind.take().is_some() {
-            self.restart_shortcuts();
+        if let Some(s) = self.settings.take() {
+            self.page = s.page();
         }
     }
-}
-
-/// Whether anything on this desktop shows tray icons.
-fn tray_host() -> bool {
-    let watcher = "org.kde.StatusNotifierWatcher";
-    let ask = || -> Option<bool> {
-        let bus = zbus::block_on(zbus::Connection::session()).ok()?;
-        let p = zbus::block_on(zbus::Proxy::new(&bus, watcher, "/StatusNotifierWatcher", watcher)).ok()?;
-        zbus::block_on(p.get_property("IsStatusNotifierHostRegistered")).ok()
-    };
-    ask().unwrap_or(false)
 }
 
 impl eframe::App for App {
@@ -462,6 +420,8 @@ impl eframe::App for App {
 
     /// Also runs while the window is minimised.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let wish = lock(&self.me.settings).theme;
+        theme::follow(ctx, wish);
         let v = lock(&self.me.view).clone();
         self.away = v.away.is_some() || ctx.input(|i| i.viewport().minimized == Some(true));
         // The meters go on until the recorder listens itself. When nobody does,
@@ -485,6 +445,12 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
         self.pull(ctx, &v);
+        // It keeps its form as long as it is in the hand.
+        if self.pulled.is_none() {
+            let saved = lock(&self.me.settings).bar_at;
+            let k = if self.cover(ctx).is_some() { 1.0 } else { Self::scale(ctx) };
+            self.narrow = is_narrow(&self.screens(ctx, None), saved, k);
+        }
         self.fit(ctx, &v);
     }
 
@@ -502,9 +468,8 @@ impl eframe::App for App {
         if !matches!(v.stage, Stage::Done(_) | Stage::Recording { .. }) {
             self.sure = false;
         }
-        let small = is_small(&v.stage);
-        let r = self.place(&ctx, small);
-        let out = if small { self.small(ui, r, &v) } else { self.big(ui, r) };
+        let r = self.place(&ctx, self.form(&v.stage));
+        let out = if is_small(&v.stage) { self.small(ui, r, &v) } else { self.big(ui, r) };
         let hint = self.hint(ui, r, &out, &v);
         if let Some((p, at)) = out.press {
             self.pressed(p, at, &ctx, &v);
@@ -520,6 +485,10 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn form(&self, stage: &Stage) -> Form {
+        if is_small(stage) { Form::Small } else if self.narrow { Form::Narrow } else { Form::Full }
+    }
+
     fn scale(ctx: &egui::Context) -> f32 {
         ctx.input_for(ViewportId::ROOT, |i| i.viewport().native_pixels_per_point).unwrap_or(1.0)
     }
@@ -527,7 +496,7 @@ impl App {
     /// The whole window, if it covers the screen. Only on Wayland, and only if
     /// the desktop has agreed.
     pub fn cover(&self, ctx: &egui::Context) -> Option<Rect> {
-        let (room, own) = (ctx.viewport_rect(), bar::window(bar::SIZE).0);
+        let (room, own) = (ctx.viewport_rect(), bar::window(bar::size(Form::Narrow)).0);
         (self.region.is_some() && room.width() >= own.x && room.height() > 3.0 * own.y).then_some(room)
     }
 
@@ -537,35 +506,36 @@ impl App {
         if let Some(a) = aside {
             return vec![Monitor { name: String::new(), area: a, work: a, primary: true }];
         }
-        let Some(room) = self.cover(ctx) else { return self.monitors.clone() };
+        // A Wayland desktop tells only how large the bar's screen is.
+        let size = if self.x11 { None } else { ctx.input_for(ViewportId::ROOT, |i| i.viewport().monitor_size).map(|s| Rect::from_min_size(Pos2::ZERO, s)) };
+        let Some(room) = self.cover(ctx).or(size) else { return self.monitors.clone() };
         let area = Area { x: 0, y: 0, width: room.width() as u32, height: room.height() as u32 };
         vec![Monitor { name: String::new(), area, work: area, primary: true }]
     }
 
     /// Half of the bar's width, its height and its distance to a dock, in the
     /// units of `screens`.
-    fn own(&self, ctx: &egui::Context, small: bool) -> (f32, (i32, i32, i32)) {
+    fn own(&self, ctx: &egui::Context, form: Form) -> (f32, (i32, i32, i32)) {
         let k = if self.cover(ctx).is_some() { 1.0 } else { Self::scale(ctx) };
-        let (size, px) = (bar::size(small), |v: f32| (v * k).round() as i32);
+        let (size, px) = (bar::size(form), |v: f32| (v * k).round() as i32);
         (k, (px(size.x / 2.0), px(size.y), px(bar::MARGIN)))
     }
 
     /// Where the bar is in its window.
-    fn place(&self, ctx: &egui::Context, small: bool) -> Rect {
-        let size = bar::size(small);
+    fn place(&self, ctx: &egui::Context, form: Form) -> Rect {
+        let size = bar::size(form);
         let window = bar::window(size).1;
         if self.cover(ctx).is_none() {
             return window;
         }
         let saved = lock(&self.me.settings).bar_at;
-        spot(&self.screens(ctx, None), saved, None, self.own(ctx, small).1)
+        spot(&self.screens(ctx, None), saved, None, self.own(ctx, form).1)
             .map_or(window, |(x, y)| Rect::from_min_size(pos2(x as f32 - size.x / 2.0, y as f32 - size.y), size))
     }
 
     /// The bar follows the pointer for as long as the button is down.
     fn pull(&mut self, ctx: &egui::Context, v: &View) {
-        let small = is_small(&v.stage);
-        let aside = v.aside.filter(|_| small);
+        let aside = v.aside.filter(|_| is_small(&v.stage));
         if aside.is_none() {
             self.beside = None;
         }
@@ -574,7 +544,7 @@ impl App {
             Some(o) => o.pointer_on_screen().map(|(x, y)| pos2(x as f32, y as f32)),
             None => ctx.input(|i| i.pointer.latest_pos()),
         };
-        let at = hand.and_then(|p| held(&self.screens(ctx, aside), self.own(ctx, small).1, d, p));
+        let at = hand.and_then(|p| held(&self.screens(ctx, aside), self.own(ctx, self.form(&v.stage)).1, d, p));
         match (at, aside) {
             (None, _) => {}
             (at, Some(_)) => self.beside = at,
@@ -584,7 +554,8 @@ impl App {
             // The window goes to its last place in any case.
             (self.pulled, self.sent) = (None, self.sent.map(|s| (s.0, None)));
             if aside.is_none() {
-                self.change(|_| {});
+                let at = lock(&self.me.settings).bar_at;
+                self.change(|s| s.bar_at = at);
             }
         }
     }
@@ -614,7 +585,7 @@ impl App {
             drop(o.margins(px(bar::MARGIN), px(bar::TOP), px(bar::MARGIN)));
             self.margins = k;
         }
-        let size = bar::window(bar::size(is_small(&v.stage))).0;
+        let size = bar::window(bar::size(self.form(&v.stage))).0;
         let want = (size, self.target(ctx, v));
         let far = |a: Option<Pos2>, b: Option<Pos2>| match (a, b) {
             (Some(a), Some(b)) => (a - b).abs().max_elem() > 0.6,
@@ -645,11 +616,11 @@ impl App {
         if !self.x11 {
             return None;
         }
-        let small = is_small(&v.stage);
-        let (k, own) = self.own(ctx, small);
+        let form = self.form(&v.stage);
+        let (k, own) = self.own(ctx, form);
         let saved = lock(&self.me.settings).bar_at;
-        let at = self.beside.or_else(|| spot(&self.monitors, saved, v.aside.filter(|_| small), own))?;
-        Some(corner(small, k, at))
+        let at = self.beside.or_else(|| spot(&self.monitors, saved, v.aside.filter(|_| form == Form::Small), own))?;
+        Some(corner(form, k, at))
     }
 
     /// Lets clicks through beside the bar. Without see-through windows, the
@@ -694,6 +665,7 @@ impl App {
         };
         let keys = self.shortcut_works().then_some(s.toggle_key.as_str());
         let b = Bar {
+            narrow: self.narrow,
             source: s.source,
             picked: picked.as_deref(),
             microphone: s.microphone.then(|| microphone.unwrap_or(0.0)),
@@ -712,26 +684,25 @@ impl App {
             Stage::Countdown(left) => Now::Countdown(left, v.countdown as f32, &how),
             Stage::Recording { paused } => Now::Recording { seconds: v.seconds, paused, microphone: v.microphone, system: v.system, camera: v.camera, sure: self.sure },
             Stage::Saving => Now::Saving,
-            _ => Now::Opening(if self.x11 { "Opening the screen and sound…" } else { "Your desktop may ask what to share." }),
+            _ => Now::Opening(if self.x11 { w().opening } else { w().may_ask }),
         };
         bar::small(ui, r, &now)
     }
 
     fn shortcut_works(&self) -> bool {
-        self.shortcuts.as_ref().is_some_and(|s| matches!(s.way, Way::Working | Way::InGnome))
+        lock(&self.me.keys).as_ref().is_some_and(|k| k.way.works())
     }
 
     fn how_to_stop(&self, hidden: bool) -> String {
         match (hidden, self.shortcut_works()) {
-            (false, _) => "Press Stop when you are done.".into(),
-            (true, true) => format!("This bar hides. Stop with {}.", lock(&self.me.settings).toggle_key),
-            (true, false) => "This bar hides. To stop, open Swoomo.".into(),
+            (false, _) => w().press_stop.into(),
+            (true, true) => (w().hides_keys)(&lock(&self.me.settings).toggle_key),
+            (true, false) => w().hides.into(),
         }
     }
 
     /// The name of the button under the pointer, or something to know.
     fn hint(&mut self, ui: &mut Ui, r: Rect, out: &Out, v: &View) -> Option<Rect> {
-        let recent = |t: &Instant| t.elapsed() < Duration::from_secs(4);
         if matches!(v.stage, Stage::Recording { .. }) && !v.warnings.is_empty() {
             // Only one line fits, so they take turns. The newest comes first.
             let n = v.warnings.len();
@@ -739,30 +710,30 @@ impl App {
                 self.warned = (n, Instant::now());
             }
             let turn = self.warned.1.elapsed().as_secs() / TURN.as_secs();
-            return Some(bar::pill(ui, r, r.center().x, &v.warnings[turn as usize % n], YELLOW));
+            return Some(bar::pill(ui, r, r.center().x, &v.warnings[turn as usize % n], colors().yellow));
         }
-        let to_know = match (&self.note, &self.too_loud) {
-            (Some((n, t)), _) if recent(t) => Some((*n, TEXT, r.left() + 200.0)),
-            (_, Some(t)) if recent(t) && self.panel.is_none() => Some(("Too loud. Turn your microphone down in the sound settings.", YELLOW, r.left() + 400.0)),
+        let to_know = match (&v.note, &self.too_loud) {
+            (Some((text, until)), _) if *until > Instant::now() => Some((text.as_str(), colors().text)),
+            (_, Some(t)) if t.elapsed() < Duration::from_secs(4) && self.panel.is_none() => Some((w().too_loud, colors().yellow)),
             _ => None,
         };
-        if let Some((text, color, x)) = to_know {
+        if let Some((text, color)) = to_know {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
-            return Some(bar::pill(ui, r, x, text, color));
+            return Some(bar::pill(ui, r, r.center().x, text, color));
         }
-        let Some((text, at)) = out.hint.filter(|_| self.panel.is_none()) else {
+        let Some((text, at)) = out.hint.as_ref().filter(|_| self.panel.is_none()) else {
             self.hint = None;
             return None;
         };
-        let since = match self.hint {
-            Some((t, since)) if t == text => since,
-            _ => self.hint.insert((text, Instant::now())).1,
+        let since = match &self.hint {
+            Some((t, since)) if t == text => *since,
+            _ => self.hint.insert((text.clone(), Instant::now())).1,
         };
         if since.elapsed() < REST {
             ui.ctx().request_repaint_after(REST - since.elapsed());
             return None;
         }
-        Some(bar::pill(ui, r, at.center().x, text, TEXT))
+        Some(bar::pill(ui, r, at.center().x, text, colors().text))
     }
 
     fn pressed(&mut self, p: Press, at: Rect, ctx: &egui::Context, v: &View) {
@@ -770,7 +741,7 @@ impl App {
         if !matches!(p, Press::Open(_)) {
             self.close();
         }
-        self.panel_x = at.center().x;
+        self.panel_x = Some(at.center().x);
         match p {
             Press::Source(kind) => self.choose(kind, ctx),
             Press::Microphone => self.change(|s| s.microphone = !s.microphone),
@@ -784,15 +755,15 @@ impl App {
             Press::Record => self.record(ctx),
             Press::Quit => self.me.ask(Do::Quit),
             Press::Move if self.outline.is_some() || self.cover(ctx).is_some() => {
-                let small = is_small(&v.stage);
+                let form = self.form(&v.stage);
                 let Some(from) = ctx.input(|i| i.pointer.press_origin()) else { return };
-                let (k, own) = self.own(ctx, small);
-                let d = (self.place(ctx, small).center_bottom() - from) * k;
+                let (k, own) = self.own(ctx, form);
+                let d = (self.place(ctx, form).center_bottom() - from) * k;
                 self.pulled = Some(d);
                 if let Some(o) = &self.outline {
-                    let all = self.screens(ctx, v.aside.filter(|_| small));
+                    let all = self.screens(ctx, v.aside.filter(|_| form == Form::Small));
                     o.follow(move |x, y| {
-                        let c = corner(small, k, held(&all, own, d, pos2(x as f32, y as f32))?) * k;
+                        let c = corner(form, k, held(&all, own, d, pos2(x as f32, y as f32))?) * k;
                         Some((c.x.round() as i32, c.y.round() as i32))
                     });
                 }
@@ -850,7 +821,7 @@ impl App {
             Source::Area if again || area.is_none() => return self.aim(Aim::Area, ctx),
             Source::Window if self.x11 && (again || self.window.is_none()) => return self.aim(Aim::Window, ctx),
             Source::Screen if self.x11 && self.monitors.len() > 1 => return self.aim(Aim::Screen, ctx),
-            Source::Window if !self.x11 => self.note = Some(("Your desktop asks which window when you press Record.", Instant::now())),
+            Source::Window if !self.x11 => self.me.note(w().asks_window.into(), Duration::from_secs(4)),
             Source::Screen if !self.x11 && again => self.open(Panel::Source, ctx),
             _ => {}
         }
@@ -882,22 +853,22 @@ impl App {
     /// Takes the stills and shows what to choose from. The bar draws nothing
     /// meanwhile.
     fn choosing(&mut self, ctx: &egui::Context) -> bool {
-        if let Some(w) = &mut self.waiting {
+        if let Some(wait) = &mut self.waiting {
             ctx.request_repaint_after(Duration::from_millis(30));
-            match &w.got {
-                None if w.since.elapsed() < VANISH => {}
+            match &wait.got {
+                None if wait.since.elapsed() < VANISH => {}
                 None => {
                     let chosen = lock(&self.me.settings).monitor.clone();
                     let one = self.monitors.iter().find(|m| Some(&m.name) == chosen.as_ref()).or(self.monitors.iter().find(|m| m.primary)).or(self.monitors.first());
-                    let all = if w.aim == Aim::Area { one.cloned().into_iter().collect() } else { self.monitors.clone() };
-                    w.got = Some(take_stills(all, self.x11, ctx.clone()));
+                    let all = if wait.aim == Aim::Area { one.cloned().into_iter().collect() } else { self.monitors.clone() };
+                    wait.got = Some(take_stills(all, self.x11, ctx.clone()));
                 }
                 Some(rx) => match rx.try_recv() {
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
                     result => {
-                        let aim = w.aim;
+                        let aim = wait.aim;
                         self.waiting = None;
-                        match result.unwrap_or_else(|_| Err(anyhow::anyhow!("the picture of your screen did not arrive"))) {
+                        match result.unwrap_or_else(|_| Err(anyhow::anyhow!(w().no_picture))) {
                             Ok(seen) => self.show_stills(aim, seen, ctx),
                             Err(e) if e.is::<NotChosen>() => {}
                             Err(e) => self.me.fail(&format!("{e:#}")),
@@ -946,6 +917,12 @@ impl App {
             Aim::Window => self.pointing = Some(Pointing::windows(ctx, stills, windows, k)),
             Aim::Screen => self.pointing = Some(Pointing::screens(ctx, stills, k)),
         }
+    }
+
+    /// How large the bar's screen is, in points.
+    pub fn screen(&self, ctx: &egui::Context) -> Vec2 {
+        let k = if self.x11 { Self::scale(ctx) } else { 1.0 };
+        self.screens(ctx, None).first().map_or(vec2(1024.0, 600.0), |m| vec2(m.work.width as f32, m.work.height as f32) / k)
     }
 
     /// The free part of the bar's screen, and the bar's place on it, in points.
@@ -1001,7 +978,7 @@ fn take_stills(monitors: Vec<Monitor>, x11: bool, ctx: egui::Context) -> Receive
             let windows = other_windows();
             let stills = std::thread::scope(|scope| {
                 let all: Vec<_> = monitors.iter().map(|m| scope.spawn(|| still(X11::connect(Target::Monitor(Some(m.name.clone())))?))).collect();
-                all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the picture of your screen failed")))).collect::<anyhow::Result<Vec<_>>>()
+                all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(anyhow::anyhow!(w().no_picture)))).collect::<anyhow::Result<Vec<_>>>()
             })?;
             Ok((monitors.iter().cloned().zip(stills).collect(), windows))
         };
@@ -1053,6 +1030,23 @@ mod tests {
         let area = Area { x: 0, y: 0, width: 800, height: 600 };
         let tiny = [Monitor { area, work: area, ..two[0].clone() }];
         assert_eq!(spot(&tiny, Some((300, 300)), None, OWN), Some((400, 300)));
+    }
+
+    #[test]
+    fn u4_a_narrow_screen_gets_the_narrow_bar() {
+        let sized = |x: i32, width: u32, height: u32| {
+            let area = Area { x, y: 0, width, height };
+            Monitor { name: String::new(), area, work: area, primary: x == 0 }
+        };
+        let narrow = |all: &[Monitor], saved, k| is_narrow(all, saved, k);
+        for (width, height, k, is) in [(1920, 1080, 1.0, false), (1280, 720, 1.0, false), (1024, 600, 1.0, true), (720, 480, 1.0, true), (1920, 1080, 2.0, true), (3840, 2160, 2.0, false)] {
+            assert_eq!(narrow(&[sized(0, width, height)], None, k), is, "{width}×{height} at {k}");
+        }
+        // The screen that the bar was put on counts.
+        let two = [sized(0, 1920, 1080), sized(1920, 1024, 768)];
+        assert_eq!([None, Some((500, 500)), Some((2400, 500)), Some((9000, 0))].map(|at| narrow(&two, at, 1.0)), [false, false, true, false]);
+        assert!(!narrow(&[], None, 1.0));
+        assert!(bar::window(bar::size(Form::Narrow)).0.x <= 720.0);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use swoomo_cursors::{Drawing, FRAMES, Shape, Style, Themes, draw};
 use swoomo_media::{Frame, FrameAt, MkvReader};
 use swoomo_motion::{Camera, Click, HOLD, LEAD, Manner, Place, Pointer, Smoothing, Stretch, Zoom, from_clicks, from_rests, place_at};
-use swoomo_project::{ClickEffect, ClickSource, Color, Crop, Cuts, Edit, Effect, Event, Project, Rect, Section, State, ZoomPart};
+use swoomo_project::{ClickEffect, ClickSource, Color, Crop, Cuts, Edit, Effect, Event, Project, Rect, Section, State, Track, ZoomPart};
 use swoomo_render::{Area, CameraAt, CursorAt, CursorImage, FilmOf, Ring, Scene, Shadow};
 
 /// A section and where it starts in the video. Pauses are gone.
@@ -238,6 +238,13 @@ impl Movie {
 
     pub fn has_camera(&self) -> bool {
         self.aspect.is_some()
+    }
+
+    pub fn has_sound(&self, track: Track) -> bool {
+        self.spans.iter().any(|s| match track {
+            Track::Microphone => s.section.microphone.is_some(),
+            Track::System => s.section.system.is_some(),
+        })
     }
 
     /// The stretches of the recording with camera pictures.
@@ -538,7 +545,7 @@ impl Look {
         let delay = i64::from(edit.camera.delay) * 1_000_000;
         let (corner, shadow) = frame.map_or((0.0, 0.0), |f| (f.corners, f.shadow));
         let framing = Framing { canvas, padding, corner, shadow: shadow_of(shadow, 1.0) };
-        let stage = movie.aspect.map(|a| Stage::new(framing, &edit.camera, a, &movie.filmed(delay), &cuts)).filter(Stage::is_used);
+        let stage = movie.aspect.filter(|_| !edit.rows.camera.hidden).map(|a| Stage::new(framing, &edit.camera, a, &movie.filmed(delay), &cuts)).filter(Stage::is_used);
         let color = |c: Color| c.map(|v| f32::from(v) / 255.0);
         Ok(Self {
             canvas,

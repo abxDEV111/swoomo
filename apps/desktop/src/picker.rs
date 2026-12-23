@@ -2,7 +2,8 @@
 //! the screen.
 
 use crate::settings::Area;
-use crate::theme::{ACCENT, BG, DIM, LINE, PANEL, TEXT, dim, primary, strong};
+use crate::theme::{colors, dim, primary, strong};
+use crate::words::bar as w;
 use eframe::egui::{self, Color32, CursorIcon, Key, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use swoomo_capture::Still;
 use swoomo_capture::x11::{self, Monitor, WindowInfo};
@@ -103,7 +104,7 @@ impl Picker {
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Answer> {
-        let b = cover("Swoomo: choose an area", self.place);
+        let b = cover(w().area_window, self.place);
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("area"), b, |ui, _| {
             let closed = ui.input(|i| i.viewport().close_requested());
             if closed { Some(Answer::Cancel) } else { self.ui(ui) }
@@ -122,7 +123,7 @@ impl Picker {
         self.follow(&r, to_screen, k);
 
         let p = ui.painter();
-        p.rect_filled(room, 0.0, BG);
+        p.rect_filled(room, 0.0, colors().ground);
         p.image(self.picture.id(), view, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         let a = self.area;
         let sel = egui::Rect::from_min_max(to_view(a.x, a.y), to_view(a.x + a.width, a.y + a.height));
@@ -135,10 +136,10 @@ impl Picker {
         ] {
             p.rect_filled(part, 0.0, shade);
         }
-        p.rect_stroke(sel, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Outside);
+        p.rect_stroke(sel, 0.0, Stroke::new(1.5, colors().accent), StrokeKind::Outside);
         for (x, y) in [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 0.5), (1.0, 0.5), (0.0, 1.0), (0.5, 1.0), (1.0, 1.0)] {
             let c = sel.min + sel.size() * vec2(x, y);
-            p.circle(c, 5.0, Color32::WHITE, Stroke::new(1.5, ACCENT));
+            p.circle(c, 5.0, Color32::WHITE, Stroke::new(1.5, colors().accent));
         }
 
         let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
@@ -220,7 +221,7 @@ impl Picker {
         let x = (sel.center().x - SIZE.x / 2.0).clamp(room.left() + 14.0, (room.right() - SIZE.x - 14.0).max(room.left() + 14.0));
         let mut answer = None;
         egui::Area::new(ui.scope_id().with("tools")).fixed_pos(pos2(x, y)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-            let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(12.0).inner_margin(10.0);
+            let frame = egui::Frame::new().fill(colors().panel).stroke(Stroke::new(1.0, colors().line)).corner_radius(12.0).inner_margin(10.0);
             frame.show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.set_height(34.0);
@@ -229,40 +230,39 @@ impl Picker {
                         ui.label(dim(name));
                         ui.add(egui::DragValue::new(v).range(0..=most).speed(1.0)).changed()
                     };
-                    let (w, h) = self.screen;
+                    let (wide, high) = self.screen;
                     let changed = [
-                        number(ui, "Width", &mut a.width, w),
-                        number(ui, "Height", &mut a.height, h),
-                        number(ui, "X", &mut a.x, w),
-                        number(ui, "Y", &mut a.y, h),
+                        number(ui, w().width, &mut a.width, wide),
+                        number(ui, w().height, &mut a.height, high),
+                        number(ui, "X", &mut a.x, wide),
+                        number(ui, "Y", &mut a.y, high),
                     ];
                     if changed.contains(&true) {
                         self.area = fit(a, self.screen);
                     }
-                    ui.menu_button("Size", |ui| {
-                        for (name, w, h) in [("1920 × 1080", 1920, 1080), ("1280 × 720", 1280, 720), ("Square 1080", 1080, 1080), ("Tall 608 × 1080", 608, 1080), ("Whole screen", self.screen.0, self.screen.1)] {
-                            if w <= self.screen.0 && h <= self.screen.1 && ui.button(name).clicked() {
-                                self.area = resized(self.area, w, h, self.screen);
+                    ui.menu_button(w().size, |ui| {
+                        for (name, wide, high) in [("1920 × 1080", 1920, 1080), ("1280 × 720", 1280, 720), (w().square, 1080, 1080), (w().tall, 608, 1080), (w().whole_screen, self.screen.0, self.screen.1)] {
+                            if wide <= self.screen.0 && high <= self.screen.1 && ui.button(name).clicked() {
+                                self.area = resized(self.area, wide, high, self.screen);
                                 ui.close();
                             }
                         }
                     });
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(w().cancel).clicked() {
                         answer = Some(Answer::Cancel);
                     }
-                    if primary(ui, "Use this area").clicked() {
+                    if primary(ui, w().use_area).clicked() {
                         answer = Some(self.answer());
                     }
                 });
             });
         });
         if !self.chosen {
-            let hint = "Drag to choose an area. Enter: use it. Esc: cancel.";
             let at = pos2(room.center().x, room.top() + 36.0);
-            let g = ui.painter().layout_no_wrap(hint.into(), egui::FontId::proportional(15.0), TEXT);
+            let g = ui.painter().layout_no_wrap(w().area_hint.into(), egui::FontId::proportional(15.0), colors().text);
             let back = egui::Rect::from_center_size(at, g.size() + vec2(28.0, 16.0));
-            ui.painter().rect_filled(back, 10.0, PANEL);
-            ui.painter().galley(back.center() - g.size() / 2.0, g, TEXT);
+            ui.painter().rect_filled(back, 10.0, colors().panel);
+            ui.painter().galley(back.center() - g.size() / 2.0, g, colors().text);
         }
         answer
     }
@@ -327,7 +327,7 @@ impl Pointing {
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Pointed> {
         let mut answer = None;
         for i in 0..self.screens.len() {
-            let b = cover("Swoomo: choose what to record", Some(self.screens[i].2));
+            let b = cover(w().point_window, Some(self.screens[i].2));
             let one = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("point", i)), b, |ui, _| {
                 let closed = ui.input(|i| i.viewport().close_requested());
                 if closed { Some(Pointed::Cancel) } else { self.ui(ui, i) }
@@ -355,7 +355,7 @@ impl Pointing {
         }
 
         let p = ui.painter();
-        p.rect_filled(room, 0.0, BG);
+        p.rect_filled(room, 0.0, colors().ground);
         p.image(picture.id(), room, everything, Color32::WHITE);
         p.rect_filled(room, 0.0, Color32::from_black_alpha(150));
         if let Some(s) = self.lit.and_then(|i| self.spots.get(i)) {
@@ -364,7 +364,7 @@ impl Pointing {
             if lit.is_positive() {
                 let part = |v: Pos2| pos2((v.x - room.left()) / room.width(), (v.y - room.top()) / room.height());
                 p.image(picture.id(), lit, egui::Rect::from_min_max(part(lit.min), part(lit.max)), Color32::WHITE);
-                p.rect_stroke(lit, 4.0, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
+                p.rect_stroke(lit, 4.0, Stroke::new(3.0, colors().accent), StrokeKind::Inside);
                 self.label(ui, lit, s);
             }
         }
@@ -389,34 +389,34 @@ impl Pointing {
     /// Name and size in the middle of what is lit.
     fn label(&self, ui: &Ui, lit: egui::Rect, s: &Spot) {
         let p = ui.painter();
-        let name = egui::WidgetText::from(egui::RichText::new(&s.name).font(strong(17.0)).color(TEXT));
+        let name = egui::WidgetText::from(egui::RichText::new(&s.name).font(strong(17.0)).color(colors().text));
         let name = name.into_galley(ui, Some(egui::TextWrapMode::Truncate), 420.0, egui::TextStyle::Body);
-        let size = p.layout_no_wrap(format!("{} × {}", s.area.width, s.area.height), egui::FontId::proportional(13.0), DIM);
+        let size = p.layout_no_wrap(format!("{} × {}", s.area.width, s.area.height), egui::FontId::proportional(13.0), colors().dim);
         let back = egui::Rect::from_center_size(lit.center(), vec2(name.size().x.max(size.size().x) + 44.0, 66.0));
-        p.rect(back, 14.0, PANEL, Stroke::new(1.0, LINE), StrokeKind::Inside);
-        p.galley(pos2(back.center().x - name.size().x / 2.0, back.top() + 12.0), name, TEXT);
-        p.galley(pos2(back.center().x - size.size().x / 2.0, back.bottom() - 14.0 - size.size().y), size, DIM);
+        p.rect(back, 14.0, colors().panel, Stroke::new(1.0, colors().line), StrokeKind::Inside);
+        p.galley(pos2(back.center().x - name.size().x / 2.0, back.top() + 12.0), name, colors().text);
+        p.galley(pos2(back.center().x - size.size().x / 2.0, back.bottom() - 14.0 - size.size().y), size, colors().dim);
     }
 
     fn tools(&self, ui: &mut Ui, room: egui::Rect) -> Option<Pointed> {
         let mut answer = None;
         let text = match (self.windows, self.spots.is_empty()) {
-            (true, false) => "Click the window you want to record",
-            (true, true) => "There is no open window here",
-            (false, _) => "Click the screen you want to record",
+            (true, false) => w().click_window,
+            (true, true) => w().nothing_here,
+            (false, _) => w().click_screen,
         };
         let area = egui::Area::new(ui.scope_id().with("tools")).order(egui::Order::Foreground);
         area.anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -40.0)).constrain_to(room).show(ui.ctx(), |ui| {
-            let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(16, 9));
+            let frame = egui::Frame::new().fill(colors().panel).stroke(Stroke::new(1.0, colors().line)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(16, 9));
             frame.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.set_height(34.0);
                     ui.label(egui::RichText::new(text).size(14.0));
                     ui.add_space(8.0);
-                    if self.windows && ui.button("Show a list").clicked() {
+                    if self.windows && ui.button(w().show_list).clicked() {
                         answer = Some(Pointed::List);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(w().cancel).clicked() {
                         answer = Some(Pointed::Cancel);
                     }
                 });

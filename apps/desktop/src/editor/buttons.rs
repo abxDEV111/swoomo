@@ -1,0 +1,326 @@
+//! U1, U4. The row at the top of the window, and the row of tools above the
+//! timeline. In a small window, what has no room is in a menu.
+
+use super::{Editor, Message};
+use super::timeline::{Lane, clock};
+use super::tools::{PICTURE, SECOND};
+use crate::icons::{Icon, icon};
+use crate::logo;
+use crate::theme::{button, colors, cut_off, digits, dim, divider, entry, focus_ring, icon_button, medium, named, primary, rail, repeats, small_button, strong, tool};
+use crate::words::editor as w;
+use eframe::egui::{self, Align, Layout, Popup, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
+use swoomo_motion::LEAD;
+
+/// Between two buttons.
+const GAP: f32 = 2.0;
+/// A tool without its name.
+const TOOL: f32 = 34.0;
+/// The line between two groups of tools.
+const LINE: f32 = 9.0 + GAP;
+/// How far one click changes the closeness of the timeline.
+pub(super) const CLOSER: f32 = 0.12;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Cut,
+    Scissors,
+    Delete,
+    Zoom,
+    Marker,
+    Crop,
+}
+
+/// In groups, with a line between them. The last ones go into the menu first.
+const TOOLS: [(Tool, u8); 6] = [(Tool::Cut, 0), (Tool::Scissors, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
+
+impl Tool {
+    fn look(self) -> (Icon, &'static str) {
+        match self {
+            Self::Cut => (Icon::Cut, w().cut),
+            Self::Scissors => (Icon::Scissors, w().scissors),
+            Self::Delete => (Icon::Bin, w().delete),
+            Self::Zoom => (Icon::Zoom, w().zoom),
+            Self::Marker => (Icon::Flag, w().marker),
+            Self::Crop => (Icon::Crop, w().crop),
+        }
+    }
+}
+
+/// How much room the first `count` tools take.
+fn width_of(count: usize, one: impl Fn(Tool) -> f32) -> f32 {
+    let all = &TOOLS[..count];
+    let lines = all.windows(2).filter(|t| t[0].1 != t[1].1).count();
+    all.iter().map(|t| one(t.0) + GAP).sum::<f32>() + lines as f32 * LINE
+}
+
+/// How many tools show if there is this much room. The rest needs a button too.
+fn that_fit(room: f32) -> usize {
+    let icons = |count| width_of(count, |_| TOOL);
+    if icons(TOOLS.len()) <= room {
+        return TOOLS.len();
+    }
+    (0..TOOLS.len()).rev().find(|n| icons(*n) + TOOL + GAP <= room).unwrap_or(0)
+}
+
+/// The large round button.
+fn play_button(ui: &mut Ui, playing: bool) -> Response {
+    let (r, b) = ui.allocate_exact_size(Vec2::splat(TOOL), Sense::click());
+    let text = if playing { w().pause } else { w().play };
+    let c = colors();
+    ui.painter().circle_filled(r.center(), 17.0, if b.hovered() { crate::theme::mix(c.text, c.panel, 0.12) } else { c.text });
+    icon(ui.painter(), if playing { Icon::Pause } else { Icon::Play }, r.center(), 18.0, c.panel);
+    named(&b, text, None);
+    focus_ring(ui, &b, 17);
+    b.on_hover_text(text)
+}
+
+/// The moment of the white line, and the length of the video.
+fn time(ui: &mut Ui, now: i64, length: i64) {
+    let (big, small) = (strong(13.0), medium(13.0));
+    let (now, all) = (clock(now), clock(length));
+    let rest = format!(" / {all}");
+    // The tools must not move when a number gets longer.
+    let nowhere = ui.painter().with_clip_rect(Rect::NOTHING);
+    let width = |t: &str, f| digits(&nowhere, Pos2::ZERO, t, f, colors().text);
+    let first = width(&now, &big);
+    let (r, b) = ui.allocate_exact_size(vec2(first.max(width(&all, &big)) + width(&rest, &small) + 1.0, 32.0), Sense::hover());
+    digits(ui.painter(), r.left_center(), &now, &big, colors().text);
+    digits(ui.painter(), r.left_center() + vec2(first, 0.0), &rest, &small, colors().dim);
+    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, (w().time)(&now, &all)));
+}
+
+/// The recording's name, as a button if there is a menu for it.
+fn name(ui: &mut Ui, text: &str, room: f32, menu: bool) -> Response {
+    let more = if menu { 34.0 } else { 8.0 };
+    let g = cut_off(ui, text, strong(13.5), colors().text, (room - more).max(20.0));
+    let (r, b) = ui.allocate_exact_size(vec2(g.size().x + more, 32.0), if menu { Sense::click() } else { Sense::hover() });
+    if menu && (b.hovered() || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&b))) {
+        ui.painter().rect_filled(r, 9.0, colors().hover);
+    }
+    let left = r.left() + if menu { 8.0 } else { 2.0 };
+    let short = g.elided;
+    ui.painter().galley(pos2(left, r.center().y - g.size().y / 2.0), g, colors().text);
+    if !menu {
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    } else {
+        icon(ui.painter(), Icon::Down, pos2(r.right() - 14.0, r.center().y), 14.0, colors().dim);
+        named(&b, w().this_recording, None);
+        focus_ring(ui, &b, 9);
+    }
+    if short { b.on_hover_text(text) } else { b }
+}
+
+impl Editor {
+    fn new_recording(&mut self) {
+        match std::env::current_exe().and_then(|me| std::process::Command::new(me).spawn()) {
+            // Not waiting for it leaves a trace in the process list.
+            Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
+            Err(e) => self.message = Some(Message::error((w().not_opened)(&e.to_string()))),
+        }
+    }
+
+    /// The part of the menus about this recording.
+    fn about_recording(&mut self, ui: &mut Ui) {
+        if entry(ui, Icon::Folder, w().show_in_folder, colors().text).clicked()
+            && let Some(Err(e)) = self.project.dir().parent().map(crate::desktop::open)
+        {
+            self.message = Some(Message::error(format!("{e:#}")));
+        }
+        if entry(ui, Icon::Bin, w().delete_recording, colors().red).clicked() {
+            self.deleting = true;
+        }
+    }
+
+    /// U4. All that has no other place in a small window.
+    fn menu(&mut self, ui: &mut Ui) {
+        let b = icon_button(ui, Icon::Menu, w().menu);
+        Popup::menu(&b).gap(6.0).show(|ui| {
+            ui.set_min_width(220.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if entry(ui, Icon::Record, w().new_recording, colors().text).clicked() {
+                self.new_recording();
+            }
+            if entry(ui, Icon::Gear, w().settings, colors().text).clicked() {
+                self.open_settings();
+            }
+            if entry(ui, Icon::Keys, w().keys_hint, colors().text).clicked() {
+                self.help = true;
+            }
+            self.about_recording(ui);
+        });
+    }
+
+    fn undo_buttons(&mut self, ui: &mut Ui) {
+        // While it crops, nothing else changes.
+        let still = self.cropping.is_some();
+        for (i, text, on, back) in [
+            (Icon::Undo, w().undo, self.history.can_undo(&self.edit), true),
+            (Icon::Redo, w().redo, self.history.can_redo(&self.edit), false),
+        ] {
+            if ui.add_enabled_ui(on && !still, |ui| icon_button(ui, i, text)).inner.clicked() {
+                self.step(back);
+            }
+        }
+    }
+
+    /// The row at the top.
+    pub(super) fn top(&mut self, ui: &mut Ui, tiny: bool) {
+        let text = self.name();
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.horizontal_centered(|ui| {
+            if tiny {
+                self.menu(ui);
+            }
+            logo::show(ui, 24.0, None);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled_ui(self.open.is_some() && self.cropping.is_none(), |ui| primary(ui, w().export)).inner.clicked() {
+                    if let Some(o) = &self.open {
+                        o.transport.pause();
+                    }
+                    self.export.open();
+                }
+                if !tiny && button(ui, w().new_recording).clicked() {
+                    self.new_recording();
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    /// Undo and redo.
+                    const TWO: f32 = 2.0 * 32.0 + 8.0;
+                    if tiny {
+                        name(ui, &text, ui.available_width() - TWO - 16.0, false);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(4.0);
+                            let (r, _) = ui.allocate_exact_size(vec2(TWO, 32.0), Sense::hover());
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)), |ui| self.undo_buttons(ui));
+                        });
+                        return;
+                    }
+                    let b = name(ui, &text, (ui.available_width() - TWO - 130.0).min(420.0), true);
+                    Popup::menu(&b).gap(6.0).show(|ui| {
+                        ui.set_min_width(220.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        self.about_recording(ui);
+                    });
+                    divider(ui);
+                    self.undo_buttons(ui);
+                    ui.label(dim(if self.changed.is_some() { w().saving } else { w().saved }));
+                });
+            });
+        });
+    }
+
+    /// What a tool says, whether it is on, and whether it can be used.
+    fn state(&self, t: Tool) -> (&'static str, bool, bool) {
+        let ready = self.cropping.is_none();
+        match t {
+            Tool::Cut => (if self.timeline.strip == Lane::Camera { w().cut_camera_hint } else { w().cut_hint }, false, ready),
+            Tool::Scissors => (w().scissors_hint, self.timeline.scissors, ready),
+            Tool::Delete => (w().delete_hint, false, ready && self.open.as_ref().is_some_and(|o| self.meant().can_go(&self.edit, &o.cuts))),
+            Tool::Zoom => (w().zoom_hint, false, ready),
+            Tool::Marker => (w().marker_hint, false, ready),
+            Tool::Crop => (w().crop_hint, self.edit.crop.is_some() || !ready, ready),
+        }
+    }
+
+    fn work(&mut self, t: Tool, now: i64) {
+        match t {
+            Tool::Cut => self.cut_at(self.timeline.strip, now),
+            Tool::Scissors => self.timeline.scissors = !self.timeline.scissors,
+            Tool::Delete => self.delete_chosen(),
+            Tool::Zoom => self.add_zoom(now, LEAD),
+            Tool::Marker => self.marker(true),
+            Tool::Crop => self.crop(),
+        }
+    }
+
+    /// The row of tools. `names` is whether the window is wide enough for them.
+    pub(super) fn tools(&mut self, ui: &mut Ui, playing: bool, names: bool) {
+        let Some((now, length)) = self.open.as_ref().map(|o| (o.transport.now(), o.cuts.length())) else { return };
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.horizontal_centered(|ui| {
+            // E7. They go on as long as they are held.
+            let jump = |me: &Self, ui: &mut Ui, i, text, by: i64| if repeats(&small_button(ui, i, text, 32.0, 18.0)) { me.jump(now + by) };
+            jump(self, ui, Icon::SecondBack, w().second_back, -SECOND);
+            jump(self, ui, Icon::PictureBack, w().picture_back, -PICTURE);
+            if play_button(ui, playing).clicked() {
+                self.play_or_pause();
+            }
+            jump(self, ui, Icon::PictureOn, w().picture_on, PICTURE);
+            jump(self, ui, Icon::SecondOn, w().second_on, SECOND);
+            ui.add_space(8.0);
+            time(ui, now.min(length), length);
+            ui.add_space(4.0);
+            divider(ui);
+
+            const SLIDER: f32 = 96.0;
+            const BUTTONS: f32 = 3.0 * (32.0 + GAP);
+            let long = |t: Tool| ui.painter().layout_no_wrap(t.look().1.into(), medium(12.5), colors().text).size().x + 42.0;
+            let room = ui.available_width() - BUTTONS - 8.0;
+            let names = names && width_of(TOOLS.len(), long) <= room - SLIDER;
+            let slides = names || width_of(TOOLS.len(), |_| TOOL) <= room - SLIDER;
+            let count = if names || slides { TOOLS.len() } else { that_fit(room) };
+            for (i, (t, group)) in TOOLS.iter().enumerate().take(count) {
+                if i > 0 && TOOLS[i - 1].1 != *group {
+                    divider(ui);
+                }
+                let ((i, text), (hint, on, ready)) = (t.look(), self.state(*t));
+                if ui.add_enabled_ui(ready, |ui| tool(ui, i, text, hint, on, names)).inner.clicked() {
+                    self.work(*t, now);
+                }
+            }
+            if count < TOOLS.len() {
+                let b = small_button(ui, Icon::More, w().more_tools, 32.0, 18.0);
+                Popup::menu(&b).gap(6.0).show(|ui| {
+                    ui.set_min_width(180.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (t, _) in &TOOLS[count..] {
+                        let ((i, text), (_, on, ready)) = (t.look(), self.state(*t));
+                        let color = if on { colors().on_lit } else { colors().text };
+                        if ui.add_enabled_ui(ready, |ui| entry(ui, i, text, color)).inner.clicked() {
+                            self.work(*t, now);
+                        }
+                    }
+                });
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.closeness(ui, now, length, slides.then_some(SLIDER)));
+        });
+    }
+
+    /// How close the timeline looks, from right to left.
+    fn closeness(&mut self, ui: &mut Ui, now: i64, length: i64, slider: Option<f32>) {
+        let before = self.timeline.closeness(length);
+        let mut close = before;
+        if icon_button(ui, Icon::Whole, w().whole).clicked() {
+            close = 0.0;
+        }
+        if icon_button(ui, Icon::Plus, w().closer).clicked() {
+            close += CLOSER;
+        }
+        if let Some(width) = slider {
+            let (r, b) = ui.allocate_exact_size(vec2(width - 2.0 * GAP, 24.0), Sense::hover());
+            rail(ui, r, b.id.with("rail"), w().closeness, &mut close, &(0.0..=1.0));
+        }
+        if icon_button(ui, Icon::Minus, w().wider).clicked() {
+            close -= CLOSER;
+        }
+        if close != before {
+            self.timeline.set_closeness(close, length, now);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn u4_tools_without_room_go_into_the_menu() {
+        let whole = width_of(TOOLS.len(), |_| TOOL);
+        assert_eq!(that_fit(whole), TOOLS.len());
+        assert_eq!(that_fit(whole - 1.0), TOOLS.len() - 2, "the button for the menu takes the place of one more");
+        assert_eq!(that_fit(0.0), 0);
+        for room in 0..400 {
+            let n = that_fit(room as f32);
+            assert!(n == 0 || n == TOOLS.len() || width_of(n, |_| TOOL) + TOOL + GAP <= room as f32);
+        }
+    }
+}

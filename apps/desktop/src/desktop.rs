@@ -1,10 +1,15 @@
 //! What this desktop can do, and talking to it.
 
 use crate::engine::{Do, Done, Handle, Shared, Stage, View, lock, on_x11};
+use crate::words::bar as w;
 use anyhow::Context;
 use std::collections::HashMap;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 use swoomo_control::program;
 use futures_util::StreamExt;
 use zbus::{Connection, Message, Proxy, block_on};
@@ -29,9 +34,59 @@ pub fn open(path: &Path) -> anyhow::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("cannot open it, because xdg-open is missing")?;
+        .context(w().cannot_open)?;
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// U3. Lets the user choose a folder in the desktop's own window, and waits for
+/// that. `None` if this desktop has no such window, and `Some(None)` if the user
+/// chose nothing.
+pub fn choose_folder(start: &Path, title: &str, accept: &str) -> Option<Option<PathBuf>> {
+    use ashpd::desktop::file_chooser::{FileChooserProxy, SelectedFiles};
+    let parent = active_window().map(|w| ashpd::WindowIdentifier::from_xid(w.into()));
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    runtime.block_on(async {
+        // The library would keep a connection of its own, which stops working
+        // once this runtime ends.
+        let bus = zbus::Connection::session().await.ok()?;
+        // Older ones can only open files.
+        if FileChooserProxy::with_connection(bus.clone()).await.ok()?.version() < 3 {
+            return None;
+        }
+        let ask = SelectedFiles::open_file().connection(Some(bus)).identifier(parent).title(title).accept_label(accept).modal(true).multiple(false).directory(true);
+        match ask.current_folder(start).ok()?.send().await.and_then(|r| r.response()) {
+            Ok(chosen) => Some(chosen.uris().first().and_then(|u| path_of(u.as_str()))),
+            Err(ashpd::Error::Response(_)) => Some(None),
+            Err(_) => None,
+        }
+    })
+}
+
+/// X11: the window with the keyboard. After a click in one of ours, it is that
+/// one, and the desktop puts its own window in front of it.
+fn active_window() -> Option<u32> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    let (c, screen) = x11rb::connect(None).ok()?;
+    let root = x11rb::connection::Connection::setup(&c).roots.get(screen)?.root;
+    let name = c.intern_atom(true, b"_NET_ACTIVE_WINDOW").ok()?.reply().ok()?.atom;
+    let found = c.get_property(false, root, name, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
+    found.value32()?.next().filter(|w| *w != 0)
+}
+
+/// The place that `file:///home/me/My%20videos` means.
+fn path_of(uri: &str) -> Option<PathBuf> {
+    // A computer's name may stand before the path.
+    let text = uri.strip_prefix("file://").map(|r| &r[r.find('/').unwrap_or(0)..])?.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < text.len() {
+        let code = text.get(i + 1..i + 3).filter(|_| text[i] == b'%');
+        let code = code.and_then(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok());
+        out.push(code.unwrap_or(text[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    Some(OsStr::from_bytes(&out).into())
 }
 
 /// A notification with buttons: another way to stop while the window is away.
@@ -87,12 +142,12 @@ impl Notifier {
         let was_away = matches!(self.shown, Some("recording" | "paused"));
         self.shown = want;
         match (want, &v.stage) {
-            (Some("recording"), _) => self.show("Recording your screen", "", &["stop", "Stop", "pause", "Pause"], 0),
-            (Some("paused"), _) => self.show("Recording paused", "", &["stop", "Stop", "pause", "Resume"], 0),
+            (Some("recording"), _) => self.show(w().recording_screen, "", &["stop", w().stop, "pause", w().pause], 0),
+            (Some("paused"), _) => self.show(w().recording_paused, "", &["stop", w().stop, "pause", w().resume], 0),
             (Some(_), Stage::Done(d)) if was_away => {
                 *lock(&self.done) = Some(d.clone());
                 let name = d.project.file_stem().unwrap_or_default().to_string_lossy();
-                self.show("Recording saved", &name, &["default", "Open Swoomo", "folder", "Open folder"], 1);
+                self.show(w().recording_saved, &name, &["default", w().open, "folder", w().open_folder], 1);
             }
             _ => self.close(),
         }
@@ -153,21 +208,72 @@ pub fn gnome_version() -> Option<String> {
     }
 }
 
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
+/// U2. The desktop's choice of light or dark, as it calls it.
+const SCHEME: (&str, &str) = ("org.freedesktop.appearance", "color-scheme");
+
+/// One of the desktop's settings. Can take a moment.
+fn desktop_setting(bus: &Connection, (group, name): (&str, &str)) -> Option<Variant<'static>> {
+    let r = call(bus, PORTAL, PORTAL_PATH, PORTAL_SETTINGS, "Read", &(group, name))?;
+    let body = r.body();
+    let v = body.deserialize::<Variant>().ok()?.try_to_owned().ok()?;
+    Some(unwrapped(v.into()))
+}
+
+/// Many answers are wrapped twice.
+fn unwrapped(mut v: Variant) -> Variant {
+    while let Variant::Variant(inner) = v {
+        v = *inner;
+    }
+    v
+}
+
 /// Whether the user turned off animations. Can take a moment.
 pub fn wants_no_animations() -> bool {
-    let ask = || -> Option<bool> {
-        let bus = block_on(Connection::session()).ok()?;
-        let args = ("org.gnome.desktop.interface", "enable-animations");
-        let r = call(&bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read", &args)?;
-        let body = r.body();
-        // The answer is wrapped twice.
-        let mut v = body.deserialize::<Variant>().ok()?;
-        while let Variant::Variant(inner) = v {
-            v = *inner;
-        }
-        if let Variant::Bool(on) = v { Some(!on) } else { None }
+    let ask = || desktop_setting(&block_on(Connection::session()).ok()?, ("org.gnome.desktop.interface", "enable-animations"));
+    matches!(ask(), Some(Variant::Bool(false)))
+}
+
+/// U2. Whether the desktop is light. `None` until it has answered.
+static LIGHT: Mutex<Option<bool>> = Mutex::new(None);
+static ANSWERED: Condvar = Condvar::new();
+
+/// 1 is dark. Everything else is light, and no answer is dark.
+fn is_light(scheme: &Variant) -> bool {
+    matches!(scheme, Variant::U32(0 | 2))
+}
+
+/// U2. Asks the desktop for light or dark, and then waits for changes. Call it
+/// early, because the first picture should have the right colours.
+pub fn follow_scheme(changed: impl Fn() + Send + 'static) {
+    let tell = move |light: bool| {
+        *lock(&LIGHT) = Some(light);
+        ANSWERED.notify_all();
+        changed();
     };
-    ask().unwrap_or(false)
+    let _ = std::thread::Builder::new().name("light or dark".into()).spawn(move || {
+        let Ok(bus) = block_on(Connection::session()) else { return tell(false) };
+        // Listens first, or a change right now would be missed.
+        let proxy = block_on(Proxy::new(&bus, PORTAL, PORTAL_PATH, PORTAL_SETTINGS)).ok();
+        let changes = proxy.as_ref().and_then(|p| block_on(p.receive_signal("SettingChanged")).ok());
+        tell(desktop_setting(&bus, SCHEME).is_some_and(|v| is_light(&v)));
+        let Some(mut changes) = changes else { return };
+        while let Some(m) = block_on(changes.next()) {
+            let body = m.body();
+            let Ok((group, name, v)) = body.deserialize::<(String, String, Variant)>() else { continue };
+            if (group.as_str(), name.as_str()) == SCHEME {
+                tell(is_light(&unwrapped(v)));
+            }
+        }
+    });
+}
+
+/// U2. What the desktop wants. The first call waits a little for its answer.
+pub fn wants_light() -> bool {
+    let first = ANSWERED.wait_timeout_while(lock(&LIGHT), Duration::from_millis(400), |l| l.is_none());
+    first.is_ok_and(|mut l| *l.0.get_or_insert(false))
 }
 
 fn major(version: &str) -> u32 {
@@ -176,15 +282,23 @@ fn major(version: &str) -> u32 {
 
 fn screen_check(x11: bool, wayland: bool, gnome: Option<&str>) -> Check {
     let (level, text) = match (x11, wayland, gnome.map(major)) {
-        (true, ..) => (Level::Good, "Ready, at 60 pictures a second.".into()),
-        (_, true, Some(v)) if v < 47 => (
-            Level::Limited,
-            format!("Works, at about 38 pictures a second: GNOME {} allows no more on Wayland. For 60, log out and choose “Ubuntu on Xorg” or “GNOME on Xorg”.", gnome.unwrap_or_default()),
-        ),
-        (_, true, _) => (Level::Good, "Ready. Your desktop asks what to share the first time.".into()),
-        _ => (Level::Missing, "This desktop offers no way to record the screen.".into()),
+        (true, ..) => (Level::Good, w().screen_60.into()),
+        (_, true, Some(v)) if v < 47 => (Level::Limited, (w().screen_38)(gnome.unwrap_or_default())),
+        (_, true, _) => (Level::Good, w().screen_asks.into()),
+        _ => (Level::Missing, w().screen_none.into()),
     };
-    Check { name: "Screen", level, text, command: None }
+    Check { name: w().screen, level, text, command: None }
+}
+
+/// Whether anything on this desktop shows tray icons.
+fn shows_tray() -> bool {
+    let watcher = "org.kde.StatusNotifierWatcher";
+    let ask = || -> Option<bool> {
+        let bus = block_on(Connection::session()).ok()?;
+        let p = block_on(Proxy::new(&bus, watcher, "/StatusNotifierWatcher", watcher)).ok()?;
+        block_on(p.get_property("IsStatusNotifierHostRegistered")).ok()
+    };
+    ask().unwrap_or(false)
 }
 
 /// Installs the same rule as the `.deb`, for people who use the AppImage.
@@ -217,42 +331,47 @@ fn clicks_work() -> bool {
 }
 
 /// Takes a moment, so call it off the drawing thread.
-pub fn checks(tray: bool) -> Vec<Check> {
+pub fn checks() -> Vec<Check> {
+    let good = |name, text: &str| Check { name, level: Level::Good, text: text.into(), command: None };
     let x11 = on_x11();
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let mut all = vec![screen_check(x11, wayland, gnome_version().as_deref())];
 
-    let clicks = if x11 {
-        Check { name: "Clicks", level: Level::Good, text: "Ready. Zooms can follow your clicks.".into(), command: None }
+    all.push(if x11 {
+        good(w().clicks, w().clicks_good)
     } else if clicks_work() {
-        Check { name: "Clicks", level: Level::Good, text: "Ready. Swoomo reads mice and touchpads only, never the keyboard.".into(), command: None }
+        good(w().clicks, w().clicks_wayland)
     } else {
-        Check {
-            name: "Clicks",
-            level: Level::Limited,
-            text: "Swoomo may not see your clicks, so zooms have to guess. This command allows it for mice and touchpads, never for the keyboard. Your other programs could then see clicks too.".into(),
-            command: Some(allow_clicks()),
-        }
-    };
-    all.push(clicks);
+        Check { level: Level::Limited, command: Some(allow_clicks()), ..good(w().clicks, w().clicks_missing) }
+    });
 
     all.push(match swoomo_audio::Audio::connect().and_then(|a| a.microphones()) {
-        Ok(m) if m.is_empty() => Check { name: "Sound", level: Level::Limited, text: "Desktop sound is ready. No microphone was found.".into(), command: None },
-        Ok(_) => Check { name: "Sound", level: Level::Good, text: "Microphone and desktop sound are ready.".into(), command: None },
-        Err(_) => Check { name: "Sound", level: Level::Missing, text: "No sound server was found, so recordings are silent.".into(), command: None },
+        Ok(m) if m.is_empty() => Check { level: Level::Limited, ..good(w().sound, w().sound_no_microphone) },
+        Ok(_) => good(w().sound, w().sound_good),
+        Err(_) => Check { level: Level::Missing, ..good(w().sound, w().sound_none) },
     });
-    all.push(Check {
-        name: "Tray icon",
-        level: if tray { Level::Good } else { Level::Limited },
-        text: if tray { "Ready. It can stop a recording." } else { "This desktop shows no tray icons. Use the shortcut, the notification, or open Swoomo again to stop." }.into(),
-        command: None,
-    });
+    all.push(if shows_tray() { good(w().tray, w().tray_good) } else { Check { level: Level::Limited, ..good(w().tray, w().tray_none) } });
     all
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn u2_only_a_dark_desktop_is_dark() {
+        let scheme = |v: u32| is_light(&unwrapped(Variant::Variant(Box::new(Variant::U32(v)))));
+        assert_eq!([0, 1, 2, 3].map(scheme), [true, false, true, false]);
+        assert!(!is_light(&Variant::Bool(true)));
+    }
+
+    #[test]
+    fn u3_a_chosen_folder_can_have_any_name() {
+        let path = |uri| path_of(uri).unwrap();
+        assert_eq!(path("file:///home/me/My%20videos/K%C3%B6ln"), Path::new("/home/me/My videos/Köln"));
+        assert_eq!(path("file://my-pc/media/100%25%2"), Path::new("/media/100%%2"));
+        assert_eq!(path_of("smb://server/videos"), None);
+    }
 
     #[test]
     fn old_gnome_on_wayland_is_explained() {

@@ -1,6 +1,7 @@
 //! The last recordings, each with a small picture as the video would look.
 
 use crate::engine::{Shared, lock};
+use crate::words::bar as w;
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -92,17 +93,16 @@ fn parts(t: SystemTime) -> libc::tm {
 }
 
 fn when(t: SystemTime, now: SystemTime) -> String {
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let (then, today) = (parts(t), parts(now));
     let yesterday = parts(now - Duration::from_secs(86400));
     let day = |a: &libc::tm| (a.tm_year, a.tm_yday);
     let time = format!("{}:{:02}", then.tm_hour, then.tm_min);
     match day(&then) {
-        d if d == day(&today) => format!("Today, {time}"),
-        d if d == day(&yesterday) => format!("Yesterday, {time}"),
+        d if d == day(&today) => (w().today)(&time),
+        d if d == day(&yesterday) => (w().yesterday)(&time),
         _ => {
-            let month = MONTHS[then.tm_mon.clamp(0, 11) as usize];
-            if then.tm_year == today.tm_year { format!("{} {month}, {time}", then.tm_mday) } else { format!("{} {month} {}", then.tm_mday, then.tm_year + 1900) }
+            let month = then.tm_mon.clamp(0, 11) as usize;
+            if then.tm_year == today.tm_year { (w().this_year)(then.tm_mday, month, &time) } else { (w().long_ago)(then.tm_mday, month, then.tm_year + 1900) }
         }
     }
 }

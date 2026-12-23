@@ -5,7 +5,8 @@
 # A recorder in here does not get in the way of one on your real desktop.
 #
 # Usage: scripts/x11-box.sh <command> [arguments]
-# With SCREENS=2 there are two of them, side by side.
+# With SCREENS=2 there are two of them, side by side. SCREEN=1024x600 is one of
+# another size.
 set -euo pipefail
 # Programs in here still see this computer's own camera. Never use it.
 export SWOOMO_FAKE_CAMERA=${SWOOMO_FAKE_CAMERA:-1}
@@ -23,7 +24,7 @@ D
     xrandr --addmode DUMMY1 1920x1080; xrandr --output DUMMY1 --mode 1920x1080 --right-of DUMMY0'
 else
   image=swoomo-test-x:3
-  screen='Xvfb :$n -screen 0 1920x1080x24 -nolisten tcp & sleep 1'
+  screen='Xvfb :$n -screen 0 ${SCREEN}x24 -nolisten tcp & sleep 1'
   docker image inspect $image >/dev/null 2>&1 || docker build -q -t $image - >/dev/null <<'D'
 FROM debian:10
 RUN sed -i 's|deb.debian.org|archive.debian.org|; s|security.debian.org|archive.debian.org|; /-updates/d' /etc/apt/sources.list \
@@ -34,7 +35,7 @@ fi
 n=77
 while exec 9>"/tmp/swoomo-box-$n.lock"; [ -e /tmp/.X11-unix/X$n ] || ! flock -n 9; do n=$((n + 1)); done
 sound=$(mktemp -d)
-box=$(docker run -d --rm --user "$(id -u):$(id -g)" -v /tmp/.X11-unix:/tmp/.X11-unix -v "$sound:/sound" -e HOME=/sound -e DISPLAY=:$n -e n=$n $image \
+box=$(docker run -d --rm --user "$(id -u):$(id -g)" -v /tmp/.X11-unix:/tmp/.X11-unix -v "$sound:/sound" -e HOME=/sound -e DISPLAY=:$n -e n=$n -e SCREEN="${SCREEN:-1920x1080}" $image \
   sh -c "pulseaudio -n --log-level=0 --exit-idle-time=-1 --use-pid-file=no --disable-shm=yes \
            -L 'module-null-sink sink_name=silent' -L 'module-native-protocol-unix auth-anonymous=1 socket=/sound/pulse' &
          $screen; exec openbox")

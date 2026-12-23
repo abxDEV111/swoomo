@@ -8,7 +8,7 @@ use swoomo_audio::Input;
 use swoomo_capture::portal::{Choice, Kind, NotChosen, Portal};
 use swoomo_capture::x11::{self, Target, X11};
 use swoomo_capture::{CaptureBackend, Fake};
-use swoomo_control::{Report, Request, Server, Who, config_folder, default_folder, write_report};
+use swoomo_control::{Report, Request, Server, Who, config_folder, missing_folder, recordings_folder, write_report};
 use swoomo_project::{Backend, Rect, Source, SourceKind, Track};
 use swoomo_recorder::{Camera, DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Ended, Options, Recorder, Sound, State, Status, Warning};
 
@@ -112,9 +112,13 @@ fn run(a: &Args, server: &Server) -> anyhow::Result<Report> {
         signal_hook::flag::register(signal, quit.clone())?;
     }
     let (capture, backend, source) = source(a)?;
+    let parent = a.folder.clone().map_or_else(recordings_folder, Ok)?;
+    if let Some(f) = missing_folder().filter(|_| a.folder.is_none()) {
+        eprintln!("note: {} is not there, so this goes to {}", f.display(), parent.display());
+    }
     let sound = |input| if a.fake { Sound::Fake { fast_ppm: 0 } } else { Sound::Input(input) };
     let r = Recorder::arm(Options {
-        parent: a.folder.clone().map_or_else(default_folder, Ok)?,
+        parent,
         name: a.name.clone().unwrap_or_else(|| "Recording".into()),
         capture,
         backend,

@@ -3,8 +3,11 @@
 //! depend on that.
 
 use crate::desktop::Notifier;
-use crate::settings::{Settings, Source};
+use crate::settings::{self, Settings, Source};
+use crate::settings_window::place_name;
+use crate::shortcuts::{Shortcuts, Taken};
 use crate::tray::Tray;
+use crate::words::bar as w;
 use anyhow::{Context, bail};
 use eframe::egui::{self, ViewportCommand, ViewportId};
 use serde_json::Value;
@@ -16,11 +19,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use swoomo_capture::x11::{self, Monitor};
-use swoomo_control::{Server, Who, default_folder, private_folder, program, read_report, running, send, write_report};
-use swoomo_project::Project;
+use swoomo_control::{Server, Who, missing_folder, private_folder, program, read_report, recordings_folder, recordings_folders, running, send, write_report};
+use swoomo_project::{Edit, Project};
 
 /// Until a minimised window has left the picture, with the desktop's animation.
 const VANISH: Duration = Duration::from_millis(450);
+/// How long the shortcuts stay free without being asked for it again. So they
+/// come back even if the window that wanted it has crashed.
+const FREE: Duration = Duration::from_secs(3);
 
 /// What the window, tray, shortcuts and notifications can ask for.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +50,12 @@ pub enum Do {
     /// Back to the bar.
     Dismiss,
     Show,
+    /// Someone chooses new shortcuts, so the old ones must reach that window.
+    FreeKeys,
+    /// Takes the shortcuts of the settings, whatever is taken now.
+    TakeKeys,
+    /// Something in the settings has changed.
+    Settings,
     Quit,
 }
 
@@ -99,6 +111,8 @@ pub struct View {
     /// The editor has opened, and nobody has used the bar since. Then nobody
     /// must be filmed or heard, even if the desktop left the bar on the screen.
     pub away: Option<Instant>,
+    /// Something to know, until then.
+    pub note: Option<(String, Instant)>,
 }
 
 pub type Shared<T> = Arc<Mutex<T>>;
@@ -113,6 +127,8 @@ pub struct Handle {
     pub settings: Shared<Settings>,
     /// The X11 window to record. Not a setting: windows come and go.
     pub window: Shared<Option<u32>>,
+    /// R13. `None` while the shortcuts are free.
+    pub keys: Shared<Option<Taken>>,
     /// How often the window was drawn.
     pub drawn: Arc<AtomicU32>,
     pub send: Sender<Do>,
@@ -126,6 +142,11 @@ impl Handle {
     /// Shows what went wrong above the bar.
     pub fn fail(&self, why: &str) {
         lock(&self.view).error = Some(sentence(why));
+    }
+
+    /// Shows something above the bar for a while.
+    pub fn note(&self, text: String, how_long: Duration) {
+        lock(&self.view).note = Some((text, Instant::now() + how_long));
     }
 }
 
@@ -147,6 +168,9 @@ struct Engine {
     export: Option<Export>,
     tray: Option<Tray>,
     notifier: Option<Notifier>,
+    shortcuts: Option<Shortcuts>,
+    /// When to take them back.
+    free_until: Option<Instant>,
     quit: bool,
 }
 
@@ -162,8 +186,9 @@ pub struct Start {
 
 pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
     let (tx, rx) = channel();
-    let me = Handle { view: Shared::default(), settings: Arc::new(Mutex::new(Settings::load())), window: Shared::default(), drawn: Arc::default(), send: tx };
+    let me = Handle { view: Shared::default(), settings: Arc::new(Mutex::new(Settings::load())), window: Shared::default(), keys: Shared::default(), drawn: Arc::default(), send: tx };
     serve(server, me.clone());
+    follow_settings(ctx.clone(), me.clone());
     let mut e = Engine {
         began: Instant::now(),
         ctx: ctx.clone(),
@@ -175,6 +200,8 @@ pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
         export: None,
         tray: None,
         notifier: None,
+        shortcuts: None,
+        free_until: None,
         quit: false,
     };
     let spawned = std::thread::Builder::new().name("engine".into()).spawn(move || {
@@ -191,16 +218,59 @@ pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
             e.done(p, seconds, start.note);
         } else if start.record {
             e.handle(Do::Toggle);
-        } else if !e.fake {
-            let found = default_folder().map(|f| swoomo_project::unfinished(&f)).unwrap_or_default();
-            lock(&e.me.view).unfinished = found.iter().map(|p| p.dir().to_owned()).collect();
+        } else {
+            // This one shows longer: the window has to open first.
+            e.tell_folder(Duration::from_secs(9));
+            if !e.fake {
+                let found = recordings_folders().iter().flat_map(|f| swoomo_project::unfinished(f)).map(|p| p.dir().to_owned()).collect();
+                e.view().unfinished = found;
+            }
         }
+        e.take_keys();
         e.run(&rx);
     });
     if let Err(e) = spawned {
-        me.fail(&format!("Swoomo cannot start: {e}"));
+        me.fail(&(w().cannot_start)(&e.to_string()));
     }
     me
+}
+
+/// U3. The settings window can be in the editor, which is another program.
+fn follow_settings(ctx: egui::Context, me: Handle) {
+    settings::watch(move |_| {
+        {
+            // Read again under the lock: this window may just be changing them.
+            let mut now = lock(&me.settings);
+            *now = Settings::load();
+        }
+        me.ask(Do::Settings);
+        ctx.request_repaint();
+    });
+}
+
+/// R13. For a settings window, which can be in another program. Answers how the
+/// shortcuts work, once they are free or taken.
+fn keys(me: &Handle, command: &str) -> Option<Value> {
+    let wait = |taken: bool| {
+        let since = Instant::now();
+        while lock(&me.keys).is_some() != taken && since.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    match command {
+        "keys" => wait(true),
+        "free-keys" => {
+            me.ask(Do::FreeKeys);
+            wait(false);
+        }
+        "take-keys" => {
+            *lock(&me.keys) = None;
+            me.ask(Do::TakeKeys);
+            wait(true);
+        }
+        _ => return None,
+    }
+    Some(serde_json::json!({ "way": lock(&me.keys).as_ref().map(|k| &k.way) }))
 }
 
 /// Lets a second start of the app, and `swoomo record toggle`, reach this one.
@@ -217,9 +287,14 @@ fn serve(server: Server, me: Handle) {
                 "pause" => Some(Do::TogglePause),
                 _ => None,
             };
-            let known = d.is_some();
-            d.into_iter().for_each(|d| me.ask(d));
-            q.answer(&if known { serde_json::json!({ "ok": true }) } else { serde_json::json!({ "error": "unknown command" }) });
+            let answer = match d {
+                Some(d) => {
+                    me.ask(d);
+                    serde_json::json!({ "ok": true })
+                }
+                None => keys(&me, &q.command).unwrap_or_else(|| serde_json::json!({ "error": "unknown command" })),
+            };
+            q.answer(&answer);
         }
     });
 }
@@ -237,7 +312,7 @@ fn arguments(s: &Settings, window: Option<u32>, ask: bool, x11: bool, fake: bool
     } else {
         match (s.source, x11) {
             (Source::Window, true) => {
-                let id = window.context("Choose a window first.")?;
+                let id = window.context(w().window_first)?;
                 add(&["--window", &id.to_string()]);
             }
             (Source::Window, false) => add(&["--pick-window", "--ask"]),
@@ -250,7 +325,7 @@ fn arguments(s: &Settings, window: Option<u32>, ask: bool, x11: bool, fake: bool
             _ => {}
         }
         if s.source == Source::Area {
-            let r = s.area.context("Choose an area first.")?.rect;
+            let r = s.area.context(w().area_first)?.rect;
             add(&["--area", &format!("{},{},{},{}", r.x, r.y, r.width, r.height)]);
         }
     }
@@ -330,7 +405,7 @@ impl Engine {
                 let window = lock(&self.me.settings).source == Source::Window;
                 if window && lock(&self.me.window).is_none() && on_x11() && !self.fake {
                     self.show();
-                    self.view().error = Some("Choose a window, then press Record.".into());
+                    self.view().error = Some(w().window_then_record.into());
                     self.stage(Stage::Ready);
                     Ok(())
                 } else {
@@ -370,6 +445,25 @@ impl Engine {
                 self.show();
                 Ok(())
             }
+            (Do::FreeKeys, _) => {
+                self.shortcuts = None;
+                *lock(&self.me.keys) = None;
+                self.free_until = Some(Instant::now() + FREE);
+                Ok(())
+            }
+            (Do::TakeKeys, _) => {
+                self.take_keys();
+                Ok(())
+            }
+            (Do::Settings, _) => {
+                let (toggle, pause) = self.wanted_keys();
+                if lock(&self.me.keys).as_ref().is_some_and(|k| (&k.toggle, &k.pause) != (&toggle, &pause)) {
+                    self.take_keys();
+                }
+                // The tray's list belongs to the folder for recordings.
+                self.tell();
+                Ok(())
+            }
             (Do::Quit, _) => {
                 // A running recording goes on, and shows again at the next start.
                 if matches!(stage, Stage::Opening | Stage::Countdown(_)) {
@@ -387,6 +481,34 @@ impl Engine {
         }
     }
 
+    fn wanted_keys(&self) -> (String, String) {
+        let s = lock(&self.me.settings);
+        (s.toggle_key.clone(), s.pause_key.clone())
+    }
+
+    /// R13.
+    fn take_keys(&mut self) {
+        // Frees the old ones first.
+        (self.shortcuts, self.free_until) = (None, None);
+        let (toggle, pause) = {
+            // Another program may have changed them just now.
+            let mut s = lock(&self.me.settings);
+            *s = Settings::load();
+            (s.toggle_key.clone(), s.pause_key.clone())
+        };
+        let s = Shortcuts::start(&self.me, &toggle, &pause);
+        *lock(&self.me.keys) = Some(Taken { toggle, pause, way: s.way.clone() });
+        self.shortcuts = Some(s);
+        self.ctx.request_repaint();
+    }
+
+    /// U3. Where recordings go while the chosen folder is not there.
+    fn tell_folder(&self, how_long: Duration) {
+        if let (Some(_), Ok(usual)) = (missing_folder(), recordings_folder()) {
+            self.me.note((w().folder_gone)(&place_name(&usual)), how_long);
+        }
+    }
+
     fn fail(&mut self, why: &str) {
         self.me.fail(why);
         self.show();
@@ -396,7 +518,7 @@ impl Engine {
     /// Starts the recorder and lets it open the devices.
     fn open(&mut self, ask: bool) -> anyhow::Result<()> {
         if running(Who::Recorder) {
-            bail!("Swoomo is already recording.");
+            bail!(w().already_recording);
         }
         let s = lock(&self.me.settings).clone();
         let monitors = x11::monitors();
@@ -417,11 +539,12 @@ impl Engine {
                 // Closing a terminal that started the app must not stop it.
                 .process_group(0)
                 .spawn()
-                .with_context(|| format!("cannot start {}", recorder.display()))?
+                .with_context(|| (w().cannot_run)(&recorder.display().to_string()))?
         };
         self.child = Some(child);
         self.begin_at = None;
         *self.view() = View { stage: Stage::Opening, hidden: in_picture(s.source, monitors.unwrap_or(1)), aside, countdown: s.countdown, ..View::default() };
+        self.tell_folder(Duration::from_secs(6));
         self.tell();
         Ok(())
     }
@@ -446,6 +569,9 @@ impl Engine {
     }
 
     fn step(&mut self) {
+        if self.free_until.is_some_and(|t| Instant::now() > t) {
+            self.take_keys();
+        }
         let stage = self.view().stage.clone();
         match stage {
             Stage::Opening | Stage::Countdown(_) | Stage::Recording { .. } => match send(Who::Recorder, "status") {
@@ -552,22 +678,27 @@ impl Engine {
             // Killed or crashed, without a last word.
             if project.join("recording.json").is_file() {
                 if let Err(e) = self.recover(&project) {
-                    self.fail(&format!("The recorder stopped unexpectedly: {e:#}"));
+                    self.fail(&(w().recorder_gone_why)(&format!("{e:#}")));
                 }
             } else {
                 self.stage(Stage::Ready);
-                self.fail("The recorder stopped unexpectedly.");
+                self.fail(w().recorder_gone);
             }
             return;
         };
         let why = match r.ended.as_str() {
-            "source_gone" => Some("The window was closed, so the recording ended."),
-            "disk_full" => Some("The disk is nearly full, so the recording ended early."),
+            "source_gone" => Some(w().window_closed),
+            "disk_full" => Some(w().disk_full),
             "failed" => r.error.as_deref(),
             _ => None,
         };
         let all: Vec<String> = why.into_iter().map(sentence).chain(r.warnings.iter().map(|w| short(w))).collect();
         let note = Some(all.join("\n")).filter(|n| !n.is_empty());
+        match r.ended.as_str() {
+            "discarded" | "cancelled" => {}
+            _ if r.seconds <= 0.0 => {}
+            _ => self.prepare(&r.project),
+        }
         match r.ended.as_str() {
             "discarded" | "cancelled" => {
                 self.stage(Stage::Ready);
@@ -575,10 +706,21 @@ impl Engine {
             }
             _ if r.seconds <= 0.0 => {
                 self.stage(Stage::Ready);
-                self.fail(&note.unwrap_or_else(|| "Nothing was recorded.".into()));
+                self.fail(&note.unwrap_or_else(|| w().nothing_recorded.into()));
             }
             _ if note.is_none() => self.edit(r.project, r.seconds),
             _ => self.done(r.project, r.seconds, note),
+        }
+    }
+
+    /// Z1. A new recording without automatic zooms, if the user wants none.
+    fn prepare(&self, project: &Path) {
+        if lock(&self.me.settings).auto_zoom || project.join("project.json").exists() {
+            return;
+        }
+        let saved = Project::open(project).and_then(|p| p.save_edit(&Edit { auto_zoom: false, ..Edit::default() }));
+        if let Err(e) = saved {
+            eprintln!("the automatic zooms stay on: {e:#}");
         }
     }
 
@@ -652,12 +794,13 @@ impl Engine {
     }
 
     fn recover(&mut self, project: &Path) -> anyhow::Result<()> {
-        let o = Command::new(program("swoomo")).arg("recover").arg(project).output().context("cannot start the recovery")?;
+        let o = Command::new(program("swoomo")).arg("recover").arg(project).output().context(w().no_recovery)?;
         if !o.status.success() {
-            bail!("this recording could not be recovered: {}", String::from_utf8_lossy(&o.stderr).trim());
+            bail!((w().not_recovered)(String::from_utf8_lossy(&o.stderr).trim()));
         }
         self.view().unfinished.retain(|p| p != project);
-        self.done(project.to_owned(), length(project), Some("This recording was interrupted and has been recovered.".into()));
+        self.prepare(project);
+        self.done(project.to_owned(), length(project), Some(w().recovered.into()));
         Ok(())
     }
 
@@ -696,7 +839,7 @@ impl Engine {
             Ok(Ok(path)) => Mp4::Saved(path),
             Ok(Err(_)) if e.cancel.load(Relaxed) => Mp4::None,
             Ok(Err(why)) => Mp4::Failed(why),
-            Err(_) => Mp4::Failed("the export crashed".into()),
+            Err(_) => Mp4::Failed(w().export_crashed.into()),
         };
         self.export = None;
         self.mp4(now);
@@ -739,7 +882,7 @@ fn short(s: &str) -> String {
 /// Removes a recording for good. Refuses anything that is not a project.
 pub fn delete(project: &Path) -> anyhow::Result<()> {
     Project::open(project)?;
-    std::fs::remove_dir_all(project).with_context(|| format!("cannot delete {}", project.display()))
+    std::fs::remove_dir_all(project).with_context(|| (w().cannot_delete)(&project.display().to_string()))
 }
 
 /// Beside the project, without replacing an earlier video.
@@ -759,7 +902,7 @@ fn name_by_time() -> String {
         libc::localtime_r(&now, &mut t);
         t
     };
-    format!("Recording {}-{:02}-{:02} {:02}.{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min)
+    (w().new_name)(&format!("{}-{:02}-{:02} {:02}.{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min))
 }
 
 #[cfg(test)]

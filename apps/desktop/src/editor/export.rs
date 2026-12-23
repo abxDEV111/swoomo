@@ -1,8 +1,10 @@
 //! The export window: choices, a guess of size and time, and the progress.
 
 use crate::engine::{free_name, lock};
-use crate::theme::{ACCENT, DIM, GREEN, Icon, RED, TEXT, dim, heading, icon, primary, segments};
-use eframe::egui::{self, RichText, Sense, Ui, Vec2};
+use crate::icons::{Icon, icon};
+use crate::theme::{button, colors, dim, heading, primary, segments, sheet, title};
+use crate::words::editor as w;
+use eframe::egui::{self, RichText, ScrollArea, Sense, Ui, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -62,10 +64,10 @@ pub fn size_text(bytes: u64) -> String {
 
 pub fn time_text(seconds: f64) -> String {
     match seconds {
-        s if s < 5.0 => "a few seconds".into(),
-        s if s < 55.0 => format!("{:.0} seconds", (s / 5.0).ceil() * 5.0),
-        s if s < 90.0 => "a minute".into(),
-        s => format!("{:.0} minutes", s / 60.0),
+        s if s < 5.0 => w().few_seconds.into(),
+        s if s < 55.0 => (w().seconds)((s / 5.0).ceil() as u32 * 5),
+        s if s < 90.0 => w().a_minute.into(),
+        s => (w().minutes)((s / 60.0).round() as u32),
     }
 }
 
@@ -130,7 +132,8 @@ impl Export {
         };
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, project: &Project, movie: &Arc<Movie>, edit: &Edit) {
+    /// `hidden` are the names of the rows that will be missing.
+    pub fn show(&mut self, ctx: &egui::Context, project: &Project, movie: &Arc<Movie>, edit: &Edit, hidden: &[String]) {
         if let Stage::Working(r) = &self.stage {
             ctx.request_repaint_after(Duration::from_millis(100));
             match r.result.try_recv() {
@@ -138,34 +141,33 @@ impl Export {
                 Ok(Ok(path)) => self.stage = Stage::Done(path),
                 Ok(Err(_)) if r.cancel.load(Relaxed) => self.stage = Stage::Choosing,
                 Ok(Err(why)) => self.stage = Stage::Failed(why),
-                Err(_) => self.stage = Stage::Failed("the export crashed".into()),
+                Err(_) => self.stage = Stage::Failed(w().export_crashed.into()),
             }
         }
         if !self.is_open() {
             return;
         }
-        let frame = egui::Frame::new().fill(crate::theme::PANEL).stroke(egui::Stroke::new(1.0, crate::theme::LINE)).corner_radius(14.0).inner_margin(20.0);
-        let modal = egui::Modal::new(egui::Id::unique("export")).frame(frame).show(ctx, |ui| {
+        let room = ctx.content_rect().height() - 80.0;
+        let modal = egui::Modal::new(egui::Id::unique("export")).frame(sheet(ctx)).show(ctx, |ui| {
             ui.set_width(400.0);
             ui.spacing_mut().item_spacing.y = 10.0;
-            match &self.stage {
+            ScrollArea::vertical().max_height(room).show(ui, |ui| match &self.stage {
                 Stage::Closed => {}
-                Stage::Choosing => self.choose(ui, project, movie, edit),
+                Stage::Choosing => self.choose(ui, project, movie, edit, hidden),
                 Stage::Working(_) => self.working(ui),
                 Stage::Done(_) => self.done(ui),
                 Stage::Failed(why) => {
-                    ui.label(RichText::new("The video could not be saved").size(16.0).strong());
-                    ui.add(egui::Label::new(RichText::new(why).color(RED)).wrap());
+                    title(ui, w().export_failed);
+                    ui.add(egui::Label::new(RichText::new(why).color(colors().red)).wrap());
                     ui.horizontal(|ui| {
-                        if primary(ui, "Try again").clicked() {
+                        if primary(ui, w().try_again).clicked() {
                             self.stage = Stage::Choosing;
-                        }
-                        if ui.button("Close").clicked() {
+                        } else if button(ui, w().close).clicked() {
                             self.stage = Stage::Closed;
                         }
                     });
                 }
-            }
+            });
         });
         // Escape or a click beside it. A running export stays.
         if modal.should_close() && !self.is_working() {
@@ -173,15 +175,15 @@ impl Export {
         }
     }
 
-    fn choose(&mut self, ui: &mut Ui, project: &Project, movie: &Arc<Movie>, edit: &Edit) {
-        ui.label(RichText::new("Export").size(16.0).strong());
+    fn choose(&mut self, ui: &mut Ui, project: &Project, movie: &Arc<Movie>, edit: &Edit, hidden: &[String]) {
+        title(ui, w().export);
         let before = self.settings;
-        heading(ui, "SIZE");
-        segments(ui, &mut self.settings.lines, &[(Some(720), "720p"), (Some(1080), "1080p"), (Some(2160), "4K"), (None, "Original")]);
-        heading(ui, "FRAMES PER SECOND");
+        heading(ui, w().lines);
+        segments(ui, &mut self.settings.lines, &[(Some(720), "720p"), (Some(1080), "1080p"), (Some(2160), "4K"), (None, w().original)]);
+        heading(ui, w().fps);
         segments(ui, &mut self.settings.fps, &[(24, "24"), (30, "30"), (60, "60")]);
-        heading(ui, "QUALITY");
-        segments(ui, &mut self.settings.quality, &[(Quality::High, "High"), (Quality::Medium, "Medium"), (Quality::Small, "Small file")]);
+        heading(ui, w().quality);
+        segments(ui, &mut self.settings.quality, &[(Quality::High, w().high), (Quality::Medium, w().medium), (Quality::Small, w().small_file)]);
         if self.settings != before {
             self.stop_guess();
             self.changed = Some(Instant::now());
@@ -195,26 +197,34 @@ impl Export {
                 self.start_guess(movie, edit, ui.ctx());
             }
         }
-        let (w, h) = movie.size(edit, self.settings.lines);
+        let (width, height) = movie.size(edit, self.settings.lines);
         let known = self.guess.as_ref().filter(|g| g.settings == self.settings).and_then(|g| lock(&g.result).clone());
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.set_height(20.0);
-            ui.label(dim(format!("{w} × {h}")));
+            ui.label(dim(format!("{width} × {height}")));
             match known {
-                Some(Ok(e)) => drop(ui.label(format!("About {}, ready in {}", size_text(e.bytes), time_text(e.seconds)))),
-                Some(Err(why)) => drop(ui.label(RichText::new(why).color(RED))),
+                Some(Ok(e)) => drop(ui.label((w().about)(&size_text(e.bytes), &time_text(e.seconds)))),
+                Some(Err(why)) => drop(ui.label(RichText::new(why).color(colors().red))),
                 None => {
-                    ui.add(egui::Spinner::new().size(12.0).color(DIM));
-                    ui.label(dim("Measuring size and time…"));
+                    ui.add(egui::Spinner::new().size(12.0).color(colors().dim));
+                    ui.label(dim(w().measuring));
                 }
             }
         });
+        if !hidden.is_empty() {
+            // Nobody should find out only in the finished video.
+            let say = if hidden.len() == 1 { w().left_out } else { w().left_out_several };
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                icon(ui.painter(), Icon::EyeOff, r.center(), 16.0, colors().yellow);
+                ui.add(egui::Label::new(RichText::new(say(&crate::words::list(hidden, w().and))).size(12.0).color(colors().yellow)).wrap());
+            });
+        }
         ui.horizontal(|ui| {
-            if primary(ui, "Export MP4").clicked() {
+            if primary(ui, w().export_mp4).clicked() {
                 self.start(project, edit);
-            }
-            if ui.button("Cancel").clicked() {
+            } else if button(ui, w().cancel).clicked() {
                 self.close();
             }
         });
@@ -223,14 +233,20 @@ impl Export {
     fn working(&mut self, ui: &mut Ui) {
         let Stage::Working(r) = &self.stage else { return };
         let part = r.progress.load(Relaxed) as f32 / 10_000.0;
-        ui.label(RichText::new("Exporting").size(16.0).strong());
-        ui.add(egui::ProgressBar::new(part).fill(ACCENT).text(RichText::new(format!("{:.0}%", part * 100.0)).color(TEXT)));
+        title(ui, w().exporting);
+        // Beside the line: on its orange, no colour is easy to read.
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_sized([36.0, 20.0], egui::Label::new(dim(format!("{:.0}%", part * 100.0))));
+                ui.add(egui::ProgressBar::new(part).desired_height(8.0).fill(colors().accent));
+            });
+        });
         let gone = r.since.elapsed().as_secs_f64();
         ui.horizontal(|ui| {
-            if ui.button("Cancel").clicked() {
+            if button(ui, w().cancel).clicked() {
                 r.cancel.store(true, Relaxed);
             }
-            ui.label(dim(if part > 0.03 && gone > 2.0 { format!("Ready in {}", time_text(gone / f64::from(part) * f64::from(1.0 - part))) } else { "Starting…".into() }));
+            ui.label(dim(if part > 0.03 && gone > 2.0 { (w().ready_in)(&time_text(gone / f64::from(part) * f64::from(1.0 - part))) } else { w().starting.into() }));
         });
     }
 
@@ -239,22 +255,22 @@ impl Export {
         let path = path.clone();
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 14.0, GREEN.gamma_multiply(0.18));
-            icon(ui.painter(), Icon::Check, r.center(), 17.0, GREEN);
-            ui.label(RichText::new("Your video is ready").size(16.0).strong());
+            ui.painter().circle_filled(r.center(), 14.0, colors().green.gamma_multiply(0.18));
+            icon(ui.painter(), Icon::Check, r.center(), 17.0, colors().green);
+            title(ui, w().ready);
         });
         let size = std::fs::metadata(&path).map_or(String::new(), |m| format!(" ({})", size_text(m.len())));
         ui.add(egui::Label::new(dim(format!("{}{size}", path.display()))).wrap());
         ui.horizontal(|ui| {
-            if primary(ui, "Play the video").clicked() {
+            if primary(ui, w().play_video).clicked() {
                 let _ = crate::desktop::open(&path);
             }
-            if ui.button("Open folder").clicked()
+            if button(ui, w().open_folder).clicked()
                 && let Some(p) = path.parent()
             {
                 let _ = crate::desktop::open(p);
             }
-            if ui.button("Back to editing").clicked() {
+            if button(ui, w().back_to_editing).clicked() {
                 self.stage = Stage::Closed;
             }
         });
