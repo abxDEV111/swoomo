@@ -6,13 +6,19 @@
 # 1. A recording of flashes and beeps: screen against sound, camera against
 #    screen. 2. The editor plays it with cuts, and is recorded: what it adds.
 #
-# Usage: [CAMERA=0] scripts/real-test.sh [seconds]     (default 40)
+# Usage: OWNER_SAID_YES=1 [CAMERA=0] scripts/real-test.sh [seconds]     (default 40)
 # With CAMERA=0 the camera stays off.
 set -euo pipefail
+if [ -z "${BOX:-}" ] && [ "${OWNER_SAID_YES:-}" != 1 ]; then
+  echo "This takes over the screen and films with the real camera. Ask the owner each time, then set OWNER_SAID_YES=1."; exit 1
+fi
 cd "$(dirname "$0")/.."
 seconds=${1:-40}
 if [ -z "${BOX:-}" ] && gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.GetActive 2>/dev/null | grep -q true; then
   echo "The screen is locked, so nothing could be measured."; exit 1
+fi
+if [ -z "${BOX:-}" ] && pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null | grep -q yes; then
+  echo "The speakers are muted, so the beeps would not be recorded."; exit 1
 fi
 dir=$(mktemp -d target/sync.XXXX)
 player=; editor=; camera=(--camera); [ "${CAMERA:-1}" != 0 ] || camera=()
@@ -41,44 +47,19 @@ if [ ${#camera[@]} != 0 ]; then
   target/release/swoomo export "$dir/first.swoomo" "$dir/camera.mp4" >/dev/null
 fi
 for n in first second; do echo "$n:"; { target/release/sync-check compare "$dir/$n.mp4" || true; } | tee "$dir/$n.txt"; done
-python3 - "$dir" <<'P'
-import os, re, subprocess, sys
+failed=0
+python3 - "$dir" <<'P' || failed=1
+import re, sys
 d = sys.argv[1]
 def pairs(n):
     m = re.search(r"all pairs: (-?[\d.]+) to (-?[\d.]+)", open(f"{d}/{n}.txt").read())
     return float(m[1]), float(m[2])
-def light(n):
-    raw = subprocess.run([".deps/sw/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-i", f"{d}/{n}.mp4", "-map", "0:v", "-vf",
-                          "scale=64:36:flags=area,format=gray", "-f", "rawvideo", "pipe:1"], stdout=subprocess.PIPE, check=True).stdout
-    size = 64 * 36
-    return [sum(raw[i:i + size]) / size for i in range(0, len(raw) - size + 1, size)]
 a, b = pairs("first"), pairs("second")
 base = sum(a) / 2
 low, high = b[0] - base, b[1] - base
 bad = max(abs(low), abs(high)) > 40
 print(f"{'FAIL' if bad else 'PASS'}  the editor adds {low:.1f} to {high:.1f} ms (limit 40)")
-if not os.path.exists(f"{d}/camera.mp4"):
-    sys.exit(bad)
-
-# Where the light rises half of its way, for one flash or the middle of many.
-def rise(v):
-    calm = sum(v[:20]) / 20
-    top = max(v[20:50])
-    half = calm + (top - calm) / 2
-    i = next(i for i in range(20, 50) if v[i] >= half)
-    return (i - (v[i] - half) / max(v[i] - v[i - 1], 1e-9)) * 1000 / 60, top - calm, max(abs(x - calm) for x in v[:20])
-screen, camera = light("first"), light("camera")
-step = [y - x for x, y in zip(screen, screen[1:])]
-flashes = [i + 1 for i, s in enumerate(step) if s > max(step) * 0.6 and i >= 30 and i + 45 < min(len(screen), len(camera))]
-cut = lambda v: [v[i - 30:i + 40] for i in flashes]
-middle = lambda all: [sorted(x)[len(x) // 2] for x in zip(*all)]
-s, c = rise(middle(cut(screen))), rise(middle(cut(camera)))
-print(f"{len(flashes)} flashes. The room gets {c[1]:.1f} of 255 brighter in the camera, and changes by {c[2]:.1f} otherwise")
-if c[1] < 3 * c[2]:
-    sys.exit("The camera does not see the flashes. Is it covered, or the room too bright?" if c[2] > 0.05 else "The camera's picture is frozen. It is covered or switched off")
-each = sorted(rise(x)[0] - s[0] for x in cut(camera))
-late = c[0] - s[0]
-bad |= abs(late) > 40
-print(f"{'FAIL' if abs(late) > 40 else 'PASS'}  the camera is {late:.1f} ms after the screen (limit 40), single flashes {each[len(each) // 10]:.1f} to {each[-1 - len(each) // 10]:.1f} ms")
 sys.exit(bad)
 P
+[ ${#camera[@]} = 0 ] || python3 scripts/camera-delay.py "$dir/first.mp4" "$dir/camera.mp4" || failed=1
+exit $failed

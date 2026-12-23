@@ -257,7 +257,7 @@ Segments (E1, E2), timeline (E6), crop (E8), undo (E14), markers, click effects,
 - **The pointer has its own path in each segment**, so at a cut it jumps and does not slide.
 - **Faster and slower sound keeps its pitch** (our own WSOLA, no library). Faster than 4×, a segment is silent. Each join fades for 4 ms.
 - **`project.json` is version 2.** A version 1 trim becomes one segment, and the old cursor name opens as Classic.
-- Blur for zooms (the rest of Z7) stays for part 3, because it costs much more drawing time.
+- Blur for zooms (the rest of Z7) comes later, and only if the owner asks. It costs much more drawing time.
 
 | Check | Result |
 | --- | --- |
@@ -300,6 +300,7 @@ The new licence, x264 for exports, recording a camera (R5, R19), its views (L5, 
 - **The bar listens as soon as someone uses it.** It waited for "Get started" on the welcome page, and one can use the whole bar without pressing that. The owner's meters stood still for that reason. Now whatever closes the page counts as having seen it. A meter that hears nothing for 4 s connects again.
 - **Microphones pop when they wake up.** The owner's is at full volume for 0.3 s and fades within 1 s, in each of four tries. The meter ignores that first second, or it would say "Too loud" each time. Because the bar now keeps the microphone awake, the pop is over before a recording starts.
 - **After a restart on Wayland, Swoomo waits for the recorder's last word.** Without that it sometimes said "This recording was interrupted" about a good one, and did not open the editor. It happened in 14 of 19 runs with three desktops at once, and in 0 of 6 since.
+- **Muted speakers make silent recordings** on the owner's PC (PulseAudio 15, speakers muted at 0%): the desktop sound was recorded as zeros. Not tested: muted at another volume, and PipeWire. Swoomo does not say so yet. To do in part 3.
 - **A busy graphics card is not a broken one.** With four test desktops starting at once, the window once waited over 4 s for the card, and the editor drew its preview without the card from then on. Now it keeps the card. It did not happen again in three runs before this change, so the change itself is untested.
 
 **The camera's strip, second design (L5, L6).** The owner could not cut the first one, and answered eight questions on 23 December 2026:
@@ -329,8 +330,8 @@ The new licence, x264 for exports, recording a camera (R5, R19), its views (L5, 
 | All checks | **Pass**: `scripts/check.sh x11` reports 160 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11. The 5 need a screen or play a tone: the X11 part runs them |
 | Real screen and speakers | **Pass**: picture and sound 4.9 to 21.6 ms apart in 40 s with 20 flashes (limit 40). Command: `scripts/real-test.sh`, with the owner's yes |
 | Real camera, recording | **Pass**: 1,205 pictures in 40 s, about 30 a second, none missed |
-| Real camera, against the screen | **Not measured**: its picture was one frozen grey without any noise, so it was covered or switched off. The owner has to look |
-| Sound and picture in the editor | **Failed** on the real screen: the picture came 41 to 80 ms later than in the file. Two changes since then, see "The editor plans for the queue". On `gnome-box.sh` they took about 40 ms away, from 85 to 42 to 50. **To be measured again on the real screen** |
+| Real camera, against the screen | **Pass**: 24.0 and 23.1 ms after the screen, each from half of 19 flashes (limit 40). The room gets only about 0.6 of 255 brighter, so `scripts/camera-delay.py` looks at the spots that react, and says so when it cannot tell. `--test` tries it with made-up flashes |
+| Sound and picture in the editor, real screen | **Pass**: the editor adds 0.2 to 16.0 ms with cuts, at 2× and 0.75× (limit 40). It was 41 to 80 before "The editor plans for the queue". 4 of 5 beeps had a flash to compare with |
 
 ## Phase 0 checks
 
