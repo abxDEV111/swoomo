@@ -1,5 +1,6 @@
 use anyhow::{Context, ensure};
-use swoomo_media::{Decoder, Frame, FrameAt, MkvReader};
+use swoomo_media::{Decoder, Frame, FrameAt, Image, JpegDecoder, MkvReader};
+use swoomo_render::FilmOf;
 use swoomo_project::{Project, Section};
 
 /// Shows one section's picture for any moment.
@@ -59,5 +60,61 @@ impl SectionVideo {
 
     pub fn picture(&self) -> &Frame {
         &self.picture
+    }
+}
+
+/// Half a picture of a camera with 30 pictures a second.
+const NEAR_NS: i64 = 17_000_000;
+
+/// R5. Shows one section's camera picture for any moment. Trouble with it
+/// never stops the rest: the picture before stays.
+pub struct SectionFilm<'a> {
+    open: Option<(MkvReader, JpegDecoder)>,
+    frames: &'a [FrameAt],
+    /// The frame that is read next, if that is known.
+    next: Option<usize>,
+    /// The frame in `picture`, and how many rows it is good for.
+    shown: Option<(usize, u32)>,
+    data: Vec<u8>,
+    picture: Image,
+}
+
+impl<'a> SectionFilm<'a> {
+    pub fn open(project: &Project, s: &Section, frames: &'a [FrameAt]) -> Self {
+        let open = || Some((MkvReader::open(&project.media(s.camera.as_ref()?).ok()?).ok()?, JpegDecoder::new().ok()?));
+        Self { open: open(), frames, next: None, shown: None, data: vec![], picture: Image::default() }
+    }
+
+    /// The picture `t` after the section's start, with at least this many rows
+    /// if the camera has them, and whether it is another one than before.
+    pub fn show(&mut self, t: i64, rows: u32) -> FilmOf<'_> {
+        let (reader, decoder) = self.open.as_mut()?;
+        // The nearest picture. The last one before would show everything half a
+        // picture late, which is 17 ms for most cameras.
+        let mut want = self.frames.partition_point(|f| f.t <= t).max(1) - 1;
+        let (now, next) = (self.frames.get(want)?.t, self.frames.get(want + 1));
+        if next.is_some_and(|n| n.t - t < (t - now).min(NEAR_NS)) {
+            want += 1;
+        }
+        let old = self.shown;
+        if old.is_none_or(|o| o.0 != want) {
+            if self.next != Some(want) {
+                reader.jump(self.frames.get(want)?).ok()?;
+            }
+            self.next = None;
+            if let Ok(Some(p)) = reader.next_packet() {
+                self.data = p.data;
+                self.next = Some(want + 1);
+            }
+        }
+        // A box that grows needs more of the same picture.
+        let mut new = false;
+        if old.is_none_or(|o| o.0 != want || o.1 < rows) {
+            new = decoder.decode_camera(&self.data, rows, &mut self.picture).is_ok();
+            let all = self.picture.height >= reader.height;
+            self.shown = Some((want, if new && all { u32::MAX } else { rows.max(self.picture.height) }));
+        }
+        let whole = self.picture.width > 0 && self.picture.data.len() == self.picture.width as usize * self.picture.height as usize * 4;
+        whole.then_some((&self.picture, new))
     }
 }

@@ -10,7 +10,7 @@ use swoomo_capture::x11::{self, Target, X11};
 use swoomo_capture::{CaptureBackend, Fake};
 use swoomo_control::{Report, Request, Server, Who, config_folder, default_folder, write_report};
 use swoomo_project::{Backend, Rect, Source, SourceKind, Track};
-use swoomo_recorder::{DEFAULT_MIN_FREE, Ended, Options, Recorder, Sound, State, Status, Warning};
+use swoomo_recorder::{Camera, DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Ended, Options, Recorder, Sound, State, Status, Warning};
 
 #[derive(Default)]
 pub struct Args {
@@ -25,6 +25,8 @@ pub struct Args {
     /// `Some(None)` is the default microphone.
     pub microphone: Option<Option<String>>,
     pub system: bool,
+    /// R5. `Some(None)` is the first camera.
+    pub camera: Option<Option<String>>,
     pub seconds: Option<f64>,
     pub delay: f64,
     /// Wait for the `begin` command instead of starting after `delay`.
@@ -119,7 +121,13 @@ fn run(a: &Args, server: &Server) -> anyhow::Result<Report> {
         source,
         microphone: a.microphone.clone().map(|m| sound(Input::Microphone(m))),
         system: a.system.then(|| sound(Input::System)),
+        camera: a.camera.clone().map(|c| match c {
+            _ if a.fake => Camera::Fake(swoomo_camera::Fake::from_env().unwrap_or_default()),
+            Some(name) => Camera::Name(name),
+            None => Camera::First,
+        }),
         min_free: DEFAULT_MIN_FREE,
+        max_file: DEFAULT_MAX_FILE,
     })?;
     println!("project: {}", r.project().dir().display());
 
@@ -198,7 +206,14 @@ fn run(a: &Args, server: &Server) -> anyhow::Result<Report> {
         lost: s.dropped,
         ended: ended.into(),
         error,
-        warnings: s.warnings.iter().map(explain).collect(),
+        // What went wrong this time. Missing clicks are normal on some
+        // desktops, and a full disk has ended the recording already.
+        warnings: s
+            .warnings
+            .iter()
+            .filter(|w| !matches!((w, ended), (Warning::NoClicks, _) | (Warning::LowDisk { .. }, "disk_full")))
+            .map(explain)
+            .collect(),
     })
 }
 
@@ -207,6 +222,8 @@ fn explain(w: &Warning) -> String {
     match w {
         Warning::NoSound(t, why) => format!("recording without {}: {why}", track(t)),
         Warning::SoundStopped(t) => format!("the {} stopped sending sound", track(t)),
+        Warning::NoCamera(why) => format!("recording without camera: {why}"),
+        Warning::CameraStopped(why) => format!("{why}. The rest is not affected"),
         Warning::NoClicks => "clicks cannot be recorded here, so zooms will be estimated".into(),
         Warning::LowDisk { free } => format!("only {} MB of disk space left", free / 1_000_000),
     }
@@ -219,6 +236,8 @@ fn describe(s: &Status, dir: &std::path::Path) -> Value {
         State::Paused => "paused",
         State::Finished => "finished",
     };
+    // The newest first, and last what was known from the start.
+    let (known, new): (Vec<_>, Vec<_>) = s.warnings.iter().rev().partition(|w| **w == Warning::NoClicks);
     json!({
         "state": state,
         "seconds": s.recorded_ns as f64 / 1e9,
@@ -226,7 +245,23 @@ fn describe(s: &Status, dir: &std::path::Path) -> Value {
         "lost": s.dropped,
         "microphone": s.microphone,
         "system": s.system,
-        "warnings": s.warnings.iter().map(explain).collect::<Vec<_>>(),
+        "camera": s.camera,
+        "warnings": new.into_iter().chain(known).map(explain).collect::<Vec<_>>(),
         "project": dir.to_string_lossy(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_newest_warning_comes_first_and_missing_clicks_last() {
+        let warnings = vec![Warning::NoClicks, Warning::NoCamera("why".into()), Warning::SoundStopped(Track::Microphone)];
+        let s = Status { state: State::Recording, recorded_ns: 0, pictures: 0, dropped: 0, microphone: None, system: None, camera: None, warnings, ended: None };
+        let v = describe(&s, std::path::Path::new("/p"));
+        let all: Vec<&str> = v["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(all[..2], ["the microphone stopped sending sound", "recording without camera: why"]);
+        assert!(all.len() == 3 && all[2].starts_with("clicks"));
+    }
 }

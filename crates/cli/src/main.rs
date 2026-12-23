@@ -14,7 +14,7 @@ use swoomo_project::{Edit, Project, Rect};
 const HELP: &str = "\
 Swoomo, a screen recorder with smooth zooms
 
-  swoomo sources                 list screens, windows and microphones
+  swoomo sources                 list screens, windows, microphones and cameras
   swoomo record [options]        record until Ctrl+C or `swoomo stop`
       --monitor NAME             a screen (X11; default: the main one)
       --window ID                a window (X11)
@@ -23,6 +23,8 @@ Swoomo, a screen recorder with smooth zooms
       --area X,Y,WIDTH,HEIGHT    part of the screen
       --mic, --mic-name NAME     also record a microphone
       --system                   also record desktop sound
+      --camera, --camera-name NAME
+                                 also record a camera
       --seconds N                stop after N seconds
       --delay N                  wait N seconds first
       --folder PATH, --name TEXT where to save
@@ -39,6 +41,9 @@ Swoomo, a screen recorder with smooth zooms
   swoomo zooms PROJECT           list the automatic zooms
   swoomo recover [PATH]          repair recordings after a crash
   swoomo info PROJECT            show what a project contains
+
+Swoomo is free software under the GNU AGPL, version 3 or later. It comes with
+no warranty.
 ";
 
 fn main() -> ExitCode {
@@ -215,6 +220,8 @@ fn record_args(mut args: lexopt::Parser) -> anyhow::Result<record::Args> {
             Long("mic") => a.microphone = Some(None),
             Long("mic-name") => a.microphone = Some(Some(args.value()?.string()?)),
             Long("system") => a.system = true,
+            Long("camera") => a.camera = Some(None),
+            Long("camera-name") => a.camera = Some(Some(args.value()?.string()?)),
             Long("seconds") => a.seconds = Some(args.value()?.parse()?),
             Long("delay") => a.delay = args.value()?.parse()?,
             Long("armed") => a.armed = true,
@@ -271,6 +278,9 @@ fn sources() -> anyhow::Result<()> {
         }
         Err(e) => println!("microphone  none: {e:#}"),
     }
+    for c in swoomo_camera::list() {
+        println!("camera      {}", c.name);
+    }
     Ok(())
 }
 
@@ -304,8 +314,8 @@ fn info(path: &Path) -> anyhow::Result<()> {
     println!("{:?} of {:?} {:?} through {:?}", r.state, r.source.kind, r.source.name, r.backend);
     for (i, s) in r.sections.iter().enumerate() {
         let length = s.end_ns.map_or("not finished".into(), |e| format!("{:.2} s", (e - s.start_ns) as f64 / 1e9));
-        let sound: Vec<&str> = [&s.microphone, &s.system].into_iter().flatten().map(String::as_str).collect();
-        println!("section {}: {length}, {}x{}, {} {}", i + 1, s.width, s.height, s.screen, sound.join(" "));
+        let others: Vec<&str> = [&s.microphone, &s.system, &s.camera].into_iter().flatten().map(String::as_str).collect();
+        println!("section {}: {length}, {}x{}, {} {}", i + 1, s.width, s.height, s.screen, others.join(" "));
     }
     let events: Vec<_> = p.events()?.collect();
     let clicks = events.iter().filter(|e| matches!(e, swoomo_project::Event::Click { .. })).count();

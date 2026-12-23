@@ -1,6 +1,7 @@
 //! The recording bar's window: where it is, what its buttons do, and the
 //! windows for choosing on the screen. What opens above it is in `panels`.
 
+use crate::eye::Eye;
 use crate::bar::{self, Bar, Now, Out, Panel, Press};
 use crate::desktop::{Check, checks, wants_no_animations};
 use crate::engine::{self, Do, Handle, Shared, Stage, Start, View, lock, on_x11};
@@ -13,6 +14,7 @@ use crate::theme::{self, ACCENT, TEXT, YELLOW};
 use crate::wayland::Region;
 use eframe::egui::{self, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use swoomo_audio::{Audio, Device, Input, Listening};
@@ -23,6 +25,8 @@ use swoomo_control::{Server, config_folder};
 
 /// Until the bar has left the screen, before a still is taken.
 const VANISH: Duration = Duration::from_millis(200);
+/// How long each of several warnings shows.
+const TURN: Duration = Duration::from_secs(5);
 /// How long the pointer rests on a button before its name shows.
 const REST: Duration = Duration::from_millis(350);
 
@@ -75,6 +79,9 @@ pub struct App {
     pub microphones: Shared<Vec<Device>>,
     microphone: Option<Ear>,
     system: Option<Ear>,
+    /// R5. Names of the cameras. `None` until they are known.
+    pub cameras: Shared<Option<Vec<String>>>,
+    pub eye: Option<Eye>,
     too_loud: Option<Instant>,
     waiting: Option<Waiting>,
     /// The button that the keyboard was on before choosing.
@@ -102,6 +109,10 @@ pub struct App {
     /// How many pixels a point had when the margins were last told.
     margins: f32,
     hint: Option<(&'static str, Instant)>,
+    /// How many warnings there are, and when that changed.
+    warned: (usize, Instant),
+    /// Nobody uses the bar, so it does not film or listen.
+    away: bool,
     /// Something to say for a few seconds.
     note: Option<(&'static str, Instant)>,
 }
@@ -110,16 +121,26 @@ pub struct App {
 struct Ear {
     input: Input,
     /// Empty until the sound server answers. Listens as long as it is here.
-    _stream: Shared<Option<Listening>>,
+    stream: Shared<Option<Listening>>,
     level: Shared<(f32, Option<Instant>)>,
+    since: Instant,
 }
 
 impl Ear {
+    /// A microphone is never silent for this long. The sound server has started
+    /// again, or did not answer.
+    const DEAF: Duration = Duration::from_secs(4);
+    const WAKING: Duration = Duration::from_millis(1000);
+
     fn start(input: Input, ctx: egui::Context) -> Self {
         let (stream, level) = (Shared::default(), Shared::<(f32, Option<Instant>)>::default());
         let (owner, l, i) = (Arc::downgrade(&stream), level.clone(), input.clone());
         std::thread::spawn(move || {
+            let (mut first, is_microphone) = (None, i != Input::System);
             let heard = move |peak: f32| {
+                // Many microphones pop as loud as possible when they wake up.
+                let waking = is_microphone && first.get_or_insert_with(Instant::now).elapsed() < Self::WAKING;
+                let peak = if waking { 0.0 } else { peak };
                 let mut l = lock(&l);
                 // Falls slowly, so short sounds can be seen.
                 let now = peak.max(l.0 * 0.75);
@@ -129,18 +150,26 @@ impl Ear {
                 }
                 *l = (now, Some(Instant::now()));
             };
-            let opened = Audio::connect().and_then(|a| a.listen(&i, heard)).ok();
+            let opened = Audio::connect().and_then(|a| a.listen(&i, heard)).inspect_err(|e| eprintln!("no level for {i:?}: {e:#}")).ok();
             if let Some(s) = owner.upgrade() {
                 *lock(&s) = opened;
             }
         });
-        Self { input, _stream: stream, level }
+        Self { input, stream, level, since: Instant::now() }
+    }
+
+    /// Speakers that sleep are silent too, so only a missing stream counts.
+    fn is_deaf(&self) -> bool {
+        lock(&self.level).1.unwrap_or(self.since).elapsed() > Self::DEAF && (self.input != Input::System || lock(&self.stream).is_none())
     }
 
     /// The level now, or `None` when it should not listen.
     fn hear(ear: &mut Option<Self>, want: Option<Input>, ctx: &egui::Context) -> Option<f32> {
-        if ear.as_ref().map(|e| &e.input) != want.as_ref() {
+        if ear.as_ref().map(|e| &e.input) != want.as_ref() || ear.as_ref().is_some_and(Self::is_deaf) {
             *ear = want.map(|i| Self::start(i, ctx.clone()));
+        }
+        if ear.is_some() {
+            ctx.request_repaint_after(Self::DEAF);
         }
         let e = ear.as_ref()?;
         // Devices that are asleep or gone say nothing more.
@@ -287,6 +316,8 @@ impl App {
             microphones: Shared::default(),
             microphone: None,
             system: None,
+            cameras: Shared::default(),
+            eye: None,
             too_loud: None,
             waiting: None,
             focus: None,
@@ -305,6 +336,8 @@ impl App {
             let_go: false,
             margins: 0.0,
             hint: None,
+            warned: (0, Instant::now()),
+            away: false,
             note: None,
         };
         app.restart_shortcuts();
@@ -347,6 +380,14 @@ impl App {
                     ctx.request_repaint();
                 });
             }
+            Panel::Cameras => {
+                let (list, ctx) = (self.cameras.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let found = swoomo_camera::list().into_iter().map(|c| c.name).collect();
+                    *lock(&list) = Some(found);
+                    ctx.request_repaint();
+                });
+            }
             Panel::Settings => {
                 let (list, ctx) = (self.checks.clone(), ctx.clone());
                 *lock(&list) = None;
@@ -362,6 +403,10 @@ impl App {
     pub fn close(&mut self) {
         if self.panel.take().is_some() {
             self.outline.as_ref().inspect(|o| drop(o.hear_presses(false)));
+            // The welcome page came first. Whatever closes it, it was seen.
+            if !lock(&self.me.settings).setup_seen {
+                self.change(|s| s.setup_seen = true);
+            }
         }
         if self.rebind.take().is_some() {
             self.restart_shortcuts();
@@ -397,6 +442,12 @@ impl eframe::App for App {
             raw.events.push(egui::Event::PointerButton { pos: Pos2::ZERO, button, pressed: false, modifiers });
             raw.events.push(egui::Event::PointerGone);
         }
+        // Right after the editor has opened, only the desktop moves windows.
+        let back = |e: &egui::Event| matches!(e, egui::Event::WindowFocused(true) | egui::Event::PointerButton { pressed: true, .. });
+        if raw.events.iter().any(back) {
+            let mut v = lock(&self.me.view);
+            v.away = v.away.filter(|t| t.elapsed() < Duration::from_secs(1));
+        }
         let corner = raw.viewport().outer_rect.map(|r| r.min);
         if self.pulled.is_some() || self.corner == corner {
             return;
@@ -412,11 +463,20 @@ impl eframe::App for App {
     /// Also runs while the window is minimised.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let v = lock(&self.me.view).clone();
-        let away = ctx.input(|i| i.viewport().minimized == Some(true));
+        self.away = v.away.is_some() || ctx.input(|i| i.viewport().minimized == Some(true));
         // The meters go on until the recorder listens itself. When nobody does,
         // some speakers return to long blocks, and up to 2 s would be missing.
-        if !matches!(v.stage, Stage::Opening) && (away || !matches!(v.stage, Stage::Ready)) {
+        if !matches!(v.stage, Stage::Opening) && (self.away || !matches!(v.stage, Stage::Ready)) {
             (self.microphone, self.system) = (None, None);
+        }
+        // The recorder needs the camera for itself, and nobody is filmed while
+        // the bar is away.
+        if self.away || !matches!(v.stage, Stage::Ready) {
+            self.eye = None;
+        }
+        // The shortcut can start a recording while a panel is open.
+        if is_small(&v.stage) {
+            self.close();
         }
         // Closing the window must not end a recording.
         let busy = matches!(v.stage, Stage::Recording { .. } | Stage::Saving);
@@ -430,6 +490,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.me.drawn.fetch_add(1, Relaxed);
         if self.choosing(&ctx) {
             self.shape(&ctx, &[]);
             return;
@@ -449,9 +510,11 @@ impl eframe::App for App {
             self.pressed(p, at, &ctx, &v);
         }
         let above = self.above(&ctx, &v, r);
+        let mirror = self.mirror(&ctx, r);
         let mut parts = vec![(r, 16.0)];
         parts.extend(hint.map(|h| (h, 8.0)));
         parts.extend(above.map(|a| (a, 14.0)));
+        parts.extend(mirror.map(|m| (m, 14.0)));
         self.shape(&ctx, &parts);
     }
 }
@@ -612,12 +675,14 @@ impl App {
         let ctx = ui.ctx().clone();
         let s = lock(&self.me.settings).clone();
         // Nothing listens before the user has seen the welcome page.
-        let on = s.setup_seen && matches!(lock(&self.me.view).stage, Stage::Ready);
+        let on = s.setup_seen && !self.away && matches!(lock(&self.me.view).stage, Stage::Ready);
         let microphone = Ear::hear(&mut self.microphone, (on && s.microphone).then(|| Input::Microphone(s.microphone_id.clone())), &ctx);
         let system = Ear::hear(&mut self.system, (on && s.system).then_some(Input::System), &ctx);
         if microphone.is_some_and(|l| l >= 0.99) {
             self.too_loud = Some(Instant::now());
         }
+        let film = (on && s.camera).then(|| s.camera_name.clone().map_or(swoomo_camera::Choice::First, swoomo_camera::Choice::Name));
+        Eye::look(&mut self.eye, film, &ctx);
         if s.source == Source::Window && self.x11 {
             self.look_for_windows(&ctx);
         }
@@ -633,6 +698,7 @@ impl App {
             picked: picked.as_deref(),
             microphone: s.microphone.then(|| microphone.unwrap_or(0.0)),
             system: s.system.then(|| system.unwrap_or(0.0)),
+            camera: s.camera,
             countdown: s.countdown,
             open: self.panel,
             keys,
@@ -644,7 +710,7 @@ impl App {
         let how = self.how_to_stop(v.hidden);
         let now = match v.stage {
             Stage::Countdown(left) => Now::Countdown(left, v.countdown as f32, &how),
-            Stage::Recording { paused } => Now::Recording { seconds: v.seconds, paused, microphone: v.microphone, system: v.system, sure: self.sure },
+            Stage::Recording { paused } => Now::Recording { seconds: v.seconds, paused, microphone: v.microphone, system: v.system, camera: v.camera, sure: self.sure },
             Stage::Saving => Now::Saving,
             _ => Now::Opening(if self.x11 { "Opening the screen and sound…" } else { "Your desktop may ask what to share." }),
         };
@@ -666,8 +732,14 @@ impl App {
     /// The name of the button under the pointer, or something to know.
     fn hint(&mut self, ui: &mut Ui, r: Rect, out: &Out, v: &View) -> Option<Rect> {
         let recent = |t: &Instant| t.elapsed() < Duration::from_secs(4);
-        if let Some(w) = v.warnings.first().filter(|_| matches!(v.stage, Stage::Recording { .. })) {
-            return Some(bar::pill(ui, r, r.center().x, w, YELLOW));
+        if matches!(v.stage, Stage::Recording { .. }) && !v.warnings.is_empty() {
+            // Only one line fits, so they take turns. The newest comes first.
+            let n = v.warnings.len();
+            if self.warned.0 != n {
+                self.warned = (n, Instant::now());
+            }
+            let turn = self.warned.1.elapsed().as_secs() / TURN.as_secs();
+            return Some(bar::pill(ui, r, r.center().x, &v.warnings[turn as usize % n], YELLOW));
         }
         let to_know = match (&self.note, &self.too_loud) {
             (Some((n, t)), _) if recent(t) => Some((*n, TEXT, r.left() + 200.0)),
@@ -702,6 +774,7 @@ impl App {
         match p {
             Press::Source(kind) => self.choose(kind, ctx),
             Press::Microphone => self.change(|s| s.microphone = !s.microphone),
+            Press::Camera => self.change(|s| s.camera = !s.camera),
             Press::System => self.change(|s| s.system = !s.system),
             Press::Open(p) if self.panel == Some(p) => self.close(),
             Press::Open(p) => {

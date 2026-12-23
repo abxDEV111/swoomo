@@ -1,8 +1,8 @@
 //! Encodes one section's pictures and writes them in order.
 
+use crate::disk::{LateFile, Later};
 use anyhow::{Context, anyhow};
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -68,8 +68,11 @@ pub struct Video {
     pub height: u32,
     codecs: Codecs,
     path: PathBuf,
-    file: Option<MkvWriter>,
+    file: Option<LateFile<MkvWriter>>,
+    later: Later,
     last: i64,
+    /// Size of the file.
+    pub bytes: u64,
 }
 
 /// An H.264 encoder that is ready to go.
@@ -93,6 +96,7 @@ impl Spare {
 impl Video {
     /// Uses JPEG when given its threads, otherwise H.264.
     pub fn new(
+        later: Later,
         path: PathBuf,
         start: i64,
         first: &Frame,
@@ -104,7 +108,7 @@ impl Video {
             (None, Some(s)) if s.fits(first) => Codecs::H264(Box::new(s.encoder)),
             (None, _) => Codecs::H264(Box::new(Spare::new(first)?.encoder)),
         };
-        Ok(Self { start, width: first.width, height: first.height, codecs, path, file: None, last: -TICK_NS })
+        Ok(Self { start, width: first.width, height: first.height, codecs, path, file: None, later, last: -TICK_NS, bytes: 0 })
     }
 
     pub fn is_jpeg(&self) -> bool {
@@ -120,7 +124,8 @@ impl Video {
             let (data, key) = e.encode(&picture(&f), t)?;
             drop(f);
             let private = e.private().to_vec();
-            return self.write(Codec::H264, &private, &Packet { t, key, data });
+            self.write(Codec::H264, &private, Packet { t, key, data });
+            return Ok(());
         }
         if let Codecs::Jpeg { pool, sent, .. } = &mut self.codecs {
             pool.jobs.send((*sent, t, f)).map_err(|_| anyhow!("the JPEG threads stopped"))?;
@@ -136,7 +141,7 @@ impl Video {
             if let Some(e) = early.remove(written) {
                 *written += 1;
                 let data = e.data?;
-                self.write(Codec::Jpeg, &[], &Packet { t: e.t, key: true, data })?;
+                self.write(Codec::Jpeg, &[], Packet { t: e.t, key: true, data });
                 continue;
             }
             if written == sent {
@@ -154,26 +159,29 @@ impl Video {
         }
     }
 
-    fn write(&mut self, codec: Codec, private: &[u8], p: &Packet) -> anyhow::Result<()> {
+    fn write(&mut self, codec: Codec, private: &[u8], p: Packet) {
         let file = match &mut self.file {
             Some(f) => f,
-            None => self.file.insert(MkvWriter::create(&self.path, codec, private, self.width, self.height)?),
+            None => {
+                let (path, private, width, height) = (self.path.clone(), private.to_vec(), self.width, self.height);
+                let make = move || MkvWriter::create(&path, codec, &private, width, height);
+                self.file.insert(self.later.create(make, MkvWriter::sync_handle))
+            }
         };
-        file.write(p)
+        self.bytes += p.data.len() as u64;
+        file.run(p.data.len(), move |f| f.write(&p));
     }
 
-    pub fn sync_handle(&self) -> Option<File> {
-        self.file.as_ref()?.sync_handle().ok()
-    }
-
-    /// Returns the file, which still has to reach the disk, and the JPEG
-    /// threads, if any, for the next section.
-    pub fn finish(mut self, end: i64) -> anyhow::Result<(Option<File>, Option<JpegPool>)> {
+    /// Returns the JPEG threads, if any, for the next section.
+    pub fn finish(mut self, end: i64) -> anyhow::Result<Option<JpegPool>> {
         self.collect(true)?;
-        let file = self.file.take().map(|f| f.finish(end - self.start)).transpose()?;
+        if let Some(f) = self.file.take() {
+            let length = end - self.start;
+            f.finish(move |f| f.finish(length));
+        }
         Ok(match self.codecs {
-            Codecs::H264(_) => (file, None),
-            Codecs::Jpeg { pool, .. } => (file, Some(pool)),
+            Codecs::H264(_) => None,
+            Codecs::Jpeg { pool, .. } => Some(pool),
         })
     }
 }

@@ -6,8 +6,8 @@ use crate::theme::{ACCENT, BG, DIM, GREEN, HOVER, Icon, LINE, PANEL, RAISED, RED
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 pub const HEIGHT: f32 = 52.0;
-pub const SIZE: Vec2 = vec2(898.0, HEIGHT);
-pub const SMALL: Vec2 = vec2(404.0, HEIGHT);
+pub const SIZE: Vec2 = vec2(1004.0, HEIGHT);
+pub const SMALL: Vec2 = vec2(430.0, HEIGHT);
 /// See-through room around the bar, for its shadow.
 pub const MARGIN: f32 = 26.0;
 /// The same above it, where hints show.
@@ -30,6 +30,7 @@ pub enum Panel {
     /// Which window or screen, from a list.
     Source,
     Microphones,
+    Cameras,
     Countdown,
     Recent,
     Settings,
@@ -39,6 +40,7 @@ pub enum Panel {
 pub enum Press {
     Source(Source),
     Microphone,
+    Camera,
     System,
     Open(Panel),
     Record,
@@ -71,6 +73,7 @@ pub struct Bar<'a> {
     /// The levels, or `None` when switched off.
     pub microphone: Option<f32>,
     pub system: Option<f32>,
+    pub camera: bool,
     /// In seconds.
     pub countdown: u32,
     pub open: Option<Panel>,
@@ -199,25 +202,30 @@ impl<'a> Row<'a> {
 
     /// Microphone or computer sound: picture, name and live level.
     fn sound(&mut self, r: Rect, i: Icon, name: &str, off: &str, level: Option<f32>, press: Press) {
+        self.switch(r, i, name, if level.is_some() { name } else { off }, level.is_some(), press);
+        if let Some(l) = level {
+            bars(self.ui.painter(), pos2(r.right() - 20.0, r.center().y), l);
+        }
+    }
+
+    /// Something that is recorded or not. The picture is crossed out when not.
+    fn switch(&mut self, r: Rect, i: Icon, name: &str, text: &str, on: bool, press: Press) {
         let b = self.ui.interact(r, self.ui.scope_id().with(name), Sense::click());
-        named(&b, name, Some(level.is_some()));
+        named(&b, name, Some(on));
         let over = self.ui.ctx().animate_bool(b.id, b.hovered());
         let fill = if b.is_pointer_button_down_on() { LINE } else { HOVER }.gamma_multiply(over);
         let p = self.ui.painter();
         p.rect_filled(r, 9.0, fill);
-        let color = if level.is_some() { TEXT } else { DIM };
+        let color = if on { TEXT } else { DIM };
         let c = pos2(r.left() + 18.0, r.center().y);
         icon(p, i, c, 17.0, color);
-        if level.is_none() {
+        if !on {
             let d = vec2(7.5, -7.5);
             let behind = PANEL.lerp_to_gamma(HOVER, over);
             p.line_segment([c - d + vec2(1.4, 1.4), c + d + vec2(1.4, 1.4)], Stroke::new(2.6, behind));
             p.line_segment([c - d, c + d], Stroke::new(1.5, color));
         }
-        p.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, if level.is_some() { name } else { off }, FontId::proportional(13.0), color);
-        if let Some(l) = level {
-            bars(p, pos2(r.right() - 20.0, r.center().y), l);
-        }
+        p.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
         focus_ring(self.ui, &b, 9);
         if b.clicked() {
             self.out.press = Some((press, r));
@@ -274,6 +282,13 @@ pub fn bar(ui: &mut Ui, r: Rect, b: &Bar) -> Out {
     let (more, color) = row.button(r, "Choose a microphone", open(Panel::Microphones), Press::Open(Panel::Microphones));
     icon(row.ui.painter(), Icon::Down, r.center(), 12.0, color);
     row.hint(&more, "Choose a microphone");
+    row.x += 2.0;
+    let r = row.next(80.0);
+    row.switch(r, Icon::Camera, "Camera", if b.camera { "Cam" } else { "Cam off" }, b.camera, Press::Camera);
+    let r = row.next(24.0);
+    let (more, color) = row.button(r, "Choose a camera", open(Panel::Cameras), Press::Open(Panel::Cameras));
+    icon(row.ui.painter(), Icon::Down, r.center(), 12.0, color);
+    row.hint(&more, "Choose a camera");
     row.x += 2.0;
     let r = row.next(112.0);
     row.sound(r, Icon::Speaker, "Sound", "Sound off", b.system, Press::System);
@@ -356,6 +371,7 @@ pub enum Now<'a> {
         paused: bool,
         microphone: Option<f32>,
         system: Option<f32>,
+        camera: Option<bool>,
         /// Asks whether to delete it.
         sure: bool,
     },
@@ -393,7 +409,7 @@ pub fn small(ui: &mut Ui, r: Rect, now: &Now) -> Out {
             let (_, color) = row.button(r, "Keep", None, Press::Keep);
             row.ui.painter().text(r.center(), Align2::CENTER_CENTER, "Keep", FontId::proportional(13.0), color.lerp_to_gamma(TEXT, 0.7));
         }
-        Now::Recording { seconds, paused, microphone, system, .. } => {
+        Now::Recording { seconds, paused, microphone, system, camera, .. } => {
             let c = pos2(row.x + 14.0, y);
             let p = row.ui.painter();
             if paused {
@@ -414,6 +430,9 @@ pub fn small(ui: &mut Ui, r: Rect, now: &Now) -> Out {
                     bars(row.ui.painter(), pos2(row.x + 34.0, y), l);
                     row.x += 50.0;
                 }
+            }
+            if let Some(works) = camera {
+                icon(row.ui.painter(), Icon::Camera, pos2(row.x + 11.0, y), 14.0, if works { DIM } else { RED });
             }
             row.x = r.right() - 8.0 - 80.0 - 6.0 - 2.0 * (BUTTON - 2.0);
             let (i, hint) = if paused { (Icon::Play, "Resume") } else { (Icon::Pause, "Pause") };

@@ -82,6 +82,7 @@ pub enum Icon {
     Area,
     Microphone,
     Speaker,
+    Camera,
     Gear,
     Close,
     Pause,
@@ -139,6 +140,10 @@ pub fn icon(p: &Painter, i: Icon, c: Pos2, s: f32, color: Color32) {
             });
             p.add(egui::Shape::line(arc.collect(), line));
             p.line_segment([at(0.0, 5.3), at(0.0, 8.2)], line);
+        }
+        Icon::Camera => {
+            p.rect_stroke(rect(-8.8, -5.5, 3.2, 5.5), round(2.6), line, StrokeKind::Middle);
+            p.add(egui::Shape::closed_line(vec![at(3.4, -1.4), at(8.6, -4.6), at(8.6, 4.6), at(3.4, 1.4)], line));
         }
         Icon::Speaker => {
             let body = [(-8.0, -2.5), (-5.0, -2.5), (-1.0, -6.5), (-1.0, 6.5), (-5.0, 2.5), (-8.0, 2.5)];
@@ -262,6 +267,24 @@ pub fn named(r: &Response, text: &str, on: Option<bool>) {
         Some(v) => egui::WidgetInfo::selected(egui::Role::Button, true, v, text),
         None => egui::WidgetInfo::labeled(egui::Role::Button, true, text),
     });
+}
+
+/// Where something that is pulled belongs now, if it was at `at` when it was
+/// taken. The mouse keeps hold of the same spot on it. None until the mouse
+/// has really moved, because a press alone must not change anything.
+pub fn pulled(r: &Response, at: Pos2) -> Option<Pos2> {
+    let (now, from) = r.ctx.input(|i| (i.pointer.interact_pos(), i.pointer.press_origin()));
+    let (now, from) = (now?, from?);
+    let id = r.id.with("hold");
+    if r.drag_started() {
+        r.ctx.data_mut(|d| d.insert_temp(id, (from - at, false)));
+    }
+    let (hold, moved): (Vec2, bool) = r.ctx.data(|d| d.get_temp(id)).filter(|_| r.dragged())?;
+    if !moved && now.distance(from) < 3.0 {
+        return None;
+    }
+    r.ctx.data_mut(|d| d.insert_temp(id, (hold, true)));
+    Some(now - hold)
 }
 
 pub fn focus_ring(ui: &Ui, r: &Response, radius: u8) {

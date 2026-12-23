@@ -6,6 +6,7 @@
 //! preview and the exported file match on every computer.
 
 mod cpu;
+mod film;
 mod gpu;
 mod taps;
 
@@ -14,7 +15,7 @@ pub use gpu::Gpu;
 
 use anyhow::ensure;
 use std::sync::Arc;
-use swoomo_media::Frame;
+use swoomo_media::{Frame, Image};
 
 /// A rectangle with fractions of pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -63,6 +64,31 @@ pub struct Scene {
     /// Around clicks, below the pointer. At most `MOST_RINGS` are drawn.
     pub rings: Vec<Ring>,
     pub cursor: Option<CursorAt>,
+    /// L6. Above everything else. Zooms do not move it.
+    pub camera: Option<CameraAt>,
+}
+
+/// The camera's picture and whether it is new since the last call.
+pub type FilmOf<'a> = Option<(&'a Image, bool)>;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraAt {
+    /// Its place in the output, in pixels.
+    pub area: Area,
+    /// The part of the camera's picture that shows, from 0.0 to 1.0.
+    pub source: Area,
+    pub corner: f32,
+    pub shadow: Shadow,
+    pub mirror: bool,
+    /// 0.0 to 1.0.
+    pub alpha: f32,
+}
+
+impl CameraAt {
+    /// How many rows of the whole camera picture can be seen at this size.
+    pub fn rows(&self) -> u32 {
+        (self.area.height / self.source.height.max(0.01)).ceil() as u32
+    }
 }
 
 pub const MOST_RINGS: usize = 8;
@@ -182,10 +208,11 @@ impl Renderer {
 
     /// Starts one frame. `changed` tells whether the recording's picture is
     /// new since the last call; most are not, and sending it takes time.
-    pub fn draw(&mut self, scene: &Scene, recording: &Frame, changed: bool) -> anyhow::Result<()> {
+    /// The camera only shows if both the scene and `film` have it.
+    pub fn draw(&mut self, scene: &Scene, recording: &Frame, changed: bool, film: FilmOf) -> anyhow::Result<()> {
         match self {
-            Self::Gpu(g) => g.draw(scene, recording, changed),
-            Self::Cpu(c) => c.draw(scene, recording, changed),
+            Self::Gpu(g) => g.draw(scene, recording, changed, film),
+            Self::Cpu(c) => c.draw(scene, recording, changed, film),
         }
     }
 
@@ -220,6 +247,10 @@ fn check(scene: &Scene, recording: &Frame, cursors: usize) -> anyhow::Result<()>
     let (width, height) = recording.size();
     ensure!(width <= LARGEST && height <= LARGEST, "the recording is too large");
     ensure!(scene.cursor.is_none_or(|c| c.image < cursors && c.scale > 0.0 && c.trail.0.is_finite() && c.trail.1.is_finite()), "unknown cursor image");
+    if let Some(c) = &scene.camera {
+        let inside = c.source.x >= 0.0 && c.source.y >= 0.0 && c.source.x + c.source.width <= 1.001 && c.source.y + c.source.height <= 1.001;
+        ensure!(c.area.is_valid() && c.source.is_valid() && inside && c.corner.is_finite() && c.alpha.is_finite(), "the camera has no place");
+    }
     Ok(())
 }
 

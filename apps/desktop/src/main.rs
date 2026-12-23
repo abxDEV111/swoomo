@@ -5,6 +5,7 @@ mod bar;
 mod desktop;
 mod editor;
 mod engine;
+mod eye;
 mod panels;
 mod picker;
 mod recent;
@@ -37,6 +38,8 @@ struct Args {
     fake: bool,
     /// Opens a finished recording. Used when the app restarts itself.
     done: Option<PathBuf>,
+    /// What to say about that recording, or what went wrong.
+    note: Option<String>,
     /// Opens the editor instead of the bar.
     edit: Option<PathBuf>,
 }
@@ -49,6 +52,7 @@ fn args() -> Result<Args, String> {
             Some("--record") => a.record = true,
             Some("--fake") => a.fake = true,
             Some("--done") => a.done = Some(all.next().ok_or("--done needs a project")?.into()),
+            Some("--note") => a.note = all.next().map(|n| n.to_string_lossy().into_owned()),
             Some("--edit") => a.edit = Some(all.next().ok_or("--edit needs a recording\n")?.into()),
             Some("--version") => {
                 println!("swoomo-app {}", env!("CARGO_PKG_VERSION"));
@@ -116,6 +120,9 @@ fn needs_card(cc: &eframe::CreationContext) -> Result<(), Box<dyn std::error::Er
 
 fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
     let name = project.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    // Pictures that wait in a queue come later than their sound.
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    wgpu_options.surface.desired_maximum_frame_latency = Some(1);
     let options = eframe::NativeOptions {
         renderer: if gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         viewport: egui::ViewportBuilder::default()
@@ -126,6 +133,7 @@ fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
             .with_min_inner_size(editor::LEAST_SIZE),
         centered: true,
         persist_window: false,
+        wgpu_options,
         ..Default::default()
     };
     eframe::run_native(
@@ -162,7 +170,7 @@ fn run(a: Args, server: Server, gl: bool) -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
-    let start = engine::Start { fake: a.fake, record: a.record, done: a.done };
+    let start = engine::Start { fake: a.fake, record: a.record, done: a.done, note: a.note };
     eframe::run_native(
         "swoomo",
         options,

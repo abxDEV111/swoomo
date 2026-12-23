@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the packages in target/package/: an AppImage and a .deb. The programs
+# Builds the packages in target/package/: an AppImage, a .deb and the source.
+# The AGPL asks for the source beside every package that is given away. The programs
 # need only glibc 2.17 (CentOS 7), whatever this PC runs.
 # Needs mksquashfs and dpkg-deb. Run scripts/build-ffmpeg.sh once before.
 set -euo pipefail
@@ -48,13 +49,21 @@ install -m644 packaging/swoomo.svg $tree/usr/share/icons/hicolor/scalable/apps/
 # Not active: udev reads it only after the user copies it to /etc.
 install -m644 packaging/70-swoomo-clicks.rules $tree/usr/share/swoomo/
 {
-  echo "Swoomo is licensed under MIT OR Apache-2.0."
-  echo; echo "swoomo-ffmpeg is FFmpeg 9.1, unchanged, under the LGPL 2.1 or later, built by"
-  echo "scripts/build-ffmpeg.sh. Its source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"
+  echo "Swoomo $version, Copyright (c) 2026 The Swoomo contributors."
+  echo "Licensed under the GNU AGPL, version 3 or later. The text is at the end."
+  echo "Its source, with that of FFmpeg, x264 and OpenH264, is in"
+  echo "swoomo-$version-source.tar.xz, offered at the same place as this package."
+  echo; echo "swoomo-ffmpeg is FFmpeg 9.1 with x264, both unchanged, built by"
+  echo "scripts/build-ffmpeg.sh. Together they are under the GPL, version 2 or later."
+  echo "FFmpeg's own licence is the LGPL 2.1 or later."
   echo; echo "OpenH264 2.7.0:"; tar xOf .deps/src/openh264.tar.gz --wildcards '*/LICENSE'
+  echo; echo "x264 (Copyright (C) 2003-2025 x264 project):"; tar xOf .deps/src/x264.tar.gz --wildcards 'x264-*/COPYING'
   echo; echo "FFmpeg:"; tar xOf .deps/src/ffmpeg.tar.xz --wildcards '*/COPYING.LGPLv2.1'
   echo; echo "Inter, the typeface inside swoomo-app:"; cat apps/desktop/assets/Inter-OFL.txt
+  echo; echo "The Rust packages inside the programs: see rust-packages.txt beside this file."
+  echo; echo "Swoomo:"; cat LICENSE
 } >$tree/usr/share/doc/swoomo/copyright
+scripts/licences.py >$tree/usr/share/doc/swoomo/rust-packages.txt
 
 for f in $lib/*; do
   new=$(objdump -T "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
@@ -100,5 +109,16 @@ X
   dpkg-deb -Zxz --root-owner-group --build $dir "$out/swoomo_${version}_amd64.deb" >/dev/null
   rm -r $dir
 }
-appimage & a=$!; deb & d=$!; wait $a; wait $d
-ls -lh $out/*.AppImage $out/*.deb | awk '{print $5, $9}'
+# Our files as they are now, and the exact archives that build-ffmpeg.sh used.
+# The Rust packages are named in Cargo.lock, and cargo fetches them.
+source_archive() {
+  local dir=$out/swoomo-$version
+  [ -z "$(git status --porcelain)" ] || echo "NOTE: not everything is committed. Commit first before you publish these." >&2
+  mkdir -p $dir/third-party
+  git ls-files -z | while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done | tar c --null -T - | tar x -C $dir
+  cp .deps/src/{ffmpeg.tar.xz,x264.tar.gz,openh264.tar.gz,nvcodec.tar.gz} $dir/third-party/
+  tar c --owner=0 --group=0 -C $out swoomo-$version | xz -T0 -6 >$out/swoomo-$version-source.tar.xz
+  rm -r $dir
+}
+appimage & a=$!; deb & d=$!; source_archive & s=$!; wait $a; wait $d; wait $s
+ls -lh $out/*.AppImage $out/*.deb $out/*-source.tar.xz | awk '{print $5, $9}'

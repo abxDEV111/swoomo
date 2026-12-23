@@ -7,6 +7,8 @@
 # Usage: scripts/x11-box.sh <command> [arguments]
 # With SCREENS=2 there are two of them, side by side.
 set -euo pipefail
+# Programs in here still see this computer's own camera. Never use it.
+export SWOOMO_FAKE_CAMERA=${SWOOMO_FAKE_CAMERA:-1}
 if [ "${SCREENS:-1}" = 2 ]; then
   image=swoomo-test-two:2
   docker image inspect $image >/dev/null 2>&1 || docker build -q -t $image - >/dev/null <<'D'

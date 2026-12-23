@@ -105,7 +105,7 @@ impl App {
             }
         }
         let first = !lock(&self.me.settings).setup_seen;
-        if (escape || closed) && !first {
+        if escape || closed {
             if self.panel.is_some() { self.close() } else { lock(&self.me.view).error = None }
         }
         // A click anywhere else closes a panel, but not a message.
@@ -149,7 +149,7 @@ impl App {
         if let Some(p) = panel {
             wide = match p {
                 Panel::Countdown => 260.0,
-                Panel::Microphones | Panel::Source => 360.0,
+                Panel::Microphones | Panel::Cameras | Panel::Source => 360.0,
                 Panel::Recent => 420.0,
                 Panel::Settings => 460.0,
             };
@@ -166,6 +166,7 @@ impl App {
         match (panel, &v.stage) {
             (Some(Panel::Source), _) => self.sources(ui),
             (Some(Panel::Microphones), _) => self.pick_microphone(ui),
+            (Some(Panel::Cameras), _) => self.pick_camera(ui),
             (Some(Panel::Countdown), _) => self.pick_countdown(ui),
             (Some(Panel::Recent), _) => self.show_recent(ui),
             (Some(Panel::Settings), _) => self.setup(ui),
@@ -232,6 +233,37 @@ impl App {
         }
     }
 
+    /// R5.
+    fn pick_camera(&mut self, ui: &mut Ui) {
+        title(ui, "Camera");
+        let Some(list) = lock(&self.cameras).clone() else { return waiting(ui, "Looking…") };
+        let (on, now) = {
+            let s = lock(&self.me.settings);
+            (s.camera, s.camera_name.clone())
+        };
+        if list.is_empty() {
+            ui.label(dim("No camera was found. Plug one in, then open this list again."));
+        }
+        let mut picked = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, name) in list.iter().enumerate() {
+                let this = now.as_ref().map_or(i == 0, |n| n == name);
+                if choice(ui, name, on && this).clicked() {
+                    // The first one stays the first, whatever is plugged in.
+                    picked = Some((true, (i > 0).then(|| name.clone())));
+                }
+            }
+            if choice(ui, "No camera", !on).clicked() {
+                picked = Some((false, now.clone()));
+            }
+        });
+        if let Some(p) = picked {
+            self.change(|s| (s.camera, s.camera_name) = p);
+            self.close();
+        }
+    }
+
     fn pick_countdown(&mut self, ui: &mut Ui) {
         title(ui, "Countdown");
         let before = lock(&self.me.settings).countdown;
@@ -286,7 +318,6 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if primary(ui, "Get started").clicked() {
                     self.close();
-                    self.change(|s| s.setup_seen = true);
                 }
             });
             return;

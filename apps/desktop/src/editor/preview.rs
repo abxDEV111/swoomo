@@ -5,7 +5,7 @@ use crate::engine::lock;
 use eframe::egui;
 use eframe::wgpu;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use swoomo_export::{Look, Movie};
+use swoomo_export::{Look, Movie, Shot};
 use swoomo_motion::Zoom;
 use swoomo_project::{Edit, Project};
 use swoomo_render::{Cpu, Format, Gpu};
@@ -41,6 +41,8 @@ pub struct Drawn {
     /// The moment it shows.
     pub t: i64,
     pub picture: Picture,
+    /// The camera's small box, in parts of the picture.
+    pub small: Option<egui::Rect>,
 }
 
 #[derive(Default)]
@@ -140,7 +142,13 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
         // Otherwise any trouble with the card would end the program.
         let f = failure.clone();
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
-            lock(&f).get_or_insert_with(|| e.to_string());
+            let text = e.to_string();
+            // The window waited too long for a very busy card, and tries again
+            // with its next picture. That is no reason to stop using the card.
+            if text.contains("Surface::configure") {
+                return eprintln!("the graphics card is very busy");
+            }
+            lock(&f).get_or_insert(text);
         }));
     }
     let mut player = movie.player();
@@ -149,7 +157,7 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
     let mut drawer: Option<Drawer> = None;
     let mut number = 0;
     // Whether the drawer still needs the current picture.
-    let mut fresh = true;
+    let (mut fresh, mut film_fresh) = (true, true);
     // Still on the way to this moment.
     let mut going: Option<Want> = None;
     loop {
@@ -169,11 +177,12 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
                 s = shared.1.wait(s).unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let new_look = look.is_none() || done.as_ref().is_none_or(|d| d.edit != want.edit);
-        if new_look {
+        // The look before, until its pointers are compared.
+        let mut old = None;
+        if look.is_none() || done.as_ref().is_none_or(|d| d.edit != want.edit) {
             let l = Look::new(movie, &want.edit)?;
             lock(&shared.0).zooms = Arc::new(l.zooms().to_vec());
-            look = Some(l);
+            old = look.replace(l);
         }
         let look = look.as_ref().expect("made above");
         if lock(&failure).is_some() && card.take().is_some() {
@@ -192,15 +201,18 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
                 }
                 None => Drawer::Cpu(Cpu::new(size.0, size.1, Format::Bgrx, cursors)?),
             });
-            fresh = true;
-        } else if new_look {
+            (fresh, film_fresh) = (true, true);
+        } else if old.is_some_and(|o: Look| !o.same_cursors(look, size)) {
             match drawer.as_mut().expect("made above") {
                 Drawer::Card(g, _) => g.set_cursors(look.cursors(size)),
                 Drawer::Cpu(c) => c.set_cursors(look.cursors(size)),
             }
         }
-        let (frame, new, there) = player.approach(look.cuts().recording(want.t), STEPS)?;
+        let scene = look.scene(want.t, size);
+        let Shot { screen: frame, new, film, there } = player.approach(look, want.t, &scene, STEPS)?;
         fresh |= new;
+        film_fresh |= film.is_some_and(|f| f.1);
+        let film = film.map(|f| (f.0, film_fresh));
         let first = going.as_ref() != Some(&want);
         going = (!there).then(|| want.clone());
         done = Some(want.clone());
@@ -209,12 +221,11 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
         if !there && !first {
             continue;
         }
-        let scene = look.scene(want.t, size);
         let picture = match drawer.as_mut().expect("made above") {
             Drawer::Card(g, set) => {
                 let latest = if new_size { usize::MAX } else { latest };
                 let free = (0..3).find(|i| *i != showing && *i != latest).unwrap_or(0);
-                if let Err(e) = g.show(&scene, frame, fresh, &set[free]) {
+                if let Err(e) = g.show(&scene, frame, fresh, film, &set[free]) {
                     lock(&failure).get_or_insert(format!("{e:#}"));
                     (done, going) = (None, None);
                     continue;
@@ -222,16 +233,17 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
                 Picture::Card(set.clone(), free)
             }
             Drawer::Cpu(c) => {
-                c.draw(&scene, frame, fresh)?;
+                c.draw(&scene, frame, fresh, film)?;
                 let mut out = vec![];
                 c.take(&mut out)?;
                 let pixels = out.as_chunks::<4>().0.iter().map(|p| egui::Color32::from_rgb(p[2], p[1], p[0])).collect();
                 Picture::Pixels(Arc::new(egui::ColorImage::new([size.0 as usize, size.1 as usize], pixels)))
             }
         };
-        fresh = false;
+        let small = look.small_box(want.t).map(|a| egui::Rect::from_min_size(egui::pos2(a.x, a.y), egui::vec2(a.width, a.height)));
+        (fresh, film_fresh) = (false, film_fresh && film.is_none());
         number += 1;
-        lock(&shared.0).picture = Some(Drawn { number, t: want.t, picture });
+        lock(&shared.0).picture = Some(Drawn { number, t: want.t, picture, small });
         ctx.request_repaint();
     }
 }

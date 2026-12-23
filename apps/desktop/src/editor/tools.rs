@@ -1,6 +1,7 @@
 //! The row of tools above the timeline, and the keys for all of them.
 
 use super::Editor;
+use super::camera::VIEWS;
 use super::crop::Cropping;
 use super::timeline::{Chosen, clock};
 use crate::theme::{self, BG, DIM, Icon, LINE, PANEL, dim, icon_button, tool};
@@ -15,17 +16,18 @@ const SECOND: i64 = 1_000_000_000;
 const SPEEDS: [f32; 9] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0];
 
 /// For the list of keys.
-const KEYS: [(&str, &str); 18] = [
+const KEYS: [(&str, &str); 19] = [
     ("Space or K", "Play and pause"),
     ("← and →", "One second back and on"),
     (", and .", "One picture back and on"),
-    ("↑ and ↓", "The cut or marker before and after"),
+    ("↑ and ↓", "The cut, marker or camera view before and after"),
     ("Home and End", "Start and end"),
     ("C", "Cut at the white line"),
     ("S", "Scissors: cut where you click"),
-    ("X or Delete", "Delete the segment or marker"),
+    ("X or Delete", "Delete the segment, marker or camera view"),
     ("[ and ]", "Segment slower and faster"),
     ("M", "Set or remove a marker at the white line"),
+    ("1, 2, 3 and 4", "Camera: small box, alone, side by side, screen only"),
     ("+ and −", "See the timeline closer and wider"),
     ("F", "See the whole timeline"),
     ("Mouse wheel", "Move along the timeline, with Ctrl closer"),
@@ -64,6 +66,12 @@ impl Editor {
             }
             return;
         }
+        if let Some(Chosen::View(i)) = self.timeline.chosen.take_if(|c| matches!(c, Chosen::View(_))) {
+            if self.edit.camera.views.len() == 1 {
+                self.message = Some("This is the only camera view. Press 4 at the start to show only the screen.".into());
+            }
+            return self.edit.camera.remove(i);
+        }
         let Some((i, mut c)) = self.meant() else { return };
         if c.remove(i) {
             self.timeline.chosen = None;
@@ -86,7 +94,7 @@ impl Editor {
     /// Sets a marker at the white line, or takes away the one there.
     fn marker(&mut self, name_it: bool) {
         let Some(o) = &mut self.open else { return };
-        let t = o.cuts.recording(o.transport.now().min(o.cuts.length() - 1));
+        let t = o.at();
         let all = &mut self.edit.markers;
         if let Some(i) = all.iter().position(|m| (m.t - t).abs() < FRAME) {
             all.remove(i);
@@ -122,6 +130,8 @@ impl Editor {
         let Some(o) = &self.open else { return };
         let (now, c) = (o.transport.now(), &o.cuts);
         let all = (0..c.clips().len()).map(|i| c.place(i).end).chain([0]).chain(self.edit.markers.iter().filter_map(|m| c.video(m.t)));
+        let views = self.edit.camera.views.iter().filter(|_| o.movie.has_camera()).filter_map(|v| c.video(v.start));
+        let all = all.chain(views);
         let to = if back { all.filter(|t| *t < now - 1_000_000).max() } else { all.filter(|t| *t > now + 1_000_000).min() };
         if let Some(t) = to {
             self.jump(t);
@@ -183,6 +193,15 @@ impl Editor {
         if pressed(Key::M) {
             self.marker(false);
         }
+        // L5. From the white line on.
+        for (key, (view, ..)) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(VIEWS) {
+            if pressed(key)
+                && let Some(o) = self.open.as_ref().filter(|o| o.movie.has_camera())
+            {
+                self.edit.camera.show(o.at(), view);
+                self.timeline.chosen = None;
+            }
+        }
         for (key, faster) in [(Key::OpenBracket, false), (Key::CloseBracket, true)] {
             if pressed(key) {
                 self.other_speed(faster);
@@ -235,8 +254,9 @@ impl Editor {
             if tool(ui, Icon::Scissors, "Scissors", "Cut where you click (S)", self.timeline.scissors, wide).clicked() {
                 self.timeline.scissors = !self.timeline.scissors;
             }
-            let can = several || matches!(self.timeline.chosen, Some(Chosen::Marker(_)));
-            if ui.add_enabled_ui(can, |ui| tool(ui, Icon::Bin, "Delete", "Delete the segment or marker, and close the gap (X)", false, wide)).inner.clicked() {
+            let can = several || matches!(self.timeline.chosen, Some(Chosen::Marker(_)))
+                || matches!(self.timeline.chosen, Some(Chosen::View(_))) && self.edit.camera.views.len() > 1;
+            if ui.add_enabled_ui(can, |ui| tool(ui, Icon::Bin, "Delete", "Delete the segment, marker or camera view (X)", false, wide)).inner.clicked() {
                 self.delete_chosen();
             }
             split(ui);

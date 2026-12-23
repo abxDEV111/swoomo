@@ -4,6 +4,7 @@
 //! countdown ends. `begin` starts the first section. Every pause, size change
 //! and encoder change ends one section and starts the next.
 
+mod camera;
 mod disk;
 mod recover;
 mod sound;
@@ -12,6 +13,7 @@ mod writer;
 
 pub use recover::recover;
 pub use sound::Sound;
+pub use swoomo_camera::Choice as Camera;
 
 use anyhow::{Context, anyhow, ensure};
 use std::path::PathBuf;
@@ -32,11 +34,17 @@ pub struct Options {
     pub source: Source,
     pub microphone: Option<Sound>,
     pub system: Option<Sound>,
+    /// R5.
+    pub camera: Option<Camera>,
     /// Below this many free bytes the recording is saved and stopped.
     pub min_free: u64,
+    /// A new section starts before a file gets larger than this.
+    pub max_file: u64,
 }
 
 pub const DEFAULT_MIN_FREE: u64 = 500_000_000;
+/// Many USB sticks (FAT32) hold no file over 4 GB.
+pub const DEFAULT_MAX_FILE: u64 = 3_900_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -54,6 +62,10 @@ pub enum Warning {
     NoSound(Track, String),
     /// The track stopped delivering, for example an unplugged microphone.
     SoundStopped(Track),
+    /// The camera could not start, and why.
+    NoCamera(String),
+    /// The camera stopped in the middle, and why.
+    CameraStopped(String),
     NoClicks,
     LowDisk { free: u64 },
 }
@@ -78,6 +90,8 @@ pub struct Status {
     /// Loudest recent sound, from 0.0 to 1.0. `None` without that track.
     pub microphone: Option<f32>,
     pub system: Option<f32>,
+    /// Whether the camera works. `None` if nobody asked for one.
+    pub camera: Option<bool>,
     pub warnings: Vec<Warning>,
     pub ended: Option<Ended>,
 }
@@ -105,7 +119,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Recorder {
-    /// Creates the project and opens the screen and sound devices.
+    /// Creates the project and opens the screen, sound and camera.
     pub fn arm(o: Options) -> anyhow::Result<Self> {
         let project = Project::create(&o.parent, &o.name)?;
         let armed = Self::arm_in(project.clone(), o);
@@ -136,12 +150,15 @@ impl Recorder {
             dropped: 0,
             microphone: None,
             system: None,
+            camera: None,
             warnings: if has_clicks { vec![] } else { vec![Warning::NoClicks] },
             ended: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let (to_writer, inbox) = channel();
 
+        // Beside the sound, because both take a moment.
+        let camera = o.camera.map(|c| camera::Filmed::start(c, to_writer.clone()));
         let mut tracks = vec![];
         for (track, sound) in [(Track::Microphone, o.microphone), (Track::System, o.system)] {
             let Some(sound) = sound else { continue };
@@ -152,7 +169,18 @@ impl Recorder {
             }
         }
 
-        let writer = writer::Writer::new(project.clone(), recording, tracks.clone(), status.clone(), o.min_free)?;
+        let camera = camera.map(|c| c.and_then(camera::Starting::finish));
+        lock(&status).camera = camera.as_ref().map(Result::is_ok);
+        let camera = match camera.transpose() {
+            Ok(c) => c,
+            Err(e) => {
+                lock(&status).warnings.push(Warning::NoCamera(format!("{e:#}")));
+                None
+            }
+        };
+
+        let limits = (o.min_free, o.max_file);
+        let writer = writer::Writer::new(project.clone(), recording, tracks.clone(), camera, status.clone(), limits)?;
         let (writer_stop, name) = (stop.clone(), |n: &str| std::thread::Builder::new().name(n.into()));
         let writer = name("writer").spawn(move || {
             writer.run(&inbox);

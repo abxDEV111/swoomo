@@ -57,6 +57,12 @@ impl Taps {
         Self { count, first, weights }
     }
 
+    /// Reads a picture of this size from the other side.
+    pub fn flip(&mut self, whole: u32) {
+        self.first.iter_mut().for_each(|f| *f = whole - *f - self.count as u32);
+        self.weights.chunks_exact_mut(self.count).for_each(<[f32]>::reverse);
+    }
+
     /// The recording pixels that are used at all.
     pub fn used(&self) -> Range<u32> {
         let first = self.first.iter().min().copied().unwrap_or(0);

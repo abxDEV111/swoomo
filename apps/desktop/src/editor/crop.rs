@@ -100,9 +100,7 @@ impl Cropping {
             };
             let r = ui.interact(zone, ui.scope_id().with(side), Sense::drag()).on_hover_cursor(look);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Edge of the crop"));
-            if r.dragged()
-                && let Some(p) = r.interact_pointer_pos()
-            {
+            if let Some(p) = theme::pulled(&r, middle) {
                 self.crop = resized(self.crop, side, part(p), form);
             }
         }

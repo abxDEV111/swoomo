@@ -4,7 +4,8 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
 /// Raise this for every format change, and add a migration with a test.
-pub const SCHEMA: u32 = 1;
+/// 2: `camera` in each section. Version 1 is the same without it.
+pub const SCHEMA: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recording {
@@ -95,6 +96,9 @@ pub struct Section {
     pub microphone: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
+    /// R5. The camera's pictures. They may end early if it was unplugged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
 }
 
 impl Recording {
@@ -137,9 +141,17 @@ mod tests {
     #[test]
     fn duration_leaves_out_pauses() {
         let mut r = Recording::new(Backend::Fake, Source { kind: SourceKind::Screen, name: String::new(), crop: None }, 0);
-        let s = |start_ns, end_ns| Section { start_ns, end_ns, width: 1, height: 1, screen: "a".into(), microphone: None, system: None };
+        let s = |start_ns, end_ns| Section { start_ns, end_ns, width: 1, height: 1, screen: "a".into(), microphone: None, system: None, camera: None };
         r.sections = vec![s(0, Some(10)), s(50, Some(55)), s(100, None)];
         assert_eq!(r.duration_ns(107), 22);
+    }
+
+    #[test]
+    fn r5_older_files_have_no_camera() {
+        let old = br#"{"schema_version": 1, "state": "finished", "backend": "x11", "source": {"kind": "screen", "name": "eDP"}, "start_ns": 5, "cursor": "separate",
+            "clicks": "x11", "sections": [{"start_ns": 5, "end_ns": 9, "width": 4, "height": 2, "screen": "screen-0001.mkv", "microphone": "mic-0001.wav"}]}"#;
+        let r = parse(old).unwrap();
+        assert_eq!((r.sections[0].camera.as_deref(), r.sections[0].microphone.as_deref()), (None, Some("mic-0001.wav")));
     }
 
     #[test]

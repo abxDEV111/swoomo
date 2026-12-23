@@ -2825,6 +2825,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "swoomo-camera"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "rustix 1.1.7",
+ "swoomo-media",
+ "yuv",
+]
+
+[[package]]
 name = "swoomo-capture"
 version = "0.1.0"
 dependencies = [
@@ -2847,6 +2858,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "swoomo-audio",
+ "swoomo-camera",
  "swoomo-capture",
  "swoomo-control",
  "swoomo-cursors",
@@ -2889,10 +2901,12 @@ dependencies = [
  "serde",
  "serde_json",
  "swoomo-audio",
+ "swoomo-camera",
  "swoomo-capture",
  "swoomo-control",
  "swoomo-cursors",
  "swoomo-export",
+ "swoomo-media",
  "swoomo-motion",
  "swoomo-project",
  "swoomo-render",
@@ -2912,6 +2926,7 @@ dependencies = [
  "png",
  "serde_json",
  "swoomo-audio",
+ "swoomo-camera",
  "swoomo-capture",
  "swoomo-cursors",
  "swoomo-media",
@@ -2970,6 +2985,7 @@ dependencies = [
  "png",
  "rustix 1.1.7",
  "swoomo-audio",
+ "swoomo-camera",
  "swoomo-capture",
  "swoomo-cursors",
  "swoomo-media",

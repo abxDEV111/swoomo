@@ -30,10 +30,11 @@ fn main() -> anyhow::Result<()> {
             view: Area::new((w as f32 - vw) / 2.0, (h as f32 - vh) / 2.0, vw, vh),
             rings: vec![],
             cursor: None,
+            camera: None,
         };
         let start = Instant::now();
         for n in 0..400 {
-            g.show(&s, &recording, changed, &screen)?;
+            g.show(&s, &recording, changed, None, &screen)?;
             if n % 3 == 2 {
                 device.poll(wgpu::PollType::wait_indefinitely())?;
             }

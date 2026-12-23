@@ -4,7 +4,7 @@ use std::time::Duration;
 use swoomo_capture::{Fake, read_marker};
 use swoomo_media::{Codec, Decoder, Image, MkvReader};
 use swoomo_project::{Backend, Source, SourceKind};
-use swoomo_recorder::{DEFAULT_MIN_FREE, Options, Recorder};
+use swoomo_recorder::{DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Options, Recorder};
 
 #[test]
 fn switches_to_jpeg_when_h264_is_too_slow() {
@@ -17,7 +17,9 @@ fn switches_to_jpeg_when_h264_is_too_slow() {
         source: Source { kind: SourceKind::Screen, name: "Fake".into(), crop: None },
         microphone: None,
         system: None,
+        camera: None,
         min_free: DEFAULT_MIN_FREE,
+        max_file: DEFAULT_MAX_FILE,
     })
     .unwrap();
     r.begin();

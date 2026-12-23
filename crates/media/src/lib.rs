@@ -1,17 +1,20 @@
 //! Video encoding for recordings and export.
 //!
 //! OpenH264 makes small files and is fast enough for normal desktop work.
+//! x264 makes smaller files still, for exports.
 //! JPEG makes large files, but its speed barely depends on the picture, so it
 //! takes over when H.264 cannot keep up. `docs/decisions.md` has the numbers.
 
 mod h264;
 mod jpeg;
 mod mkv;
+mod x264;
 mod yuv;
 
 pub use h264::{H264Decoder, H264Encoder, H264Settings};
 pub use jpeg::{JpegDecoder, JpegEncoder};
 pub use mkv::{FrameAt, MkvReader, MkvWriter, TICK_NS};
+pub use x264::{X264, X264Settings};
 pub use yuv::{Yuv, bgrx_to_yuv};
 
 use anyhow::ensure;

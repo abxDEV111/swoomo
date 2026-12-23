@@ -12,11 +12,13 @@
 //!
 //! Times are `CLOCK_MONOTONIC` nanoseconds, passed in by the caller.
 
+mod camera;
 mod cuts;
 mod edit;
 mod events;
 mod recording;
 
+pub use camera::{BoxShape, CameraLook, View, ViewFrom};
 pub use cuts::{Clip, Cuts, LEAST, SPEEDS};
 pub use edit::{ClickEffect, Color, Crop, Edit, Effect, Frame, Marker};
 pub use events::{Event, EventReader, EventWriter, Track};

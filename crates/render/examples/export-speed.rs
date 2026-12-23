@@ -1,6 +1,6 @@
 //! Measures a whole export at 1080p60: read, draw with zooms, encode.
 //!
-//! Usage: export-speed <recording.mkv> <seconds of video> <gpu|cpu> <openh264|nothing|pipe> [out.mkv]
+//! Usage: export-speed <recording.mkv> <seconds of video> <gpu|cpu> <openh264|x264|nothing|pipe> [out.mkv]
 //! `pipe` writes raw NV12 pictures to the standard output, for another encoder.
 //! `scripts/export-speed.sh` makes the recordings and runs every case.
 
@@ -41,6 +41,7 @@ fn scene(n: usize) -> Scene {
         view: Area::new((W as f32 - w) * part(2.3), (H as f32 - h) * part(4.1), w, h),
         rings: vec![],
         cursor: Some(CursorAt { image: 0, alpha: 1.0, trail: (8.0, 6.0), x: 960.0 + 700.0 * (t * 0.9).sin(), y: 540.0 + 400.0 * (t * 1.3).cos(), scale: 0.9 }),
+        camera: None,
     }
 }
 
@@ -105,8 +106,8 @@ fn main() -> anyhow::Result<()> {
         });
         let encoder = s.spawn(move || -> anyhow::Result<(Duration, usize)> {
             let threads = std::thread::available_parallelism()?.get().min(8) as u16;
-            let mut e = H264Encoder::new(H264Settings { width: W, height: H, fps: 60.0, qp: 21, threads, careful: true })?;
-            let (mut busy, mut bytes, mut file, mut pairs) = (Duration::ZERO, 0, None, vec![]);
+            let mut e = H264Encoder::new(H264Settings { width: W, height: H, fps: 60.0, qp: std::env::var("QP").map_or(21, |q| q.parse().unwrap_or(21)), threads, careful: true })?;
+            let (mut busy, mut bytes, mut file, mut pairs, mut outside) = (Duration::ZERO, 0, None, vec![], None::<X264>);
             for (n, img) in drawn_rx.iter().enumerate() {
                 let one = Instant::now();
                 match encode.as_str() {
@@ -121,6 +122,17 @@ fn main() -> anyhow::Result<()> {
                             };
                             w.write(&Packet { t, key, data })?;
                         }
+                    }
+                    "x264" => {
+                        let e = match &mut outside {
+                            Some(e) => e,
+                            None => {
+                                let ffmpeg = std::path::Path::new(".deps/sw/bin/ffmpeg");
+                                let crf = std::env::var("CRF").map_or(15, |q| q.parse().unwrap_or(15));
+                                outside.insert(X264::new(&X264Settings { ffmpeg, width: W, height: H, fps: 60, crf, sound: None }, out.context("needs a file")?.as_ref())?)
+                            }
+                        };
+                        e.encode(&img)?;
                     }
                     "pipe" => {
                         let (light, color) = img.data.split_at((W * H) as usize);
@@ -137,6 +149,10 @@ fn main() -> anyhow::Result<()> {
                 busy += one.elapsed();
                 let _ = drawn_back.try_send(img);
             }
+            if let (Some(e), Some(path)) = (outside, out) {
+                e.finish()?;
+                bytes = std::fs::metadata(path)?.len() as usize;
+            }
             if let Some(f) = file {
                 f.finish(frames as i64 * 1_000_000_000 / 60)?;
             }
@@ -145,7 +161,7 @@ fn main() -> anyhow::Result<()> {
         for n in 0..frames {
             let img = read_rx.recv().context("reading stopped")?;
             let one = Instant::now();
-            renderer.draw(&scene(n), &img, true)?;
+            renderer.draw(&scene(n), &img, true, None)?;
             drawing += one.elapsed();
             let _ = read_back.try_send(img);
             while renderer.is_full() || (n + 1 == frames && renderer.waiting() > 0) {

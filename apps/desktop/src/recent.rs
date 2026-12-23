@@ -71,8 +71,9 @@ fn picture(path: &Path) -> anyhow::Result<ColorImage> {
     let mut cpu = Cpu::new(size.0, size.1, Format::Bgrx, look.cursors(size))?;
     let mut player = movie.player();
     // One key frame is near enough, and quick.
-    let (frame, ..) = player.approach(look.cuts().recording(t), 1)?;
-    cpu.draw(&look.scene(t, size), frame, true)?;
+    let scene = look.scene(t, size);
+    let shot = player.approach(&look, t, &scene, 1)?;
+    cpu.draw(&scene, shot.screen, true, shot.film)?;
     let mut out = vec![];
     cpu.take(&mut out)?;
     let pixels = out.as_chunks::<4>().0.iter().map(|p| Color32::from_rgb(p[2], p[1], p[0])).collect();

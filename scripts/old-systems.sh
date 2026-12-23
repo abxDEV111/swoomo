@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the packages inside old distributions, opens the app there, records
-# the screen and sound, saves an MP4, and plays the recording in the editor. Each has its own invisible screen and
-# silent sound server. Run scripts/package.sh first.
+# the screen, sound and a made-up camera, saves an MP4, and plays the recording
+# in the editor. Each has its own invisible screen and silent sound server. Run
+# scripts/package.sh first.
 #
 # Usage: scripts/old-systems.sh [image...]     results: target/old-systems/
 set -eu
@@ -53,6 +54,8 @@ else
   apt-get install -y -qq --no-install-recommends xvfb libgl1-mesa-dri fonts-dejavu-core pulseaudio libinput10 dbus >/tmp/i.log 2>&1 || fail install /tmp/i.log
   swoomo() { command swoomo "$@"; }; app() { swoomo-app "$@"; }; helper=/usr/lib/swoomo/swoomo-input
 fi
+# A made-up camera. Never the real one.
+export SWOOMO_FAKE_CAMERA=1
 export HOME=/root/home XDG_RUNTIME_DIR=/run/user/0 DISPLAY=:9 PULSE_SERVER=unix:/run/user/0/pulse.sock
 mkdir -p $HOME $XDG_RUNTIME_DIR; chmod 700 $XDG_RUNTIME_DIR; mkdir -p /tmp/.X11-unix
 Xvfb :9 -screen 0 1920x1080x24 >/dev/null 2>&1 &
@@ -66,9 +69,10 @@ sleep 2
 app >/tmp/app.log 2>&1 & sleep 6
 kill -0 $! || fail "opening the app" /tmp/app.log
 echo "the app is open" | say
-swoomo record --name "$name" --mic --system --seconds 6 >/tmp/r.log 2>&1 || fail recording /tmp/r.log
+swoomo record --name "$name" --mic --system --camera --seconds 6 >/tmp/r.log 2>&1 || fail recording /tmp/r.log
 say </tmp/r.log
 swoomo info "$HOME/Videos/Swoomo/$name.swoomo" | say
+[ -s "$HOME/Videos/Swoomo/$name.swoomo/media/camera-0001.mkv" ] || fail "recording the camera" /tmp/r.log
 swoomo export "$HOME/Videos/Swoomo/$name.swoomo" "/out/$name.mp4" --force >/tmp/e.log 2>&1 || fail export /tmp/e.log
 # The editor, filmed by the recorder.
 SWOOMO_STATS=play app --edit "$HOME/Videos/Swoomo/$name.swoomo" >/tmp/ed.log 2>&1 & sleep 3

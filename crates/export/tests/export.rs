@@ -8,9 +8,10 @@ use swoomo_capture::{Fake, read_marker};
 use swoomo_cursors::{Shape, Style, draw};
 use swoomo_export::{Look, Mixer, Movie, Quality, Settings};
 use swoomo_motion::Smoothing;
-use swoomo_media::{Codec, H264Encoder, H264Settings, Image, MkvReader, MkvWriter, Packet};
-use swoomo_project::{Backend, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track};
-use swoomo_recorder::{DEFAULT_MIN_FREE, Options, Recorder, Sound};
+use swoomo_media::{Codec, H264Encoder, H264Settings, Image, JpegEncoder, MkvReader, MkvWriter, Packet};
+use swoomo_project::{Backend, BoxShape, CameraLook, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Section, Source, SourceKind, State, Track, View, ViewFrom};
+use swoomo_render::{Format, Renderer};
+use swoomo_recorder::{DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Options, Recorder, Sound};
 
 const FPS: i64 = 60;
 
@@ -80,6 +81,10 @@ fn source(crop: Option<Rect>) -> Source {
 }
 
 fn record(dir: &Path, fake: Fake, crop: Option<Rect>, parts: &[u64]) -> Project {
+    record_with(dir, fake, crop, parts, None)
+}
+
+fn record_with(dir: &Path, fake: Fake, crop: Option<Rect>, parts: &[u64], camera: Option<swoomo_recorder::Camera>) -> Project {
     let r = Recorder::arm(Options {
         parent: dir.to_owned(),
         name: "Test".into(),
@@ -88,7 +93,9 @@ fn record(dir: &Path, fake: Fake, crop: Option<Rect>, parts: &[u64]) -> Project 
         source: source(crop),
         microphone: Some(Sound::Fake { fast_ppm: 0 }),
         system: None,
+        camera,
         min_free: DEFAULT_MIN_FREE,
+        max_file: DEFAULT_MAX_FILE,
     })
     .unwrap();
     for (i, ms) in parts.iter().enumerate() {
@@ -233,6 +240,21 @@ fn an_area_is_cut_and_a_new_size_is_fitted() {
     assert!(std::fs::read_dir(p.dir().join(".cache")).unwrap().next().is_none());
 }
 
+/// Writes camera pictures, 30 a second. `image` gets the time in milliseconds.
+fn film(path: &Path, seconds: i64, size: (u32, u32), image: impl Fn(i64) -> Image) {
+    let mut jpeg = JpegEncoder::new(90).unwrap();
+    let mut f = MkvWriter::create(path, Codec::Jpeg, &[], size.0, size.1).unwrap();
+    for n in 0..seconds * 30 {
+        let data = jpeg.encode(&image(n * 1000 / 30).as_picture()).unwrap();
+        f.write(&Packet { t: n * 1_000_000_000 / 30, key: true, data }).unwrap();
+    }
+    f.finish(seconds * 1_000_000_000).unwrap();
+}
+
+fn views(all: &[(i64, View)]) -> CameraLook {
+    CameraLook { views: all.iter().map(|v| ViewFrom { start: v.0 * 1_000_000, view: v.1 }).collect(), ..CameraLook::default() }
+}
+
 /// Flashes and beeps at the same moments, with a sound card that runs fast.
 /// Uncorrected, the last beep would come 150 ms late.
 #[test]
@@ -256,7 +278,11 @@ fn flash_and_beep_stay_together() {
             screen: format!("screen-{i}.mkv"),
             microphone: None,
             system: Some(format!("system-{i}.wav")),
+            camera: Some(format!("camera-{i}.mkv")),
         };
+        film(&p.media(s.camera.as_ref().unwrap()).unwrap(), seconds, (64, 64), |ms| {
+            Image { data: vec![if ms * 1_000_000 % EVERY < FLASH { 255 } else { 0 }; 64 * 64 * 4], width: 64, height: 64 }
+        });
         // Pictures only when something changes, as the recorder writes them.
         let mut e = H264Encoder::new(H264Settings { width: 64, height: 64, fps: 60.0, qp: 24, threads: 1, careful: false }).unwrap();
         let mut file: Option<MkvWriter> = None;
@@ -351,6 +377,19 @@ fn flash_and_beep_stay_together() {
         worst = (worst.0.max((flashes[i] - ideal).abs()), worst.1.max((beeps[i] - flashes[i]).abs()));
         at += c.length() as f64 / 1e9;
     }
+    // R5: the camera alone shows the same flashes, and its delay counts.
+    for delay in [0, 100] {
+        let out = dir.path().join("camera.mp4");
+        let edit = Edit { camera: CameraLook { delay, ..views(&[(0, View::Full)]) }, ..edit.clone() };
+        swoomo_export::export(&p, &edit, &Settings::plain(), &out, |_| true).unwrap();
+        let (video, _) = play(&out, dir.path());
+        let bright: Vec<bool> = video.as_chunks::<{ 64 * 64 * 4 }>().0.iter().map(|f| f[1] > 127).collect();
+        let shown: Vec<f64> = (1..bright.len()).filter(|&i| bright[i] && !bright[i - 1]).map(|i| i as f64 / FPS as f64).collect();
+        assert_eq!(shown.len(), 20, "{shown:?}");
+        let off = shown.iter().zip(&beeps).zip(&clips).map(|((f, b), c)| (f - b - f64::from(delay) / 1e3 / f64::from(c.speed)).abs()).fold(0.0, f64::max);
+        println!("camera, {delay} ms later: at most {:.1} ms from its beep", off * 1e3);
+        assert!(off < 0.040, "{off}");
+    }
     println!("20 cuts at 0.5x to 4x: pictures at most {:.1} ms off, beep against flash {:.1} ms", worst.0 * 1e3, worst.1 * 1e3);
     assert!(worst.0 < 0.0175 && worst.1 < 0.040, "{worst:?}");
 }
@@ -363,7 +402,7 @@ fn e1_joins_are_silent_and_secrets_stay_out() {
     let p = Project::create(dir.path(), "Tone").unwrap();
     let mut rec = Recording::new(Backend::Fake, source(None), 0);
     rec.state = State::Finished;
-    rec.sections.push(Section { start_ns: 0, end_ns: Some(6_000_000_000), width: 64, height: 64, screen: "a.mkv".into(), microphone: Some("m.wav".into()), system: None });
+    rec.sections.push(Section { start_ns: 0, end_ns: Some(6_000_000_000), width: 64, height: 64, screen: "a.mkv".into(), microphone: Some("m.wav".into()), system: None, camera: None });
     p.save(&rec).unwrap();
     p.event_writer().unwrap().sync().unwrap();
     // A low tone, with a high one from 2 to 3 seconds: the secret.
@@ -402,7 +441,7 @@ fn e8_nothing_outside_the_crop_can_be_seen() {
     let p = Project::create(dir.path(), "Crop").unwrap();
     let mut rec = Recording::new(Backend::Fake, source(None), 0);
     (rec.clicks, rec.state) = (ClickSource::X11, State::Finished);
-    rec.sections.push(Section { start_ns: 0, end_ns: Some(6_000_000_000), width: 1280, height: 720, screen: "a.mkv".into(), microphone: None, system: None });
+    rec.sections.push(Section { start_ns: 0, end_ns: Some(6_000_000_000), width: 1280, height: 720, screen: "a.mkv".into(), microphone: None, system: None, camera: None });
     p.save(&rec).unwrap();
     // Grey, with a magenta frame of 128 by 72 pixels all around.
     let mut img = Image { data: [90, 90, 90, 0].repeat(1280 * 720), width: 1280, height: 720 };
@@ -467,7 +506,7 @@ fn the_pointer_hits_every_click_in_the_finished_video() {
     let mut rec = Recording::new(Backend::Fake, source(None), start_ns);
     rec.clicks = ClickSource::X11;
     rec.state = State::Finished;
-    rec.sections.push(Section { start_ns, end_ns: Some(start_ns + 10_000_000_000), width: 1280, height: 720, screen: "a.mkv".into(), microphone: None, system: None });
+    rec.sections.push(Section { start_ns, end_ns: Some(start_ns + 10_000_000_000), width: 1280, height: 720, screen: "a.mkv".into(), microphone: None, system: None, camera: None });
     p.save(&rec).unwrap();
 
     let mut e = H264Encoder::new(H264Settings { width: 1280, height: 720, fps: 60.0, qp: 20, threads: 4, careful: false }).unwrap();
@@ -511,14 +550,16 @@ fn the_pointer_hits_every_click_in_the_finished_video() {
     // Jumping step by step ends at the same picture as going there at once.
     let movie = Movie::open(&p).unwrap();
     let (mut steps, mut direct) = (movie.player(), movie.player());
+    let plain = Look::new(&movie, &Edit::plain()).unwrap();
     for ms in [9000, 200, 3500, 2900] {
         let (t, mut tries) = (ms * 1_000_000, 1);
-        while !steps.approach(t, 1).unwrap().2 {
+        let scene = plain.scene(t, (1280, 720));
+        while !steps.approach(&plain, t, &scene, 1).unwrap().there {
             tries += 1;
         }
         assert!(tries <= clicks.len(), "it does not arrive");
-        let (a, b) = (steps.show(t).unwrap(), direct.show(t).unwrap());
-        assert!(!a.1 && a.0 == b.0, "{ms} ms");
+        let (a, b) = (steps.show(&plain, t, &scene).unwrap(), direct.show(&plain, t, &scene).unwrap());
+        assert!(!a.new && a.screen == b.screen, "{ms} ms");
     }
 
     // Left, top and width of everything in a colour.
@@ -540,6 +581,33 @@ fn the_pointer_hits_every_click_in_the_finished_video() {
         let off = (c.x - s.card.x - x * k).hypot(c.y - s.card.y - y * k) * 1920.0 / s.view.width;
         assert!(off < 0.05, "{off} at {t} ms");
     }
+    // L5: beside the camera, the zoom stays inside the screen's card, and the
+    // pointer still hits its spot on the recording.
+    film(&p.media("c.mkv").unwrap(), 10, (64, 36), |_| Image { data: vec![90; 64 * 36 * 4], width: 64, height: 36 });
+    let mut with = rec.clone();
+    with.sections[0].camera = Some("c.mkv".into());
+    p.save(&with).unwrap();
+    let filmed = Movie::open(&p).unwrap();
+    for (view, zoomed) in [(View::Split, true), (View::Small, false)] {
+        let look = Look::new(&filmed, &Edit { camera: views(&[(0, view)]), ..edit.clone() }).unwrap();
+        for (t, x, y) in clicks {
+            let s = look.scene(t * 1_000_000, (1920, 1080));
+            let (c, k) = (s.cursor.unwrap(), s.card.width / s.source.width);
+            let off = (c.x - s.card.x - (x - s.source.x) * k).hypot(c.y - s.card.y - (y - s.source.y) * k);
+            assert!(off < 0.1, "{view:?}: {off} at {t} ms");
+            assert_eq!((s.source.width < 1200.0, s.view.width == 1920.0), (zoomed, zoomed), "{view:?} at {t} ms");
+            assert!(s.source.x >= -0.01 && s.source.y >= -0.01 && s.source.x + s.source.width < 1280.1 && s.source.y + s.source.height < 720.1);
+        }
+    }
+    // Neither the pointer nor its clicks look out from behind the full camera.
+    for (view, hidden) in [(View::Full, true), (View::Split, false)] {
+        let look = Look::new(&filmed, &Edit { camera: views(&[(0, view)]), click: ClickEffect::default(), ..edit.clone() }).unwrap();
+        for (t, ..) in clicks {
+            let s = look.scene((t + 100) * 1_000_000, (1920, 1080));
+            assert_eq!((s.cursor.is_none(), s.rings.is_empty()), (hidden, hidden), "{view:?} at {t} ms");
+        }
+    }
+    p.save(&rec).unwrap();
     for (lines, fps) in [(1080, 60), (720, 30)] {
         let settings = Settings { lines: Some(lines), fps, quality: Quality::High };
         let out = dir.path().join(format!("{lines}.mp4"));
@@ -573,7 +641,7 @@ fn c3_the_illustration_follows_the_real_shape() {
     let p = Project::create(dir.path(), "Shapes").unwrap();
     let mut rec = Recording::new(Backend::Fake, source(None), 0);
     (rec.clicks, rec.state) = (ClickSource::X11, State::Finished);
-    rec.sections.push(Section { start_ns: 0, end_ns: Some(6_000_000_000), width: 1920, height: 1080, screen: "a.mkv".into(), microphone: None, system: None });
+    rec.sections.push(Section { start_ns: 0, end_ns: Some(6_000_000_000), width: 1920, height: 1080, screen: "a.mkv".into(), microphone: None, system: None, camera: None });
     p.save(&rec).unwrap();
     let mut events = p.event_writer().unwrap();
     for image in 1..=5 {
@@ -624,5 +692,81 @@ fn sizes_and_shapes() {
         swoomo_export::export(&p, &Edit::default(), &Settings { lines, fps, quality: Quality::Small }, &out, |_| true).unwrap();
         let frames = each_picture(&out, want, |_, _| {});
         assert!((1..=60).contains(&frames), "{frames}");
+    }
+}
+
+/// L5, L6: the preview and the finished video show the same in every view and
+/// on the way from one to the next, and each view shows what it should.
+#[test]
+fn l5_the_preview_matches_the_export_in_every_view() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let camera = swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, ..Default::default() });
+    let p = record_with(dir.path(), Fake::default(), None, &[3500, 2000], Some(camera));
+    let look = CameraLook { shape: BoxShape::Circle, mirror: true, x: 0.0, ..views(&[(0, View::Small), (1000, View::Full), (2000, View::Split), (3000, View::Screen), (4200, View::Small)]) };
+    let edit = Edit { camera: look, ..Edit::default() };
+    let settings = Settings { lines: Some(360), fps: 60, quality: Quality::High };
+    let out = dir.path().join("views.mp4");
+    swoomo_export::export(&p, &edit, &settings, &out, |_| true).unwrap();
+
+    let movie = Movie::open(&p).unwrap();
+    let look = Look::new(&movie, &edit).unwrap();
+    let (size, mut player) = (movie.size(&edit, Some(360)), movie.player());
+    // The window draws on the graphics card or on the processor.
+    let mut drawers = vec![Renderer::new(size.0, size.1, Format::Bgrx, look.cursors(size)).unwrap()];
+    drawers.push(Renderer::Cpu(swoomo_render::Cpu::new(size.0, size.1, Format::Bgrx, look.cursors(size)).unwrap()));
+    let (mut worst, mut seen) = (f64::MAX, 0);
+    let frames = each_picture(&out, (size.0 as usize, size.1 as usize), |n, frame| {
+        // Everything while it changes, and a few others.
+        let ms = n as i64 * 1000 / 60;
+        if ![500..1010, 1500..2010, 2500..3010, 3700..4210].iter().any(|r| r.contains(&ms)) && n % 20 != 0 {
+            return;
+        }
+        let t = n as i64 * 1_000_000_000 / 60;
+        let scene = look.scene(t, size);
+        let shot = player.show(&look, t, &scene).unwrap();
+        for d in &mut drawers {
+            let mut mine = vec![];
+            d.draw(&scene, shot.screen, true, shot.film.map(|f| (f.0, true))).unwrap();
+            d.take(&mut mine).unwrap();
+            let sum: f64 = mine.iter().zip(frame).enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, (a, b))| (f64::from(*a) - f64::from(*b)).powi(2)).sum();
+            let db = 10.0 * (255.0f64.powi(2) * (size.0 * size.1 * 3) as f64 / sum.max(1.0)).log10();
+            worst = worst.min(db);
+            assert!(db > 30.0, "{db:.1} dB at {ms} ms");
+        }
+        seen += 1;
+    });
+    println!("{seen} of {frames} pictures compared, the worst {worst:.1} dB");
+    assert!(frames > 300 && seen > 130);
+    // The width of the camera at rest in each view. The box may be smaller
+    // during a zoom.
+    let wide = [400, 1400, 2400, 3500, 4700].map(|ms| look.scene(ms * 1_000_000, size).camera.map(|c| c.area.width.round()));
+    assert_eq!(wide[1..4], [Some(600.0), Some(168.0), None]);
+    assert!([wide[0], wide[4]].iter().all(|w| w.is_some_and(|w| (67.0..=94.0).contains(&w))), "{wide:?}");
+}
+
+/// R5: a damaged camera file costs the camera and nothing else.
+#[test]
+fn r5_a_broken_camera_file_does_not_stop_the_export() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let camera = swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, ..Default::default() });
+    let p = record_with(dir.path(), Fake::default(), None, &[1500], Some(camera));
+    let name = p.load().unwrap().sections[0].camera.clone().unwrap();
+    let file = p.media(&name).unwrap();
+    assert!(Movie::open(&p).unwrap().has_camera());
+    let edit = Edit { camera: views(&[(0, View::Full)]), ..Edit::default() };
+    // Pictures full of nonsense, then a file full of nonsense, then no file.
+    let whole = std::fs::read(&file).unwrap();
+    let mut bad = whole.clone();
+    bad[4000..].chunks_mut(3).for_each(|c| c[0] ^= 0x5a);
+    for data in [Some(bad), Some(vec![7; 5000]), Some(whole[..whole.len() / 2].to_vec()), None] {
+        match data {
+            Some(d) => std::fs::write(&file, d).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        let out = dir.path().join("broken.mp4");
+        swoomo_export::export(&p, &edit, &Settings { lines: Some(180), fps: 30, quality: Quality::Small }, &out, |_| true).unwrap();
+        assert!(std::fs::metadata(&out).unwrap().len() > 1000);
     }
 }

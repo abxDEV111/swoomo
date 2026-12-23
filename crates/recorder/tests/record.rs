@@ -4,7 +4,7 @@ use swoomo_audio::WavReader;
 use swoomo_capture::{Fake, now_ns, read_marker};
 use swoomo_media::{Decoder, Image, MkvReader};
 use swoomo_project::{Backend, Event, Project, Recording, Source, SourceKind, State, Track};
-use swoomo_recorder::{DEFAULT_MIN_FREE, Ended, Options, Recorder, Sound, Warning, recover};
+use swoomo_recorder::{DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Ended, Options, Recorder, Sound, Warning, recover};
 
 fn options(parent: &Path, fake: Fake) -> Options {
     Options {
@@ -15,7 +15,9 @@ fn options(parent: &Path, fake: Fake) -> Options {
         source: Source { kind: SourceKind::Screen, name: "Fake".into(), crop: None },
         microphone: Some(Sound::Fake { fast_ppm: 0 }),
         system: Some(Sound::Fake { fast_ppm: 200 }),
+        camera: None,
         min_free: DEFAULT_MIN_FREE,
+        max_file: DEFAULT_MAX_FILE,
     }
 }
 
@@ -197,7 +199,7 @@ fn missing_sound_does_not_stop_the_recording() {
 #[test]
 fn r11_an_unfinished_project_is_recovered() {
     let dir = tempfile::tempdir().unwrap();
-    let r = Recorder::arm(options(dir.path(), Fake::default())).unwrap();
+    let r = Recorder::arm(Options { camera: filmed(None), ..options(dir.path(), Fake::default()) }).unwrap();
     r.begin();
     sleep(1000);
     r.pause();
@@ -218,5 +220,151 @@ fn r11_an_unfinished_project_is_recovered() {
     println!("recovered {:.2} s, lost {:.0} ms", length as f64 / 1e9, lost as f64 / 1e6);
     assert!(lost < 2_000_000_000);
     assert!(pictures(&found[0], &rec)[1].len() > 30);
+    assert!(shots(&found[0], &rec, 1).len() > 15);
     assert!(recover(&found[0]).is_err(), "recovering twice must not change anything");
+}
+
+/// Small, because test programs draw slowly.
+fn filmed(unplug: Option<u32>) -> Option<swoomo_recorder::Camera> {
+    Some(swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, unplug, ..Default::default() }))
+}
+
+/// The number in each camera picture, and its time on the recording clock.
+fn shots(p: &Project, r: &Recording, section: usize) -> Vec<(u32, i64)> {
+    let s = &r.sections[section];
+    let mut m = MkvReader::open(&p.media(s.camera.as_ref().unwrap()).unwrap()).unwrap();
+    let mut d = Decoder::new(m.codec, &m.private).unwrap();
+    let (mut img, mut out) = (Image::default(), vec![]);
+    while let Some(k) = m.next_packet().unwrap() {
+        d.decode(&k.data, &mut img).unwrap();
+        assert_eq!((img.width, img.height), (m.width, m.height));
+        out.push((swoomo_camera::read_marker(&img), s.start_ns + k.t));
+    }
+    out
+}
+
+#[test]
+fn r5_the_camera_is_recorded_with_its_own_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Recorder::arm(Options { camera: filmed(None), ..options(dir.path(), Fake::default()) }).unwrap();
+    sleep(300);
+    r.begin();
+    sleep(1500);
+    r.pause();
+    sleep(400);
+    r.begin();
+    sleep(1200);
+    assert_eq!(r.status().camera, Some(true));
+    let p = r.project().clone();
+    let done = r.stop().unwrap();
+    assert_eq!((done.ended, done.dropped, done.warnings), (Some(Ended::Stopped), 0, vec![]));
+    let rec = p.load().unwrap();
+    assert_eq!(rec.sections.len(), 2);
+    for (i, s) in rec.sections.iter().enumerate() {
+        let shots = shots(&p, &rec, i);
+        // One taken just before the start may arrive just after it. Then two
+        // begin at the start, and the second one shows.
+        assert!(shots.windows(2).all(|w| w[1].0 == w[0].0 + 1 && (w[1].1 > w[0].1 || w[1].1 == s.start_ns)), "a camera picture is missing: {shots:?}");
+        // It shows from the first moment to the last.
+        assert!(shots[0].1 == s.start_ns && s.end_ns.unwrap() - shots.last().unwrap().1 < 70_000_000, "{shots:?}");
+        // Picture and camera run on one clock: 30 pictures are a second.
+        let (a, b) = (shots[2], shots[shots.len() - 1]);
+        let off = b.1 - a.1 - i64::from(b.0 - a.0) * 1_000_000_000 / 30;
+        assert!(off.abs() < 40_000_000, "{off} ns off");
+    }
+    check_sound(&p, &rec);
+    assert!(pictures(&p, &rec).concat().len() > 150);
+}
+
+#[test]
+fn r5_an_unplugged_camera_does_not_stop_the_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Recorder::arm(Options { camera: filmed(Some(30)), ..options(dir.path(), Fake::default()) }).unwrap();
+    r.begin();
+    sleep(1700);
+    let s = r.status();
+    assert!(matches!(&s.warnings[..], [Warning::CameraStopped(why)] if why.contains("unplugged")) && s.ended.is_none(), "{s:?}");
+    assert_eq!(s.camera, Some(false));
+    r.pause();
+    r.begin();
+    sleep(500);
+    let p = r.project().clone();
+    let done = r.stop().unwrap();
+    assert_eq!((done.ended, done.warnings.len()), (Some(Ended::Stopped), 1), "one message is enough");
+    let rec = p.load().unwrap();
+    let shots = shots(&p, &rec, 0);
+    assert!((25..=30).contains(&shots.len()), "{}", shots.len());
+    assert!(rec.sections[1].camera.is_none() && rec.sections[1].microphone.is_some());
+    check_sound(&p, &rec);
+}
+
+#[test]
+fn r5_a_missing_camera_does_not_stop_the_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let camera = Some(swoomo_recorder::Camera::Name("no such camera".into()));
+    let r = Recorder::arm(Options { camera, ..options(dir.path(), Fake::default()) }).unwrap();
+    r.begin();
+    sleep(300);
+    let s = r.status();
+    assert!(matches!(&s.warnings[..], [Warning::NoCamera(why)] if why.contains("not plugged in")) && s.camera == Some(false), "{s:?}");
+    let p = r.project().clone();
+    r.stop().unwrap();
+    assert!(p.load().unwrap().sections[0].camera.is_none());
+}
+
+/// Records with a camera while no file may get larger than 60 kB. Of every
+/// 120 pictures of the screen, only `moving` differ.
+fn with_small_files(moving: u32) {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake { still: 120 - moving, ..Fake::default() };
+    let r = Recorder::arm(Options { camera: filmed(None), max_file: 60_000, ..options(dir.path(), fake) }).unwrap();
+    r.begin();
+    sleep(4000);
+    let p = r.project().clone();
+    let done = r.stop().unwrap();
+    assert_eq!((done.ended, done.dropped, done.warnings), (Some(Ended::Stopped), 0, vec![]));
+    let rec = p.load().unwrap();
+    assert!(rec.sections.len() > 3, "{} sections", rec.sections.len());
+    assert!(rec.sections.windows(2).all(|w| w[0].end_ns == Some(w[1].start_ns)), "a gap between two files");
+    for name in rec.sections.iter().flat_map(|s| [Some(&s.screen), s.camera.as_ref()]).map(Option::unwrap) {
+        let size = std::fs::metadata(p.media(name).unwrap()).unwrap().len();
+        assert!(size < 90_000, "{name} has {size} bytes");
+    }
+    let screen = pictures(&p, &rec);
+    for w in screen.concat().windows(2) {
+        let next = if w[0].0 % 120 == moving - 1 { w[0].0 + 121 - moving } else { w[0].0 + 1 };
+        // A new file may repeat the picture that still shows.
+        assert!(w[1].0 == next || w[1].0 == w[0].0, "picture {} after {}", w[1].0, w[0].0);
+    }
+    let camera: Vec<_> = (0..rec.sections.len()).map(|i| shots(&p, &rec, i)).collect();
+    for (i, w) in camera.windows(2).enumerate() {
+        let ((last, _), (first, t)) = (w[0][w[0].len() - 1], w[1][0]);
+        assert!(t == rec.sections[i + 1].start_ns && first <= last && last - first <= 1, "camera picture {first} after {last}");
+    }
+    check_sound(&p, &rec);
+}
+
+#[test]
+fn a_new_section_starts_before_a_file_gets_too_large() {
+    with_small_files(120);
+}
+
+#[test]
+fn a_new_section_also_starts_while_only_the_camera_goes_on() {
+    with_small_files(6);
+}
+
+#[test]
+fn r11_the_camera_counts_when_nothing_else_went_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (camera, fake) = (filmed(None), Fake { still: 119, ..Fake::default() });
+    let r = Recorder::arm(Options { camera, microphone: None, system: None, ..options(dir.path(), fake) }).unwrap();
+    r.begin();
+    sleep(1900);
+    let copy = dir.path().join("Copy.swoomo");
+    let ok = std::process::Command::new("cp").arg("-r").arg(r.project().dir()).arg(&copy).status().unwrap();
+    assert!(ok.success());
+    r.stop().unwrap();
+    let length = recover(&swoomo_project::unfinished(dir.path())[0]).unwrap();
+    assert!((1_000_000_000..2_000_000_000).contains(&length), "{length}");
 }

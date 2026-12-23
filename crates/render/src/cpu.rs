@@ -1,6 +1,8 @@
 //! Drawing without a graphics card. The same formulas are in scene.wgsl.
 
-use crate::{Area, CursorImage, Format, LARGEST, MOST_RINGS, Plan, Scene, check};
+use crate::film::FilmPlan;
+use crate::taps::Taps;
+use crate::{Area, CameraAt, CursorImage, FilmOf, Format, LARGEST, MOST_RINGS, Plan, Scene, check};
 use anyhow::Context;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -74,7 +76,7 @@ impl Cpu {
         })
     }
 
-    pub fn draw(&mut self, scene: &Scene, recording: &Frame, changed: bool) -> anyhow::Result<()> {
+    pub fn draw(&mut self, scene: &Scene, recording: &Frame, changed: bool, film: FilmOf) -> anyhow::Result<()> {
         check(scene, recording, self.cursors.len())?;
         if let Frame::Yuv(yuv) = recording
             && (changed || (self.recording.width, self.recording.height) != recording.size())
@@ -87,8 +89,9 @@ impl Cpu {
         };
         let (width, height) = (self.width as usize, self.height as usize);
         let plan = Plan::new(scene, self.width, self.height, recording.size());
-        let painter = Painter { s: scene, plan: &plan, recording: picture, width, height, cursors: &self.cursors };
-        let paint = |first: usize, out: &mut [u8], lines: &mut Lines| {
+        let film = scene.camera.zip(film).and_then(|(c, (image, _))| Some((c, image, FilmPlan::new(&c, (self.width, self.height), (image.width, image.height))?)));
+        let painter = Painter { film: film.as_ref(), s: scene, plan: &plan, recording: picture, width, height, cursors: &self.cursors };
+        let paint = |first: usize, out: &mut [u8], lines: &mut [Lines; 2]| {
             for (y, row) in out.chunks_exact_mut(width * 4).enumerate() {
                 painter.row(first + y, row, lines);
             }
@@ -98,7 +101,7 @@ impl Cpu {
         match self.format {
             Format::Bgrx => {
                 out.resize(width * height * 4, 0);
-                share(out.chunks_mut(band * width * 4).enumerate(), Lines::default, |lines, (i, rows)| {
+                share(out.chunks_mut(band * width * 4).enumerate(), <[Lines; 2]>::default, |lines, (i, rows)| {
                     paint(i * band, rows, lines);
                     Ok(())
                 })?;
@@ -107,7 +110,7 @@ impl Cpu {
                 out.resize(Yuv::len(self.width, self.height), 0);
                 let (light, color) = out.split_at_mut(width * height);
                 let pieces = light.chunks_mut(band * width).zip(color.chunks_mut(band / 2 * width)).enumerate();
-                share(pieces, <(Lines, Vec<u8>, Vec<u8>)>::default, |(lines, rows, spare), (i, (light, color))| {
+                share(pieces, <([Lines; 2], Vec<u8>, Vec<u8>)>::default, |(lines, rows, spare), (i, (light, color))| {
                     rows.resize(light.len() * 4, 0);
                     paint(i * band, rows, lines);
                     let p = Picture { data: rows, stride: width * 4, width: width as u32, height: (light.len() / width) as u32 };
@@ -136,6 +139,50 @@ struct Lines {
     sum: Vec<[f32; 4]>,
 }
 
+impl Lines {
+    /// Scales one row of a picture into `sum`, from 0 to 255.
+    fn scale(&mut self, image: &Image, (across, down): (&Taps, &Taps), y: usize, columns: std::ops::Range<usize>) {
+        let (first, weights) = down.of(y);
+        let (slots, width) = (weights.len(), across.first.len());
+        if self.held.len() != slots {
+            self.held = vec![None; slots];
+            self.data = vec![vec![[0.0; 4]; width]; slots];
+        }
+        self.sum.clear();
+        self.sum.resize(width, [0.0; 4]);
+        for (i, w) in weights.iter().enumerate() {
+            if *w == 0.0 {
+                continue;
+            }
+            let from = first + i;
+            let slot = from % slots;
+            if self.held[slot] != Some(from) {
+                self.held[slot] = Some(from);
+                let stride = image.width as usize * 4;
+                let row = image.data[from * stride..][..stride].as_chunks::<4>().0;
+                for x in columns.clone() {
+                    let (first, weights) = across.of(x);
+                    let mut sum = [0f32; 4];
+                    for (p, w) in row[first..first + weights.len()].iter().zip(weights) {
+                        for c in 0..4 {
+                            sum[c] += f32::from(p[c]) * w;
+                        }
+                    }
+                    self.data[slot][x] = sum;
+                }
+            }
+            for (s, d) in self.sum[columns.clone()].iter_mut().zip(&self.data[slot][columns.clone()]) {
+                for c in 0..4 {
+                    s[c] += d[c] * w;
+                }
+            }
+        }
+        for s in &mut self.sum[columns] {
+            *s = s.map(|v| v.clamp(0.0, 255.0));
+        }
+    }
+}
+
 struct Painter<'a> {
     s: &'a Scene,
     plan: &'a Plan,
@@ -143,6 +190,7 @@ struct Painter<'a> {
     width: usize,
     height: usize,
     cursors: &'a [CursorImage],
+    film: Option<&'a (CameraAt, &'a Image, FilmPlan)>,
 }
 
 /// Distance to the edge of a rounded rectangle. Negative inside.
@@ -158,7 +206,7 @@ fn mix(a: [f32; 3], b: [f32; 3], part: f32) -> [f32; 3] {
 }
 
 impl Painter<'_> {
-    fn row(&self, y: usize, out: &mut [u8], lines: &mut Lines) {
+    fn row(&self, y: usize, out: &mut [u8], [lines, film]: &mut [Lines; 2]) {
         let (s, zoom) = (self.s, self.plan.zoom);
         let cy = s.view.y + (y as f32 + 0.5) / zoom;
         let canvas = (s.view.width * zoom, s.view.height * zoom);
@@ -172,7 +220,7 @@ impl Painter<'_> {
         let inside_y = edge(r.x + r.width / 2.0, cy, r, 0.0);
         let covers = inside_y * zoom < 0.5;
         if covers {
-            self.line(y, touched.clone(), lines);
+            lines.scale(self.recording, (&self.plan.columns, &self.plan.rows), y.min(self.height - 1), touched.clone());
         }
         // Rows through the round corners start a corner's width further in.
         let near = cy < r.y + self.plan.picture_corner + 1.0 || cy > r.y + r.height - self.plan.picture_corner - 1.0;
@@ -214,47 +262,32 @@ impl Painter<'_> {
         }
         self.rings(y, out);
         self.cursor(y, out);
+        self.camera(y, out, film);
     }
 
-    /// Scales one row of the recording into `lines.sum`, from 0 to 255.
-    fn line(&self, y: usize, columns: std::ops::Range<usize>, lines: &mut Lines) {
-        let (first, weights) = self.plan.rows.of(y.min(self.height - 1));
-        let slots = weights.len();
-        if lines.held.len() != slots {
-            lines.held = vec![None; slots];
-            lines.data = vec![vec![[0.0; 4]; self.width]; slots];
+    /// L6. The same as camera.wgsl.
+    fn camera(&self, y: usize, out: &mut [u8], lines: &mut Lines) {
+        let Some((c, image, plan)) = self.film else { return };
+        let (cy, blur) = (y as f32 + 0.5, c.shadow.blur.max(0.01));
+        let reach = if c.shadow.strength > 0.0 { blur + c.shadow.down.abs() + 2.0 } else { 1.0 };
+        if cy < c.area.y - reach || cy > c.area.y + c.area.height + reach {
+            return;
         }
-        lines.sum.clear();
-        lines.sum.resize(self.width, [0.0; 4]);
-        for (i, w) in weights.iter().enumerate() {
-            if *w == 0.0 {
-                continue;
-            }
-            let from = first + i;
-            let slot = from % slots;
-            if lines.held[slot] != Some(from) {
-                lines.held[slot] = Some(from);
-                let stride = self.recording.width as usize * 4;
-                let row = self.recording.data[from * stride..][..stride].as_chunks::<4>().0;
-                for x in columns.clone() {
-                    let (first, weights) = self.plan.columns.of(x);
-                    let mut sum = [0f32; 4];
-                    for (p, w) in row[first..first + weights.len()].iter().zip(weights) {
-                        for c in 0..4 {
-                            sum[c] += f32::from(p[c]) * w;
-                        }
-                    }
-                    lines.data[slot][x] = sum;
-                }
-            }
-            for (s, d) in lines.sum[columns.clone()].iter_mut().zip(&lines.data[slot][columns.clone()]) {
-                for c in 0..4 {
-                    s[c] += d[c] * w;
-                }
-            }
+        let covers = (plan.y.start as usize..plan.y.end as usize).contains(&y);
+        if covers {
+            lines.scale(image, (&plan.columns, &plan.rows), y - plan.y.start as usize, 0..plan.columns.first.len());
         }
-        for s in &mut lines.sum[columns] {
-            *s = s.map(|v| v.clamp(0.0, 255.0));
+        let column = |v: f32| v.clamp(0.0, self.width as f32) as usize;
+        for x in column((c.area.x - reach).floor())..column((c.area.x + c.area.width + reach).ceil()) {
+            let cx = x as f32 + 0.5;
+            let s = (0.5 - edge(cx, cy - c.shadow.down, &c.area, c.corner) / (2.0 * blur)).clamp(0.0, 1.0);
+            let shade = c.shadow.strength * s * s * (3.0 - 2.0 * s);
+            let part = (0.5 - edge(cx, cy, &c.area, c.corner)).clamp(0.0, 1.0);
+            let color = if part > 0.0 && covers { lines.sum.get(x.wrapping_sub(plan.x.start as usize)).copied().unwrap_or_default() } else { [0.0; 4] };
+            let keep = 1.0 - (part + (1.0 - part) * shade) * c.alpha;
+            for (o, v) in out[x * 4..][..3].iter_mut().zip(color) {
+                *o = (f32::from(*o) * keep + v * part * c.alpha + 0.5) as u8;
+            }
         }
     }
 

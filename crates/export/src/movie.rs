@@ -1,17 +1,18 @@
 //! A recording with its settings: what the finished video shows at any
 //! moment. The preview and the export both ask here, so they match.
 
-use crate::picture::SectionVideo;
+use crate::picture::{SectionFilm, SectionVideo};
+use crate::stage::{Framing, Layout, SmallBox, Stage, fit, mix_area};
 use anyhow::{Context, ensure};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
 use std::sync::Arc;
 use swoomo_cursors::{Drawing, FRAMES, Shape, Style, Themes, draw};
-use swoomo_media::Frame;
+use swoomo_media::{Frame, FrameAt, MkvReader};
 use swoomo_motion::{Camera, Click, HOLD, LEAD, Manner, Place, Pointer, Smoothing, Stretch, Zoom, from_clicks, from_rests, place_at};
 use swoomo_project::{ClickEffect, ClickSource, Color, Crop, Cuts, Edit, Effect, Event, Project, Rect, Section, State};
-use swoomo_render::{Area, CursorAt, CursorImage, Ring, Scene, Shadow};
+use swoomo_render::{Area, CameraAt, CursorAt, CursorImage, FilmOf, Ring, Scene, Shadow};
 
 /// A section and where it starts in the video. Pauses are gone.
 pub(crate) struct Span {
@@ -25,6 +26,10 @@ pub struct Movie {
     pub(crate) project: Project,
     pub(crate) spans: Vec<Span>,
     pub(crate) events: Vec<Event>,
+    /// R5. The camera's pictures in each section.
+    films: Vec<Vec<FrameAt>>,
+    /// Width of the camera's picture divided by its height.
+    aspect: Option<f32>,
     crop: Option<Rect>,
     has_clicks: bool,
     /// The recorded pictures of the pointer, and the shapes they show.
@@ -57,7 +62,21 @@ impl Movie {
             Event::Cursor { t, .. } | Event::CursorHidden { t } | Event::Click { t, .. } | Event::Clock { t, .. } => t,
             Event::CursorImage { .. } => i64::MIN,
         });
+        let (mut films, mut aspect) = (vec![], None);
+        for s in &spans {
+            // A damaged camera file must not cost the rest of the recording.
+            let film = s.section.camera.as_ref().and_then(|name| {
+                let path = project.media(name).ok()?;
+                let r = MkvReader::open(&path).ok().filter(|r| r.width > 0 && r.height > 0)?;
+                Some((MkvReader::frames(&path).ok()?, r.width as f32 / r.height as f32))
+            });
+            let film = film.filter(|f| !f.0.is_empty());
+            aspect = aspect.or(film.as_ref().map(|f| f.1.clamp(0.2, 5.0)));
+            films.push(film.map_or(vec![], |f| f.0));
+        }
         let mut this = Self {
+            films,
+            aspect,
             project: project.clone(),
             spans,
             events,
@@ -195,6 +214,11 @@ impl Movie {
         (even(w), even(h))
     }
 
+    /// Whether clicks could be recorded. Without them, zooms are guesses.
+    pub fn has_clicks(&self) -> bool {
+        self.has_clicks
+    }
+
     /// When the mouse was clicked, in recording time.
     pub fn clicks(&self) -> &[i64] {
         &self.clicks
@@ -205,34 +229,92 @@ impl Movie {
         &self.cursors
     }
 
-    pub fn player(&self) -> Player<'_> {
-        Player { movie: self, video: None }
+    /// L6. The camera's small box, for letting the mouse move it. None without
+    /// a camera. Its numbers are on the canvas, see `canvas`.
+    pub fn small_box(&self, edit: &Edit) -> Option<SmallBox> {
+        self.aspect.map(|a| SmallBox::new(self.canvas(edit.crop), a, &edit.camera))
     }
+
+    pub fn has_camera(&self) -> bool {
+        self.aspect.is_some()
+    }
+
+    /// The stretches of the recording with camera pictures.
+    pub fn filmed(&self, delay: i64) -> Vec<std::ops::Range<i64>> {
+        let part = |(s, f): (&Span, &Vec<FrameAt>)| {
+            let (first, last) = (f.first()?.t + delay, f.last()?.t + delay);
+            // It may start late or stop early by a moment.
+            let a = if first < SLACK { 0 } else { first };
+            let b = if last + SLACK > s.length { s.length } else { last };
+            (a < b).then_some(s.start + a..s.start + b)
+        };
+        self.spans.iter().zip(&self.films).filter_map(part).collect()
+    }
+
+    /// Size of the canvas: the video's shape, with 1080 on the shorter side.
+    pub fn canvas(&self, crop: Option<Crop>) -> (f32, f32) {
+        let (w, h) = self.shape(crop);
+        let grow = LINES / w.min(h);
+        (w * grow, h * grow)
+    }
+
+    pub fn player(&self) -> Player<'_> {
+        Player { movie: self, video: None, film: None }
+    }
+}
+
+/// A camera without pictures for this long is gone.
+const SLACK: i64 = 1_000_000_000;
+
+/// The pictures of one moment.
+pub struct Shot<'a> {
+    pub screen: &'a Frame,
+    /// Whether `screen` is another one than before.
+    pub new: bool,
+    /// R5. The camera's picture, if it was asked for.
+    pub film: FilmOf<'a>,
+    /// Whether `screen` is already the right one.
+    pub there: bool,
 }
 
 /// Reads the recording's pictures.
 pub struct Player<'a> {
     movie: &'a Movie,
     video: Option<(usize, SectionVideo)>,
+    film: Option<(usize, SectionFilm<'a>)>,
 }
 
 impl Player<'_> {
-    /// The picture at a moment, and whether it is new since the last call.
-    pub fn show(&mut self, t: i64) -> anyhow::Result<(&Frame, bool)> {
-        self.approach(t, usize::MAX).map(|a| (a.0, a.1))
+    /// The pictures for a scene of `look`, at a moment of its video.
+    pub fn show(&mut self, look: &Look, t: i64, scene: &Scene) -> anyhow::Result<Shot<'_>> {
+        self.approach(look, t, scene, usize::MAX)
     }
 
     /// The same, but stops at an earlier picture after reading this many, so
-    /// that a window can show something soon. Also returns whether it arrived.
-    pub fn approach(&mut self, t: i64, most: usize) -> anyhow::Result<(&Frame, bool, bool)> {
+    /// that a window can show something soon.
+    pub fn approach(&mut self, look: &Look, t: i64, scene: &Scene, most: usize) -> anyhow::Result<Shot<'_>> {
+        let t = look.cuts.recording(t);
         let span = self.movie.span(t);
         let s = &self.movie.spans[span];
         let mut video = match self.video.take() {
             Some((i, v)) if i == span => v,
             _ => SectionVideo::open(&self.movie.project, &s.section)?,
         };
-        let (new, there) = video.approach(t - s.start, most)?;
-        Ok((self.video.insert((span, video)).1.picture(), new, there))
+        let Some(c) = &scene.camera else {
+            let (new, there) = video.approach(t - s.start, most)?;
+            return Ok(Shot { screen: self.video.insert((span, video)).1.picture(), new, film: None, there });
+        };
+        if self.film.as_ref().is_none_or(|f| f.0 != span) {
+            self.film = Some((span, SectionFilm::open(&self.movie.project, &s.section, &self.movie.films[span])));
+        }
+        let film = &mut self.film.as_mut().expect("opened above").1;
+        // Side by side, because both take a while.
+        let (film, read) = std::thread::scope(|scope| {
+            let screen = scope.spawn(|| video.approach(t - s.start, most));
+            (film.show(t - s.start - look.delay, c.rows()), screen.join())
+        });
+        let (new, there) = read.map_err(|_| anyhow::anyhow!("reading the recording failed"))??;
+        Ok(Shot { screen: self.video.insert((span, video)).1.picture(), new, film, there })
     }
 }
 
@@ -256,6 +338,10 @@ pub struct Look {
     /// Start of each section in recording time, the part of its picture that
     /// shows, and where.
     cards: Vec<(i64, Area, Area)>,
+    /// L5, L6. None when the camera never shows.
+    stage: Option<Stage>,
+    /// How much later than it was recorded the camera shows.
+    delay: i64,
     pointers: Pointers,
     pointer: Pointer,
     camera: Camera,
@@ -278,9 +364,7 @@ const LINES: f32 = 1080.0;
 impl Look {
     pub fn new(movie: &Movie, edit: &Edit) -> anyhow::Result<Self> {
         let cuts = movie.cuts(edit);
-        let (w, h) = movie.shape(edit.crop);
-        let grow = LINES / w.min(h);
-        let canvas = (w * grow, h * grow);
+        let canvas = movie.canvas(edit.crop);
         let frame = edit.frame.as_ref();
         // Narrow windows would lose too much to the usual padding.
         let padding = frame.map_or(0.0, |f| f.padding);
@@ -289,10 +373,7 @@ impl Look {
         for (i, span) in movie.spans.iter().enumerate() {
             let source = movie.source(i, edit.crop)?;
             // Another size than the first section's is fitted and centred.
-            let scale = (inner.width / source.width).min(inner.height / source.height);
-            let (width, height) = (source.width * scale, source.height * scale);
-            let card = Area::new((canvas.0 - width) / 2.0, (canvas.1 - height) / 2.0, width, height);
-            cards.push((span.start, source, card));
+            cards.push((span.start, source, fit((source.width, source.height), inner)));
         }
         let inset = frame.map_or(0.0, |f| f.inset);
         // The pointer on the canvas, still in recording time.
@@ -334,16 +415,22 @@ impl Look {
         let manner = Manner { smoothing: edit.cursor, steady: edit.steady, hide: edit.hide_idle.map(|s| (f64::from(s) * 1e9) as i64) };
         let pointer = Pointer::new(&stretches(&recorded, &cuts), &pointer_clicks, manner, length);
         let camera = Camera::new(&in_video(&zooms, &cuts), &pointer, edit.style, canvas, length);
+        let delay = i64::from(edit.camera.delay) * 1_000_000;
+        let (corner, shadow) = frame.map_or((0.0, 0.0), |f| (f.corners, f.shadow));
+        let framing = Framing { canvas, padding, corner, shadow: shadow_of(shadow, 1.0) };
+        let stage = movie.aspect.map(|a| Stage::new(framing, &edit.camera, a, &movie.filmed(delay), &cuts)).filter(Stage::is_used);
         let color = |c: Color| c.map(|v| f32::from(v) / 255.0);
         Ok(Self {
             canvas,
             pointers: Pointers::new(movie, edit, if edit.click_dip { pointer_clicks } else { vec![] }),
             cuts,
             background: frame.map_or([[0.0; 3]; 2], |f| [color(f.background.0), color(f.background.1)]),
-            corner: frame.map_or(0.0, |f| f.corners),
+            corner,
             inset: frame.map_or(0.0, |f| f.inset),
             inset_color: frame.map_or([0.0; 3], |f| color(f.inset_color)),
-            shadow: frame.map_or(0.0, |f| f.shadow),
+            shadow,
+            stage,
+            delay,
             cards,
             pointer,
             camera,
@@ -360,12 +447,28 @@ impl Look {
         self.pointers.draw(self.raster(size))
     }
 
+    /// Whether `cursors` gives the same pictures for both. Drawing them takes a
+    /// moment, and most settings do not change them.
+    pub fn same_cursors(&self, other: &Self, size: (u32, u32)) -> bool {
+        let of = |l: &Self| (l.raster(size), l.pointers.style);
+        of(self) == of(other) && self.pointers.shapes == other.pointers.shapes
+    }
+
     /// Pixels for each unit of an illustration, enough for the closest zoom.
     fn raster(&self, size: (u32, u32)) -> f32 {
         let (_, source, card) = self.cards[0];
         let level = self.zooms.iter().map(|z| z.level).fold(1.0, f32::max);
         let unit = card.width / source.width * size.0 as f32 / self.canvas.0 * self.pointers.size * self.pointers.unit;
         (unit * level).clamp(0.5, 24.0)
+    }
+
+    /// L6. Where the small box is at a moment, in parts of the video's size.
+    /// None while something else shows.
+    pub fn small_box(&self, t: i64) -> Option<Area> {
+        let (stage, size) = (self.stage.as_ref()?, (self.canvas.0 as u32, self.canvas.1 as u32));
+        let a = self.scene(t, size).camera.filter(|_| stage.is_small(t))?.area;
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        Some(Area::new(a.x / w, a.y / h, a.width / w, a.height / h))
     }
 
     /// All zooms, in recording time. `in_video` gives those that are left.
@@ -384,18 +487,35 @@ impl Look {
         let scale = k.0.min(k.1);
         let grow = |a: Area| Area::new(a.x * k.0, a.y * k.1, a.width * k.0, a.height * k.1);
         let (_, source, card) = self.cards[self.cards.partition_point(|c| c.0 <= recorded).max(1) - 1];
-        let (card, inset) = (grow(card), self.inset * scale);
         let view = self.camera.at(t);
-        let view = grow(Area::new(view.x, view.y, view.width, view.height));
+        let mut view = Area::new(view.x, view.y, view.width, view.height);
+        let layout = self.stage.as_ref().map(|s| s.at(t, card, self.canvas.0 / view.width));
+        // Where the picture is, and where it would be without the camera.
+        let usual = card.shrink(self.inset);
+        let (mut place, mut part, mut shade) = (card, Area::new(0.0, 0.0, 1.0, 1.0), 1.0);
+        if let Some(l) = layout.filter(|l| l.screen != card || l.inside > 0.0) {
+            // The zoom stays inside the card: a part of the picture fills it.
+            let level = view.width / self.canvas.0;
+            let middle = ((view.x + view.width / 2.0 - usual.x) / usual.width, (view.y + view.height / 2.0 - usual.y) / usual.height);
+            let from = |m: f32| (m - level / 2.0).clamp(0.0, 1.0 - level.min(1.0));
+            let zoomed = Area::new(from(middle.0), from(middle.1), level.min(1.0), level.min(1.0));
+            (place, part, shade) = (l.screen, mix_area(part, zoomed, l.inside), l.shade);
+            view = mix_area(view, Area::new(0.0, 0.0, self.canvas.0, self.canvas.1), l.inside);
+        }
+        let moved = Moved { from: usual, part, to: place.shrink(self.inset) };
+        let source = Area::new(source.x + part.x * source.width, source.y + part.y * source.height, part.width * source.width, part.height * source.height);
+        let (card, inset, view) = (grow(place), self.inset * scale, grow(view));
         let picture = card.shrink(inset);
+        let seen = layout.map_or(1.0, |l| l.pointer);
         let cursor = self.pointer.at(t).zip(self.pointers.at(recorded, t)).and_then(|((x, y), (image, drawn))| {
             // From recording pixels to video pixels.
             let real = picture.width / source.width * self.pointers.size;
             let scale = if drawn { real * self.pointers.unit / self.raster(size) * self.pointers.press(t) } else { real };
+            let (x, y) = moved.point(x, y);
             let (mut x, mut y) = (x * k.0, y * k.1);
             // It leaves softly at the edge of the picture. Behind it are
             // things that were not recorded, or were cropped away.
-            let alpha = self.pointer.opacity(t) * (1.0 - outside(&picture, x, y) / (EDGE * scale_of(k))).clamp(0.0, 1.0);
+            let alpha = seen * self.pointer.opacity(t) * (1.0 - outside(&picture, x, y) / (EDGE * scale_of(k))).clamp(0.0, 1.0);
             if alpha == 0.0 {
                 return None;
             }
@@ -406,7 +526,7 @@ impl Look {
             let way = if self.shutter > 0 { self.pointer.moved(t, self.shutter) } else { (0.0, 0.0) };
             // A pointer that was thrown across the screen is not a long bar.
             let short = (LONGEST / way.0.hypot(way.1).max(1.0)).min(1.0);
-            Some(CursorAt { image, x, y, scale, alpha, trail: (way.0 * short * k.0, way.1 * short * k.1) })
+            Some(CursorAt { image, x, y, scale, alpha, trail: (way.0 * short * k.0 * moved.scale(), way.1 * short * k.1 * moved.scale()) })
         });
         Scene {
             background: self.background,
@@ -414,30 +534,41 @@ impl Look {
             corner: self.corner * scale,
             inset,
             inset_color: self.inset_color,
-            shadow: Shadow { strength: self.shadow, blur: 40.0 * scale, down: 14.0 * scale },
+            shadow: shadow_of(self.shadow * shade, scale),
             source,
             view,
-            rings: self.rings(t, k),
+            rings: if seen > 0.0 { self.rings(t, k, &moved, seen) } else { vec![] },
             cursor,
+            camera: layout.filter(|l| l.alpha > 0.0).and_then(|l| self.film(&l, scale, &grow)),
         }
     }
 
+    fn film(&self, l: &Layout, scale: f32, grow: &dyn Fn(Area) -> Area) -> Option<CameraAt> {
+        let stage = self.stage.as_ref()?;
+        let shadow = Shadow { strength: l.shadow.strength, blur: l.shadow.blur * scale, down: l.shadow.down * scale };
+        Some(CameraAt { area: grow(l.camera), source: stage.cover(&l.camera), corner: l.corner * scale, shadow, mirror: stage.mirror(), alpha: l.alpha })
+    }
+
     /// C8. The effects of the last clicks.
-    fn rings(&self, t: i64, k: (f32, f32)) -> Vec<Ring> {
+    fn rings(&self, t: i64, k: (f32, f32), moved: &Moved, seen: f32) -> Vec<Ring> {
         if self.click.kind == Effect::None {
             return vec![];
         }
         let color = self.click.color.map(|v| f32::from(v) / 255.0);
-        let size = RADIUS * self.click.size * scale_of(k);
+        let size = RADIUS * self.click.size * scale_of(k) * moved.scale();
         let mut out = vec![];
         let first = self.clicks.partition_point(|c| c.t < t - LONG);
         for c in self.clicks[first..].iter().take_while(|c| c.t <= t) {
+            let (x, y) = moved.point(c.x, c.y);
+            if moved.part.width < 1.0 && outside(&moved.to, x, y) > 0.0 {
+                continue; // the zoom has left it behind
+            }
             let mut add = |delay: i64, time: i64, ring: &dyn Fn(f32, f32) -> (f32, f32, f32)| {
                 let v = (t - c.t - delay) as f32 / time as f32;
                 if (0.0..1.0).contains(&v) {
                     // Fast at first, then slower.
                     let (radius, width, alpha) = ring(1.0 - (1.0 - v) * (1.0 - v) * (1.0 - v), 1.0 - v);
-                    out.push(Ring { x: c.x * k.0, y: c.y * k.1, radius: radius * size, width: width * size, color, alpha });
+                    out.push(Ring { x: x * k.0, y: y * k.1, radius: radius * size, width: width * size, color, alpha: alpha * seen });
                 }
             };
             match self.click.kind {
@@ -466,6 +597,36 @@ const LONG: i64 = 800_000_000;
 const EDGE: f32 = 10.0;
 /// The longest blur of the pointer, on the canvas.
 const LONGEST: f32 = 160.0;
+
+/// The usual shadow of a card.
+fn shadow_of(strength: f32, scale: f32) -> Shadow {
+    Shadow { strength, blur: 40.0 * scale, down: 14.0 * scale }
+}
+
+/// Where the picture went when the view is not the usual one.
+struct Moved {
+    from: Area,
+    /// The part of the picture that shows, from 0.0 to 1.0.
+    part: Area,
+    to: Area,
+}
+
+impl Moved {
+    fn scale(&self) -> f32 {
+        self.to.width / self.from.width / self.part.width
+    }
+
+    fn point(&self, x: f32, y: f32) -> (f32, f32) {
+        if self.from == self.to && self.part.width == 1.0 {
+            return (x, y);
+        }
+        let axis = |v: f32, a: f32, size: f32, part: f32, by: f32, b: f32, now: f32| b + ((v - a) / size - part) / by * now;
+        (
+            axis(x, self.from.x, self.from.width, self.part.x, self.part.width, self.to.x, self.to.width),
+            axis(y, self.from.y, self.from.height, self.part.y, self.part.height, self.to.y, self.to.height),
+        )
+    }
+}
 
 fn scale_of(k: (f32, f32)) -> f32 {
     k.0.min(k.1)

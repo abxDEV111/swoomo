@@ -27,8 +27,9 @@ fn main() -> anyhow::Result<()> {
     let (mut second, mut other) = (Renderer::new(size.0, size.1, Format::Bgrx, look.cursors(size))?, movie.player());
     let mut show = |t: i64| -> anyhow::Result<f64> {
         let start = Instant::now();
-        let (frame, new) = player.show(look.cuts().recording(t))?;
-        renderer.draw(&look.scene(t, size), frame, new)?;
+        let scene = look.scene(t, size);
+        let shot = player.show(&look, t, &scene)?;
+        renderer.draw(&scene, shot.screen, shot.new, shot.film)?;
         renderer.take(&mut out)?;
         Ok(ms(start))
     };
@@ -41,8 +42,9 @@ fn main() -> anyhow::Result<()> {
     let row = 600;
     for n in 0..row {
         let t = n * 16_666_667 % length;
-        let (frame, new) = other.show(look.cuts().recording(t))?;
-        second.draw(&look.scene(t, size), frame, new)?;
+        let scene = look.scene(t, size);
+        let shot = other.show(&look, t, &scene)?;
+        second.draw(&scene, shot.screen, shot.new, shot.film)?;
         while second.is_full() {
             second.take(&mut back)?;
         }
@@ -54,7 +56,8 @@ fn main() -> anyhow::Result<()> {
     let mut third = movie.player();
     report("jump, first picture", (0..40).map(|n| {
         let start = Instant::now();
-        third.approach(length / 41 * (n * 17 % 41), 1).map(|_| ms(start))
+        let t = length / 41 * (n * 17 % 41);
+        third.approach(&look, t, &look.scene(t, size), 1).map(|_| ms(start))
     }).collect::<Result<_, _>>()?);
     Ok(())
 }

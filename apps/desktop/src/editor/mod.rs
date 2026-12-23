@@ -1,5 +1,6 @@
 //! The editor: one window for one recording, in a process of its own.
 
+mod camera;
 mod crop;
 mod export;
 mod history;
@@ -21,8 +22,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use swoomo_export::{Movie, in_video};
-use swoomo_project::{ClickEffect, Cuts, Edit, Effect, Project};
-use timeline::{Act, Chosen, Given, Timeline};
+use swoomo_project::{CameraLook, ClickEffect, Cuts, Edit, Effect, Project, View, ViewFrom};
+use timeline::{Act, Chosen, Given, Timeline, Track};
 
 pub const SIZE: Vec2 = vec2(1280.0, 860.0);
 pub const LEAST_SIZE: Vec2 = vec2(860.0, 560.0);
@@ -31,6 +32,9 @@ const PANEL_WIDTH: f32 = 316.0;
 const MOST_AHEAD: i64 = 250_000_000;
 /// One frame of a usual screen.
 const DESKTOP: i64 = 16_666_667;
+/// Pictures that wait for the screen while a graphics card draws. Measured
+/// with `scripts/real-test.sh`, because nothing tells the program.
+const QUEUE: i64 = 2;
 /// Settings are saved once they have been left alone for this long.
 const SAVE: Duration = Duration::from_millis(300);
 
@@ -41,6 +45,13 @@ struct Open {
     panel: Panel,
     /// `edit.clips`, ready to use.
     cuts: Arc<Cuts>,
+}
+
+impl Open {
+    /// The white line's moment in the recording.
+    fn at(&self) -> i64 {
+        self.cuts.recording(self.transport.now().min(self.cuts.length() - 1))
+    }
 }
 
 pub struct Editor {
@@ -104,7 +115,8 @@ fn shown(e: &Edit, cropping: bool) -> Edit {
     if !cropping {
         return e;
     }
-    Edit { crop: None, frame: None, auto_zoom: false, click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
+    let camera = CameraLook { views: vec![ViewFrom { start: 0, view: View::Screen }], ..e.camera.clone() };
+    Edit { crop: None, frame: None, auto_zoom: false, camera, click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
 }
 
 impl Editor {
@@ -242,7 +254,7 @@ impl Editor {
             let cuts = Arc::new(movie.cuts(&self.edit));
             // Plays by itself in tests without a keyboard.
             if std::env::var_os("SWOOMO_STATS").is_some_and(|v| v == "play") { transport.play(0, &cuts) } else { transport.stop(0) }
-            Open { transport, panel: Panel::new(ui.ctx(), &movie, &self.edit), cuts, movie }
+            Open { transport, panel: Panel::new(ui.ctx(), &movie, &self.edit), cuts, movie: movie.clone() }
         });
         let now = o.transport.now();
         let mut t = now;
@@ -257,7 +269,9 @@ impl Editor {
             ui.ctx().request_repaint();
         }
         self.preview.ask(Want { edit: self.look.clone(), size: self.size.unwrap_or(pixels), t: t.min(o.cuts.length() - 1) });
+        let mut small = None;
         if let Some(d) = self.preview.picture() {
+            small = d.small;
             if let Some(id) = self.screen.texture(&d, ui.ctx(), frame) {
                 egui::Image::new((id, size)).paint_at(ui, place);
             }
@@ -265,7 +279,9 @@ impl Editor {
                 // It leaves this window one frame from now, and the desktop
                 // needs one more to put all windows together. If it shows an
                 // earlier moment than what is heard then, ask sooner.
-                let next = now + (ui.input(|i| i.stable_dt).min(0.1) * 1e9) as i64 + DESKTOP;
+                let one = (ui.input(|i| i.stable_dt).min(0.1) * 1e9) as i64;
+                let queue = if frame.wgpu_render_state().is_some() { QUEUE * one.min(DESKTOP) } else { 0 };
+                let next = now + one + queue + DESKTOP;
                 self.ahead = (self.ahead + (next - d.t).clamp(-MOST_AHEAD, MOST_AHEAD) / 8).clamp(0, MOST_AHEAD);
             }
             self.shown = d.number;
@@ -280,7 +296,14 @@ impl Editor {
             return c.over(ui, place, uncropped);
         }
         let canvas = ui.interact(place, ui.scope_id().with("canvas"), Sense::click());
-        if canvas.clicked() {
+        // The box was drawn after the picture, so it gets the mouse first.
+        let before = self.edit.camera.clone();
+        let on_box = small.is_some_and(|s| camera::over(ui, place, &movie, &mut self.edit, s));
+        if self.edit.camera != before {
+            self.changed = Some(Instant::now());
+            ui.ctx().request_repaint();
+        }
+        if canvas.clicked() || on_box {
             self.play_or_pause();
         }
     }
@@ -297,8 +320,9 @@ impl Editor {
     }
 
     fn bottom(&mut self, ui: &mut Ui) {
-        ui.set_height(timeline::HEIGHT + 42.0);
-        let Some((movie, playing)) = self.open.as_ref().map(|o| (o.movie.clone(), o.transport.playing())) else { return };
+        let open = self.open.as_ref().map(|o| (o.movie.clone(), o.transport.playing()));
+        ui.set_height(timeline::height(open.as_ref().is_some_and(|o| o.0.has_camera())) + 42.0);
+        let Some((movie, playing)) = open else { return };
         if let Some(c) = &mut self.cropping {
             if let Some(done) = c.controls(ui, movie.shape(None)) {
                 if let Done::Keep(crop) = done {
@@ -314,7 +338,9 @@ impl Editor {
         let Some(o) = &self.open else { return };
         let (cuts, now) = (o.cuts.clone(), o.transport.now());
         let zooms = in_video(&self.preview.zooms(), &cuts);
-        let act = self.timeline.show(ui, &Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, clicks: movie.clicks(), markers: &self.edit.markers });
+        let filmed = movie.filmed(i64::from(self.edit.camera.delay) * 1_000_000);
+        let camera = movie.has_camera().then_some(Track { views: &self.edit.camera.views, filmed: &filmed });
+        let act = self.timeline.show(ui, &Given { camera, cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, clicks: movie.clicks(), markers: &self.edit.markers });
         match act {
             Some(Act::To(t, true)) => {
                 self.resume |= o.transport.playing();
@@ -344,6 +370,13 @@ impl Editor {
                 self.set_cuts(c);
             }
             Some(Act::Marker(i, t)) => self.edit.markers[i].t = t,
+            Some(Act::View { before, i, to }) => {
+                let now = self.edit.camera.move_start(before, i, to);
+                // Views in between have gone, so the numbers are others.
+                if now != i {
+                    self.timeline.chosen = None;
+                }
+            }
             None => {}
         }
     }
@@ -407,11 +440,13 @@ impl eframe::App for Editor {
         egui::Panel::right("settings").exact_size(PANEL_WIDTH).resizable(false).frame(fill(PANEL, 0, 0)).show(ui, |ui| {
             let Some(o) = &mut self.open else { return };
             let mut cuts = (*o.cuts).clone();
+            let one = matches!(self.timeline.chosen, Some(Chosen::View(_)));
+            let camera = o.movie.has_camera().then(|| (!one).then(|| o.at()));
             // The crop tool shows the plain recording, so nothing here would.
             ui.add_enabled_ui(self.cropping.is_none(), |ui| {
                 o.panel.chosen(ui, &mut self.edit, &mut cuts, &mut self.timeline.chosen);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| o.panel.show(ui, &mut self.edit));
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| o.panel.show(ui, &mut self.edit, camera));
                 });
             });
             if cuts != *o.cuts {

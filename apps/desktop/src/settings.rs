@@ -32,6 +32,10 @@ pub struct Settings {
     /// `None` follows the desktop's default.
     pub microphone_id: Option<String>,
     pub system: bool,
+    /// R5.
+    pub camera: bool,
+    /// `None` is the first one.
+    pub camera_name: Option<String>,
     /// R8. In seconds, 0 for none.
     #[serde(deserialize_with = "seconds")]
     pub countdown: u32,
@@ -65,6 +69,8 @@ impl Default for Settings {
             microphone: true,
             microphone_id: None,
             system: true,
+            camera: false,
+            camera_name: None,
             countdown: 3,
             toggle_key: "Ctrl+Alt+R".into(),
             pause_key: "Ctrl+Alt+P".into(),

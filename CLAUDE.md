@@ -5,12 +5,14 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- Current phase: 3, in three parts: the editor's tools (built), then the webcam with x264 and AGPL, then the rest. Stop after each part. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
+- Current phase: 3, in three parts. The editor's tools, and the camera with x264 and AGPL, are built and wait for the owner. Then comes the rest. Stop after each part. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - For each check, show the command and its output. Record measurements in `docs/decisions.md`.
 - If a finding breaks the plan, stop and report it instead of working around it.
 - Never assume a desktop supports something. Ask at runtime and use the fallback in `plan.md`.
-- Licence is `MIT OR Apache-2.0`. No GPL or AGPL dependencies. Do not copy code from Recordly or Cap.
+- Licence is `AGPL-3.0-or-later`, because x264 is GPL. Dependencies must fit it; `deny.toml` has the list. Do not copy code from Recordly or Cap.
+- Everyone who gets a package must be able to get its source: `scripts/package.sh` makes the source archive too. Publish it beside the packages.
 - Never record typed characters. Input tests handle pointer devices only.
+- Never open the real camera without the owner's yes. Tests use a made-up one: `SWOOMO_FAKE_CAMERA=1`, which the box scripts set, or `unplug:60` to pull its plug after 60 pictures.
 - Must run on old distributions: build for glibc 2.17, and load libpipewire, libinput and similar at runtime.
 - All timestamps are `CLOCK_MONOTONIC` nanoseconds.
 - Use feature IDs from `plan.md` (R3, Z1) in commit messages and tests.
@@ -30,9 +32,10 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 - `scripts/x11-box.sh <command>` runs a program on an invisible 1080p X11 screen, so nothing shows on the desktop. It has its own silent sound server. `SCREENS=2` gives two screens.
 - `scripts/wayland-box.sh <command>` does the same on Wayland with GNOME's window manager. It cannot record: use `swoomo-app --fake`.
 - `scripts/gnome-box.sh <command>` is the closest to a real GNOME desktop on X11: its window manager, drawn by the real graphics card.
-- `scripts/test-bar.sh` uses the recording bar like a person does, on both X11 desktops. Run it after every change to the bar.
-- `scripts/test-editor.sh` uses the editor like a person does, on both desktops, and leaves pictures in `target/editor/`. Run it after every change to the editor.
-- `scripts/sync-test.sh [seconds]` records flashes and beeps there and measures how far apart they end up in the MP4.
+- `scripts/test-bar.sh` uses the recording bar like a person does, on both X11 desktops and on Wayland, all at once. Run it after every change to the bar. With `SWOOMO_STATS=1`, the bar prints when the camera goes on and off.
+- `scripts/test-editor.sh` uses the editor like a person does, on both desktops, with and without a camera, all four at once. Logs and pictures are in `target/editor/`. Run it after every change to the editor.
+- `scripts/sync-test.sh [seconds]` records flashes and beeps there and measures how far apart they end up in the MP4. `CAMERA=1` in front does it with the camera.
+- `scripts/real-test.sh [seconds]` does it on the real screen, speakers and camera, and measures the editor too. Ask the owner first: about 75 seconds of flashes and beeps.
 - `scripts/export-speed.sh [seconds]` measures whole exports with zooms. Let the laptop rest first: it slows down after two minutes of load.
 - `swoomo-app --edit PROJECT` opens the editor. `SWOOMO_STATS=1` prints its pictures a second; `play` also starts playing.
 - `scripts/editor-sync.sh [x11|gnome]` measures sound against picture in the editor, with cuts. `cargo run --release -p swoomo-export --example preview-speed -- PROJECT` measures its drawing.

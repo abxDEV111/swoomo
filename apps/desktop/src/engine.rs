@@ -8,6 +8,7 @@ use crate::tray::Tray;
 use anyhow::{Context, bail};
 use eframe::egui::{self, ViewportCommand, ViewportId};
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -84,6 +85,8 @@ pub struct View {
     pub seconds: f64,
     pub microphone: Option<f32>,
     pub system: Option<f32>,
+    /// Whether the camera works, if one is recorded.
+    pub camera: Option<bool>,
     pub warnings: Vec<String>,
     pub error: Option<String>,
     pub unfinished: Vec<PathBuf>,
@@ -93,6 +96,9 @@ pub struct View {
     pub aside: Option<x11::Area>,
     /// The whole countdown, in seconds.
     pub countdown: u32,
+    /// The editor has opened, and nobody has used the bar since. Then nobody
+    /// must be filmed or heard, even if the desktop left the bar on the screen.
+    pub away: Option<Instant>,
 }
 
 pub type Shared<T> = Arc<Mutex<T>>;
@@ -107,6 +113,8 @@ pub struct Handle {
     pub settings: Shared<Settings>,
     /// The X11 window to record. Not a setting: windows come and go.
     pub window: Shared<Option<u32>>,
+    /// How often the window was drawn.
+    pub drawn: Arc<AtomicU32>,
     pub send: Sender<Do>,
 }
 
@@ -128,6 +136,7 @@ struct Export {
 }
 
 struct Engine {
+    began: Instant,
     ctx: egui::Context,
     me: Handle,
     fake: bool,
@@ -138,8 +147,6 @@ struct Engine {
     export: Option<Export>,
     tray: Option<Tray>,
     notifier: Option<Notifier>,
-    /// Minimised, because the editor has opened.
-    away: bool,
     quit: bool,
 }
 
@@ -149,13 +156,16 @@ pub struct Start {
     pub record: bool,
     /// Show this finished recording.
     pub done: Option<PathBuf>,
+    /// What to say about it, or what went wrong.
+    pub note: Option<String>,
 }
 
 pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
     let (tx, rx) = channel();
-    let me = Handle { view: Shared::default(), settings: Arc::new(Mutex::new(Settings::load())), window: Shared::default(), send: tx };
+    let me = Handle { view: Shared::default(), settings: Arc::new(Mutex::new(Settings::load())), window: Shared::default(), drawn: Arc::default(), send: tx };
     serve(server, me.clone());
     let mut e = Engine {
+        began: Instant::now(),
         ctx: ctx.clone(),
         me: me.clone(),
         fake: start.fake,
@@ -165,18 +175,20 @@ pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
         export: None,
         tray: None,
         notifier: None,
-        away: false,
         quit: false,
     };
     let spawned = std::thread::Builder::new().name("engine".into()).spawn(move || {
         e.tray = Tray::start(e.me.clone());
         e.notifier = Notifier::start(e.me.clone());
+        if start.done.is_none() {
+            e.view().error = start.note.clone();
+        }
         if running(Who::Recorder) {
             // The window was closed or crashed, and the recording went on.
             e.stage(Stage::Recording { paused: false });
         } else if let Some(p) = start.done {
             let seconds = length(&p);
-            e.done(p, seconds, None);
+            e.done(p, seconds, start.note);
         } else if start.record {
             e.handle(Do::Toggle);
         } else if !e.fake {
@@ -249,6 +261,11 @@ fn arguments(s: &Settings, window: Option<u32>, ask: bool, x11: bool, fake: bool
     }
     if s.system {
         add(&["--system"]);
+    }
+    match &s.camera_name {
+        _ if !s.camera => {}
+        Some(name) => add(&["--camera-name", name]),
+        None => add(&["--camera"]),
     }
     Ok(a)
 }
@@ -456,6 +473,7 @@ impl Engine {
             v.seconds = s["seconds"].as_f64().unwrap_or(0.0);
             v.microphone = s["microphone"].as_f64().map(|l| l as f32);
             v.system = s["system"].as_f64().map(|l| l as f32);
+            v.camera = s["camera"].as_bool();
             v.warnings = s["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).map(short).collect();
         }
         let state = s["state"].as_str().unwrap_or_default();
@@ -516,6 +534,12 @@ impl Engine {
         // Answers once everything is on the disk. If it is gone, `ended` knows.
         let _ = send(Who::Recorder, how);
         self.reap();
+        // After a restart, the recorder is not a known child. Its report is
+        // there once nobody listens at its socket.
+        let since = Instant::now();
+        while running(Who::Recorder) && since.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         self.ended();
         Ok(())
     }
@@ -536,12 +560,14 @@ impl Engine {
             }
             return;
         };
-        let note = match r.ended.as_str() {
-            "source_gone" => Some("The window was closed, so the recording ended.".to_owned()),
-            "disk_full" => Some("The disk is nearly full, so the recording ended early.".to_owned()),
-            "failed" => r.error.clone(),
-            _ => r.warnings.first().cloned(),
+        let why = match r.ended.as_str() {
+            "source_gone" => Some("The window was closed, so the recording ended."),
+            "disk_full" => Some("The disk is nearly full, so the recording ended early."),
+            "failed" => r.error.as_deref(),
+            _ => None,
         };
+        let all: Vec<String> = why.into_iter().map(sentence).chain(r.warnings.iter().map(|w| short(w))).collect();
+        let note = Some(all.join("\n")).filter(|n| !n.is_empty());
         match r.ended.as_str() {
             "discarded" | "cancelled" => {
                 self.stage(Stage::Ready);
@@ -561,9 +587,11 @@ impl Engine {
         if let Err(e) = crate::editor::open(&project) {
             return self.done(project, seconds, Some(format!("{e:#}")));
         }
-        self.view().hidden = false;
+        {
+            let mut v = self.view();
+            (v.hidden, v.away) = (false, Some(Instant::now()));
+        }
         self.stage(Stage::Ready);
-        self.away = true;
         for c in [ViewportCommand::Visible(true), ViewportCommand::Minimized(true)] {
             self.ctx.send_viewport_cmd_to(ViewportId::ROOT, c);
         }
@@ -572,25 +600,50 @@ impl Engine {
 
     fn done(&mut self, project: PathBuf, seconds: f64, note: Option<String>) {
         let was_hidden = std::mem::take(&mut self.view().hidden);
-        if was_hidden && !on_x11() {
-            // Wayland apps cannot bring a minimised window back. A new process
-            // gets a new window, which does appear.
-            use std::os::unix::process::CommandExt;
-            if let Ok(me) = std::env::current_exe() {
-                let _ = Command::new(me).arg("--done").arg(&project).exec();
-            }
+        if !on_x11() && (was_hidden || self.is_unseen()) {
+            self.restart(Some(&project), note.as_deref());
         }
         self.stage(Stage::Done(Done { project, seconds, note: note.map(|n| sentence(&n)), mp4: Mp4::None }));
         self.show();
     }
 
+    /// Wayland does not say that a window is minimised or covered. It only
+    /// stops drawing it.
+    fn is_unseen(&self) -> bool {
+        let before = self.me.drawn.load(Relaxed);
+        // A new window may take a moment, or open behind another one. Without
+        // this, the app could restart for ever.
+        if before == 0 || self.began.elapsed() < Duration::from_secs(3) {
+            return false;
+        }
+        self.ctx.request_repaint();
+        std::thread::sleep(Duration::from_millis(400));
+        self.me.drawn.load(Relaxed) == before
+    }
+
+    /// Wayland apps cannot bring a minimised window back. A new process gets a
+    /// new window, which does appear. Returns only if that fails.
+    fn restart(&self, done: Option<&Path>, note: Option<&str>) {
+        use std::os::unix::process::CommandExt;
+        let Ok(me) = std::env::current_exe() else { return };
+        let options = [("--done", done.map(Path::as_os_str)), ("--note", note.map(OsStr::new))];
+        let options = options.into_iter().filter_map(|(name, v)| Some([OsStr::new(name), v?])).flatten();
+        let _ = Command::new(me).args(self.fake.then_some("--fake")).args(options).exec();
+    }
+
     fn show(&mut self) {
-        if std::mem::take(&mut self.away) && !on_x11() && matches!(self.view().stage, Stage::Ready) {
-            // As in `done`: only a new window can appear.
-            use std::os::unix::process::CommandExt;
-            if let Ok(me) = std::env::current_exe() {
-                let _ = Command::new(me).exec();
-            }
+        let (stage, error, away) = {
+            let mut v = self.view();
+            (v.stage.clone(), v.error.clone(), v.away.take().is_some())
+        };
+        let again = match &stage {
+            Stage::Ready | Stage::Recording { .. } => Some((None, error.as_deref())),
+            // A restart would end an export.
+            Stage::Done(d) if self.export.is_none() => Some((Some(d.project.as_path()), d.note.as_deref())),
+            _ => None,
+        };
+        if let Some((done, note)) = again.filter(|_| !on_x11() && (away || self.is_unseen())) {
+            self.restart(done, note);
         }
         for c in [ViewportCommand::Visible(true), ViewportCommand::Minimized(false), ViewportCommand::Focus] {
             self.ctx.send_viewport_cmd_to(ViewportId::ROOT, c);
@@ -735,6 +788,10 @@ mod tests {
         s.area = Some(Area { rect: Rect { x: 1, y: 2, width: 300, height: 400 }, screen: (1920, 1080) });
         (s.microphone, s.microphone_id) = (true, Some("usb mic".into()));
         assert!(args(&s, None, true).ends_with("--monitor eDP --area 1,2,300,400 --mic-name usb mic"));
+        s.camera = true;
+        assert!(args(&s, None, true).ends_with("--mic-name usb mic --camera"));
+        s.camera_name = Some("HD Webcam".into());
+        assert!(args(&s, None, true).ends_with("--mic-name usb mic --camera-name HD Webcam"));
     }
 
     #[test]

@@ -5,10 +5,10 @@
 # other down.
 #
 # Usage: scripts/export-speed.sh [seconds of video] [clips] [ways]
-#   ways: gpu:openh264 cpu:openh264, or gpu:vaapi for the card's own encoder
+#   ways: gpu:x264 gpu:openh264 cpu:x264, or gpu:vaapi for the card's own encoder
 set -euo pipefail
 cd "$(dirname "$0")/.."
-secs=${1:-15} clips=${2:-typing scroll video} ways=${3:-gpu:openh264 cpu:openh264}
+secs=${1:-15} clips=${2:-typing scroll video} ways=${3:-gpu:x264 cpu:x264}
 cargo build --release -q -p swoomo-media --example encoder-bench
 cargo build --release -q -p swoomo-render --example export-speed
 bin=target/release/examples

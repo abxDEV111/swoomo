@@ -18,6 +18,7 @@ swoomo-render = { path = "../render" }
 
 [dev-dependencies]
 serde_json = "1"
+swoomo-camera = { path = "../camera" }
 swoomo-capture = { path = "../capture" }
 swoomo-recorder = { path = "../recorder" }
 tempfile = "3"

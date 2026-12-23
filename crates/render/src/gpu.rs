@@ -1,7 +1,8 @@
 //! Drawing on the graphics card. The formulas are in scene.wgsl and
 //! colors.wgsl.
 
-use crate::{CursorImage, Format, LARGEST, MOST_RINGS, Plan, Scene, check, taps};
+use crate::film::{Film, Ready};
+use crate::{CursorImage, FilmOf, Format, LARGEST, MOST_RINGS, Plan, Scene, check, taps};
 use anyhow::{Context, bail, ensure};
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -72,10 +73,11 @@ pub struct Gpu {
     packed: Option<wgpu::Texture>,
     reading: VecDeque<Reading>,
     spare: Vec<wgpu::Buffer>,
+    film: Option<Film>,
     failure: Failure,
 }
 
-fn texture(d: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+pub(crate) fn texture(d: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
     d.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -88,32 +90,70 @@ fn texture(d: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureF
     })
 }
 
-const INPUT: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING.union(wgpu::TextureUsages::COPY_DST);
+pub(crate) const INPUT: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING.union(wgpu::TextureUsages::COPY_DST);
 
 const OUTPUT: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::COPY_SRC).union(wgpu::TextureUsages::TEXTURE_BINDING);
 
 /// One triangle over the whole output.
 fn pass(work: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, to: &wgpu::TextureView) {
-    pass_rows(work, pipeline, group, to, None);
+    pass_rows(work, pipeline, group, to, None, true);
 }
 
-/// The same for some rows only: the width, the first row and their number.
-fn pass_rows(work: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, to: &wgpu::TextureView, part: Option<(u32, u32, u32)>) {
+/// The same for a part only: left, top, width and height. Without `clear`, it
+/// is drawn over what is there.
+pub(crate) fn pass_rows(work: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, to: &wgpu::TextureView, part: Option<(u32, u32, u32, u32)>, clear: bool) {
     let mut pass = work.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: to,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            ops: wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
         })],
         ..Default::default()
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
-    if let Some((width, first, count)) = part {
-        pass.set_scissor_rect(0, first, width, count);
+    if let Some((x, y, width, height)) = part {
+        pass.set_scissor_rect(x, y, width, height);
     }
     pass.draw(0..3, 0..1);
+}
+
+pub(crate) fn pipeline(d: &wgpu::Device, module: &wgpu::ShaderModule, entry: &str, layout: Option<&wgpu::BindGroupLayout>, target: wgpu::ColorTargetState) -> wgpu::RenderPipeline {
+    let layout = layout.map(|l| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { bind_group_layouts: &[Some(l)], ..Default::default() }));
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: layout.as_ref(),
+        vertex: wgpu::VertexState { module, entry_point: Some("whole"), compilation_options: Default::default(), buffers: &[] },
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(target)] }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Fills the first pixels and rows of a texture.
+pub(crate) fn send(q: &wgpu::Queue, to: &wgpu::Texture, (width, height): (u32, u32), bytes: &[u8]) {
+    let row = width * to.format().block_copy_size(None).unwrap_or(4);
+    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+    q.write_texture(to.as_image_copy(), bytes, layout, wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
+}
+
+impl taps::Taps {
+    /// First the starting pixels, then one row for each weight.
+    pub(crate) fn send(&self, q: &wgpu::Queue, to: &wgpu::Texture) {
+        let n = self.first.len();
+        let mut table: Vec<f32> = self.first.iter().map(|f| *f as f32).collect();
+        table.resize(n * (self.count + 1), 0.0);
+        for (x, w) in self.weights.chunks_exact(self.count).enumerate() {
+            for (i, w) in w.iter().enumerate() {
+                table[(i + 1) * n + x] = *w;
+            }
+        }
+        send(q, to, (n as u32, self.count as u32 + 1), bytemuck::cast_slice(&table));
+    }
 }
 
 impl Gpu {
@@ -163,27 +203,6 @@ impl Gpu {
             label: None,
             entries: &[entry(0, uniform), picture(1), picture(2), picture(3), picture(4)],
         });
-        let pipeline = |module: &wgpu::ShaderModule, entry: &str, layout: Option<&wgpu::BindGroupLayout>, format: wgpu::TextureFormat| {
-            let layout = layout.map(|l| {
-                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { bind_group_layouts: &[Some(l)], ..Default::default() })
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None,
-                layout: layout.as_ref(),
-                vertex: wgpu::VertexState { module, entry_point: Some("whole"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(format.into())],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         let scene = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
         let colors = device.create_shader_module(wgpu::include_wgsl!("colors.wgsl"));
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
@@ -200,11 +219,11 @@ impl Gpu {
             width,
             height,
             format,
-            pipeline: pipeline(&scene, "save", Some(&layout), Rgba8Unorm),
-            to_screen: pipeline(&scene, "show", Some(&layout), Rgba8Unorm),
-            from_yuv: pipeline(&colors, "from_yuv", None, Rgba8Unorm),
-            to_yuv: pipeline(&colors, "to_yuv", None, R8Unorm),
-            across: pipeline(&scene, "across", Some(&layout), Rgba16Float),
+            pipeline: pipeline(&device, &scene, "save", Some(&layout), Rgba8Unorm.into()),
+            to_screen: pipeline(&device, &scene, "show", Some(&layout), Rgba8Unorm.into()),
+            from_yuv: pipeline(&device, &colors, "from_yuv", None, Rgba8Unorm.into()),
+            to_yuv: pipeline(&device, &colors, "to_yuv", None, R8Unorm.into()),
+            across: pipeline(&device, &scene, "across", Some(&layout), Rgba16Float.into()),
             scaled: None,
             coded: None,
             packed,
@@ -219,6 +238,7 @@ impl Gpu {
             frame,
             reading: VecDeque::new(),
             spare: vec![],
+            film: None,
             failure: Failure::default(),
             device,
             queue,
@@ -240,13 +260,6 @@ impl Gpu {
         self.reading.len()
     }
 
-    /// `height` may leave out rows at the end.
-    fn send(&self, to: &wgpu::Texture, height: u32, bytes: &[u8]) {
-        let row = to.width() * to.format().block_copy_size(None).unwrap_or(4);
-        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
-        self.queue.write_texture(to.as_image_copy(), bytes, layout, wgpu::Extent3d { height, ..to.size() });
-    }
-
     /// Sends the recording's picture, and has the card convert it if needed.
     fn send_recording(&mut self, frame: &Frame, work: &mut wgpu::CommandEncoder) {
         let make = |old: Option<wgpu::Texture>, size: (u32, u32), format, usage| {
@@ -254,10 +267,10 @@ impl Gpu {
         };
         let to = make(self.recording.take(), frame.size(), Rgba8Unorm, INPUT | wgpu::TextureUsages::RENDER_ATTACHMENT);
         match frame {
-            Frame::Bgrx(p) => self.send(&to, p.height, &p.data),
+            Frame::Bgrx(p) => send(&self.queue, &to, frame.size(), &p.data),
             Frame::Yuv(p) => {
                 let coded = make(self.coded.take(), Format::Yuv.layout(p.width, p.height), R8Unorm, INPUT);
-                self.send(&coded, coded.height(), &p.data);
+                send(&self.queue, &coded, (coded.width(), coded.height()), &p.data);
                 pass(work, &self.from_yuv, &self.only(&self.from_yuv, &coded), &to.create_view(&Default::default()));
                 self.coded = Some(coded);
             }
@@ -274,19 +287,6 @@ impl Gpu {
         })
     }
 
-    /// First the starting pixels, then one row for each weight.
-    fn send_taps(&self, to: &wgpu::Texture, t: &taps::Taps) {
-        let n = t.first.len();
-        let mut table: Vec<f32> = t.first.iter().map(|f| *f as f32).collect();
-        table.resize(n * (t.count + 1), 0.0);
-        for (x, w) in t.weights.chunks_exact(t.count).enumerate() {
-            for (i, w) in w.iter().enumerate() {
-                table[(i + 1) * n + x] = *w;
-            }
-        }
-        self.send(to, t.count as u32 + 1, bytemuck::cast_slice(&table));
-    }
-
     /// Replaces the pointer images.
     pub fn set_cursors(&mut self, cursors: Arc<Vec<CursorImage>>) {
         self.pointers = cursors.iter().map(|_| None).collect();
@@ -299,10 +299,14 @@ impl Gpu {
     }
 
     /// Draws for the screen. Nothing travels back from the card.
-    pub fn show(&mut self, s: &Scene, recording: &Frame, changed: bool, to: &wgpu::TextureView) -> anyhow::Result<()> {
+    pub fn show(&mut self, s: &Scene, recording: &Frame, changed: bool, film: FilmOf, to: &wgpu::TextureView) -> anyhow::Result<()> {
         let mut work = self.device.create_command_encoder(&Default::default());
         let group = self.prepare(s, recording, changed, &mut work)?;
+        let over = self.prepare_film(s, film, &mut work);
         pass(&mut work, &self.to_screen, &group, to);
+        if let (Some(f), Some(r)) = (&self.film, &over) {
+            f.draw(&mut work, r, to, true);
+        }
         self.queue.submit([work.finish()]);
         self.check()
     }
@@ -311,7 +315,7 @@ impl Gpu {
     fn prepare(&mut self, s: &Scene, recording: &Frame, changed: bool, work: &mut wgpu::CommandEncoder) -> anyhow::Result<wgpu::BindGroup> {
         check(s, recording, self.cursors.len())?;
         let plan = Plan::new(s, self.width, self.height, recording.size());
-        self.send_taps(&self.rows, &plan.rows);
+        plan.rows.send(&self.queue, &self.rows);
         if changed || self.recording.as_ref().is_none_or(|t| (t.width(), t.height()) != recording.size()) {
             self.send_recording(recording, work);
             // Its texture stays for reuse, but nothing in it counts any more.
@@ -322,7 +326,7 @@ impl Gpu {
             let image = &self.cursors[c.image];
             if self.pointers[c.image].is_none() {
                 let t = texture(&self.device, (image.width, image.height), Rgba8Unorm, INPUT);
-                self.send(&t, image.height, &image.rgba);
+                send(&self.queue, &t, (image.width, image.height), &image.rgba);
                 self.pointers[c.image] = Some(t.create_view(&Default::default()));
             }
             cursor = [c.x - image.hot.0 * c.scale, c.y - image.hot.1 * c.scale, c.scale, 1.0];
@@ -357,11 +361,11 @@ impl Gpu {
         let ready = match ready {
             Some((t, columns, rows)) if columns == plan.columns && rows.start <= used.start && used.end <= rows.end => (t, columns, rows),
             old => {
-                self.send_taps(&self.columns, &plan.columns);
+                plan.columns.send(&self.queue, &self.columns);
                 let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
                 let to = old.map_or_else(|| texture(&self.device, (self.width, from.height()), Rgba16Float, usage), |o| o.0);
                 let group = self.group(from, &self.nothing);
-                pass_rows(work, &self.across, &group, &to.create_view(&Default::default()), Some((self.width, used.start, used.end - used.start)));
+                pass_rows(work, &self.across, &group, &to.create_view(&Default::default()), Some((0, used.start, self.width, used.end - used.start)), true);
                 (to, plan.columns, used)
             }
         };
@@ -369,6 +373,12 @@ impl Gpu {
         let group = self.group(&ready.0, pointer);
         self.scaled = Some(ready);
         Ok(group)
+    }
+
+    fn prepare_film(&mut self, s: &Scene, film: FilmOf, work: &mut wgpu::CommandEncoder) -> Option<Ready> {
+        let (c, (image, new)) = (s.camera.as_ref()?, film?);
+        let size = (self.width, self.height);
+        self.film.get_or_insert_with(|| Film::new(&self.device, size)).prepare(&self.device, &self.queue, work, size, c, image, new)
     }
 
     fn group(&self, recording: &wgpu::Texture, pointer: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -387,11 +397,16 @@ impl Gpu {
         })
     }
 
-    pub fn draw(&mut self, s: &Scene, recording: &Frame, changed: bool) -> anyhow::Result<()> {
+    pub fn draw(&mut self, s: &Scene, recording: &Frame, changed: bool, film: FilmOf) -> anyhow::Result<()> {
         ensure!(self.reading.len() < DEPTH, "too many frames on the way");
         let mut work = self.device.create_command_encoder(&Default::default());
         let group = self.prepare(s, recording, changed, &mut work)?;
-        pass(&mut work, &self.pipeline, &group, &self.target.create_view(&Default::default()));
+        let over = self.prepare_film(s, film, &mut work);
+        let target = self.target.create_view(&Default::default());
+        pass(&mut work, &self.pipeline, &group, &target);
+        if let (Some(f), Some(r)) = (&self.film, &over) {
+            f.draw(&mut work, r, &target, false);
+        }
         let done = match &self.packed {
             Some(packed) => {
                 pass(&mut work, &self.to_yuv, &self.only(&self.to_yuv, &self.target), &packed.create_view(&Default::default()));

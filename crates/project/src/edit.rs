@@ -1,7 +1,7 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{Clip, Project, write_atomic};
+use crate::{CameraLook, Clip, Project, View, ViewFrom, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use swoomo_cursors::Style as CursorStyle;
@@ -9,7 +9,8 @@ use swoomo_motion::{Smoothing, Style};
 
 /// Raise this for every format change, and add a migration with a test.
 /// 2: `clips` instead of `trim`, and more settings for the pointer.
-pub const EDIT_SCHEMA: u32 = 2;
+/// 3: `camera`. Version 2 is the same without it.
+pub const EDIT_SCHEMA: u32 = 3;
 
 const EDIT: &str = "project.json";
 
@@ -48,6 +49,8 @@ pub struct Edit {
     pub clips: Vec<Clip>,
     /// Notes on the timeline, in order. They never show in the video.
     pub markers: Vec<Marker>,
+    /// L5, L6. Counts only if a camera was recorded.
+    pub camera: CameraLook,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -120,6 +123,7 @@ impl Default for Edit {
             crop: None,
             clips: vec![],
             markers: vec![],
+            camera: CameraLook::default(),
         }
     }
 }
@@ -165,6 +169,7 @@ impl Edit {
             cursor_blur: 0.0,
             click: ClickEffect { kind: Effect::None, ..ClickEffect::default() },
             click_dip: false,
+            camera: CameraLook { views: vec![ViewFrom { start: 0, view: View::Screen }], ..CameraLook::default() },
             ..Self::default()
         }
     }
@@ -185,6 +190,7 @@ impl Edit {
         self.hide_idle = self.hide_idle.filter(|s| s.is_finite()).map(|s| s.clamp(0.5, 60.0));
         self.crop = self.crop.and_then(Crop::repaired);
         self.markers.sort_by_key(|m| m.t);
+        self.camera.repair();
         // `Cuts::new` looks after the clips, because it knows the length.
     }
 }
@@ -252,6 +258,7 @@ mod tests {
         assert_eq!((e.clips, e.cursor_style, e.cursor_size), (vec![Clip { start: 2_000_000_000, end: 9_000_000_000, speed: 1.0 }], CursorStyle::Classic, 3.0));
         write(r#"{"schema_version": 2, "crop": {"x": 0.9, "y": -2, "width": 0.5, "height": 7}, "cursor_blur": 9, "hide_idle": 0, "markers": [{"t": 9}, {"t": 3}]}"#);
         let e = p.load_edit().unwrap();
+        assert_eq!((e.schema_version, &e.camera), (EDIT_SCHEMA, &CameraLook::default()), "Phase 3, part 1 had no camera");
         assert_eq!(e.crop, Some(Crop { x: 0.5, y: 0.0, width: 0.5, height: 1.0 }));
         assert_eq!((e.cursor_blur, e.hide_idle, e.markers[0].t), (1.0, Some(0.5), 3));
         write(r#"{"schema_version": 2, "crop": {"x": 0, "y": 0, "width": 1, "height": 1}}"#);

@@ -3,16 +3,19 @@
 mod movie;
 mod picture;
 mod sound;
+mod stage;
 mod stretch;
 
-pub use movie::{Look, Movie, Player, in_video};
+pub use movie::{Look, Movie, Player, Shot, in_video};
 pub use sound::Mixer;
+pub use stage::SmallBox;
 
 use anyhow::{Context, bail, ensure};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::sync_channel;
-use swoomo_media::{Codec, H264Encoder, H264Settings, MkvReader, MkvWriter, Packet, Yuv};
+use swoomo_media::{Codec, H264Encoder, H264Settings, MkvReader, MkvWriter, Packet, X264, X264Settings, Yuv};
 use swoomo_project::{Edit, Project};
 use swoomo_render::{Cpu, Format, Renderer};
 
@@ -33,11 +36,12 @@ pub enum Quality {
 }
 
 impl Quality {
-    fn qp(self) -> i32 {
+    /// The same quality for each encoder: x264's number, and OpenH264's.
+    fn numbers(self) -> (u8, i32) {
         match self {
-            Self::High => 21,
-            Self::Medium => 25,
-            Self::Small => 30,
+            Self::High => (15, 21),
+            Self::Medium => (19, 25),
+            Self::Small => (24, 30),
         }
     }
 }
@@ -67,14 +71,28 @@ pub fn export(project: &Project, edit: &Edit, settings: &Settings, out: &Path, m
     let work = Work::new(project)?;
     let (video, sound, done) = (work.0.join("video.mkv"), work.0.join("sound.wav"), work.0.join("done.mp4"));
     let has_sound = sound::mix(&movie, look.cuts(), &sound)?;
-    let job = Job { movie: &movie, look: &look, settings, part: (0, look.cuts().length()), size: movie.size(edit, settings.lines), path: &video };
+    let sound = has_sound.then_some(sound.as_path());
+    let mut job = Job {
+        movie: &movie,
+        look: &look,
+        settings,
+        part: (0, look.cuts().length()),
+        size: movie.size(edit, settings.lines),
+        x264: x264_works(&ffmpeg),
+        ffmpeg: &ffmpeg,
+        sound,
+        path: &done,
+    };
+    if !job.x264 {
+        job.path = &video;
+    }
     let renderer = job.renderer()?;
     let on_card = matches!(renderer, Renderer::Gpu(_));
     let finished = match job.run(renderer, &mut progress) {
         // A driver can fail at any time. The processor always works.
         Err(e) if on_card => {
             eprintln!("the graphics card failed, continuing without it: {e:#}");
-            let _ = std::fs::remove_file(&video);
+            let _ = std::fs::remove_file(job.path);
             job.run(job.cpu()?, &mut progress)?
         }
         r => r?,
@@ -82,19 +100,42 @@ pub fn export(project: &Project, edit: &Edit, settings: &Settings, out: &Path, m
     if !finished {
         bail!("cancelled");
     }
+    if !job.x264 {
+        join(&ffmpeg, &video, sound, settings.fps, &done)?;
+    }
+    move_file(&done, out).with_context(|| format!("cannot write {}", out.display()))?;
+    progress(1.0);
+    Ok(())
+}
 
+/// Whether this FFmpeg has x264 and it runs on this processor. If not,
+/// OpenH264 inside this program does the work.
+fn x264_works(ffmpeg: &Path) -> bool {
+    if std::env::var_os("SWOOMO_NO_X264").is_some() {
+        return false;
+    }
+    let mut c = Command::new(ffmpeg);
+    c.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "64x64", "-i", "pipe:0"]);
+    c.args(["-c:v", "libx264", "-f", "null", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    let works = c.spawn().and_then(|mut c| {
+        let sent = c.stdin.take().map_or(Ok(()), |mut i| i.write_all(&[128; 64 * 64 * 3 / 2]));
+        Ok(c.wait()?.success() && sent.is_ok())
+    });
+    works.unwrap_or(false)
+}
+
+/// Puts OpenH264's video and the sound into an MP4.
+fn join(ffmpeg: &Path, video: &Path, sound: Option<&Path>, fps: u32, done: &Path) -> anyhow::Result<()> {
     let mut c = Command::new(ffmpeg);
     c.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]);
     // The file stores times in 0.1 ms steps. This makes them exact.
-    c.args(["-r", &settings.fps.to_string(), "-i"]).arg(&video);
-    if has_sound {
-        c.arg("-i").arg(&sound).args(["-c:a", "aac", "-b:a", "192k"]);
+    c.args(["-r", &fps.to_string(), "-i"]).arg(video);
+    if let Some(sound) = sound {
+        c.arg("-i").arg(sound).args(["-c:a", "aac", "-b:a", "192k"]);
     }
-    c.args(["-c:v", "copy", "-movflags", "+faststart"]).arg(&done);
+    c.args(["-c:v", "copy", "-movflags", "+faststart"]).arg(done);
     let o = c.stdin(Stdio::null()).output().context("cannot start FFmpeg")?;
     ensure!(o.status.success(), "FFmpeg failed: {}", String::from_utf8_lossy(&o.stderr).trim());
-    move_file(&done, out).with_context(|| format!("cannot write {}", out.display()))?;
-    progress(1.0);
     Ok(())
 }
 
@@ -117,10 +158,12 @@ pub fn estimate(movie: &Movie, edit: &Edit, settings: &Settings, go_on: &dyn Fn(
         [1, 3, 5].map(|n| (length - SAMPLE) * n / 6).map(|a| (a, a + SAMPLE)).into()
     };
     let work = Work::new(&movie.project)?;
+    let ffmpeg = ffmpeg()?;
+    let x264 = x264_works(&ffmpeg);
     let (mut keys, mut rest, mut time, mut frames) = ((0, 0), 0, 0.0, 0);
     for (i, part) in parts.into_iter().enumerate() {
         let path = work.0.join(format!("{i}.mkv"));
-        let job = Job { movie, look: &look, settings, part, size, path: &path };
+        let job = Job { movie, look: &look, settings, part, size, ffmpeg: &ffmpeg, x264, sound: None, path: &path };
         let renderer = job.renderer()?;
         let start = std::time::Instant::now();
         if !job.run(renderer, &mut |_| go_on())? {
@@ -152,6 +195,10 @@ struct Job<'a> {
     /// The part of the video to draw.
     part: (i64, i64),
     size: (u32, u32),
+    ffmpeg: &'a Path,
+    /// Or else OpenH264, which only writes MKV, and no sound.
+    x264: bool,
+    sound: Option<&'a Path>,
     path: &'a Path,
 }
 
@@ -181,7 +228,10 @@ impl Job<'_> {
         let (ready, to_encode) = sync_channel::<Yuv>(3);
         let (used, spare) = sync_channel::<Yuv>(8);
         std::thread::scope(|scope| {
-            let encoder = scope.spawn(move || self.encode(to_encode.iter(), &|p| drop(used.try_send(p))));
+            let encoder = scope.spawn(move || {
+                let used = |p| drop(used.try_send(p));
+                if self.x264 { self.encode_x264(to_encode.iter(), frames, &used) } else { self.encode(to_encode.iter(), &used) }
+            });
             let mut draw = || -> anyhow::Result<bool> {
                 let mut player = self.movie.player();
                 for n in 0..frames {
@@ -189,8 +239,9 @@ impl Job<'_> {
                         return Ok(false);
                     }
                     let t = self.part.0 + self.time(n);
-                    let (picture, new) = player.show(self.look.cuts().recording(t))?;
-                    renderer.draw(&self.look.scene(t, self.size), picture, new)?;
+                    let scene = self.look.scene(t, self.size);
+                    let shot = player.show(self.look, t, &scene)?;
+                    renderer.draw(&scene, shot.screen, shot.new, shot.film)?;
                     while renderer.is_full() || (n + 1 == frames && renderer.waiting() > 0) {
                         let mut out = spare.try_recv().unwrap_or_default();
                         renderer.take(&mut out.data)?;
@@ -214,10 +265,24 @@ impl Job<'_> {
         })
     }
 
+    fn encode_x264(&self, pictures: impl Iterator<Item = Yuv>, all: i64, used: &dyn Fn(Yuv)) -> anyhow::Result<()> {
+        let ((width, height), (crf, _)) = (self.size, self.settings.quality.numbers());
+        let s = X264Settings { ffmpeg: self.ffmpeg, width, height, fps: self.settings.fps, crf, sound: self.sound };
+        let mut encoder = X264::new(&s, self.path)?;
+        let mut frames = 0;
+        for picture in pictures {
+            encoder.encode(&picture)?;
+            used(picture);
+            frames += 1;
+        }
+        // Cancelled or failed otherwise. Dropping it stops FFmpeg.
+        if frames == all { encoder.finish() } else { Ok(()) }
+    }
+
     fn encode(&self, pictures: impl Iterator<Item = Yuv>, used: &dyn Fn(Yuv)) -> anyhow::Result<()> {
         let (width, height) = self.size;
         let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8) as u16;
-        let settings = H264Settings { width, height, fps: self.settings.fps as f32, qp: self.settings.quality.qp(), threads, careful: true };
+        let settings = H264Settings { width, height, fps: self.settings.fps as f32, qp: self.settings.quality.numbers().1, threads, careful: true };
         let mut encoder = H264Encoder::new(settings)?;
         let mut file: Option<MkvWriter> = None;
         let mut frames = 0;

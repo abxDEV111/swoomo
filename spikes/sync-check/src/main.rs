@@ -4,7 +4,8 @@
 //!   sync-check compare FILE.mp4  how far beeps and flashes are apart
 //!
 //! `play` makes sound: a short beep every 2 seconds. It asks the sound server
-//! when each beep is really heard, and flashes at that moment.
+//! when each beep is really heard, and flashes at that moment. With
+//! `SYNC_FULL=1`, the window fills the screen.
 
 mod compare;
 
@@ -132,6 +133,12 @@ impl App {
             self.beeper.measure()?;
             self.measured = now;
             self.due = self.beeper.next(now_ns() + 1_000_000);
+            if let (Some(due), Some(file)) = (self.due, std::env::var_os("SYNC_FLASH")) {
+                // In one step, because the camera reads it all the time.
+                let part = std::path::PathBuf::from(&file).with_extension("part");
+                std::fs::write(&part, format!("{due} {}", due + BEEP * 1_000_000_000 / RATE))?;
+                std::fs::rename(&part, &file)?;
+            }
         }
         let mut wake = self.measured + 200_000_000;
         wake = wake.min(self.due.unwrap_or(i64::MAX));
@@ -144,7 +151,8 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        let attributes = Window::default_attributes().with_title("Swoomo sync check").with_inner_size(LogicalSize::new(960, 540));
+        let full = std::env::var_os("SYNC_FULL").map(|_| winit::window::Fullscreen::Borderless(None));
+        let attributes = Window::default_attributes().with_title("Swoomo sync check").with_inner_size(LogicalSize::new(960, 540)).with_fullscreen(full);
         let made = || -> anyhow::Result<_> {
             let w = Rc::new(el.create_window(attributes)?);
             let c = softbuffer::Context::new(w.clone()).map_err(|e| anyhow!("{e}"))?;

@@ -8,6 +8,8 @@
 # PICTURE: an X11 screen that shows the desktop, for ffmpeg's x11grab.
 # BOX: `docker exec $BOX xdotool ...` clicks and types in there.
 set -euo pipefail
+# Programs in here still see this computer's own camera. Never use it.
+export SWOOMO_FAKE_CAMERA=${SWOOMO_FAKE_CAMERA:-1}
 image=swoomo-test-wayland:1
 docker image inspect $image >/dev/null 2>&1 || docker build -q -t $image - >/dev/null <<'D'
 FROM debian:12

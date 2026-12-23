@@ -8,7 +8,8 @@ pub struct Fake {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    /// Of every 120 frames, this many at the end stay unchanged.
+    /// Of every 120 frames, this many at the end stay unchanged. The pointer
+    /// rests, too.
     pub still: u32,
     /// Changes to this size after a number of frames, like a resized window.
     pub resize: Option<(u32, u32, u32)>,
@@ -76,7 +77,8 @@ impl CaptureBackend for Fake {
                 Some((after, w, h)) if number >= after => (w, h),
                 _ => (self.width, self.height),
             };
-            if number % 120 < 120 - self.still {
+            let still = number % 120 >= 120 - self.still;
+            if !still {
                 match buffers.take() {
                     Some(mut b) => {
                         let (w, h) = (w as usize, h as usize);
@@ -86,8 +88,10 @@ impl CaptureBackend for Fake {
                     None => out(Captured::Dropped { t }),
                 }
             }
-            let (x, y) = ((number * 3 % w) as f32, (number % h) as f32);
-            out(Captured::Cursor { t, x, y, serial: 1 });
+            if !still {
+                let (x, y) = ((number * 3 % w) as f32, (number % h) as f32);
+                out(Captured::Cursor { t, x, y, serial: 1 });
+            }
             if number % 60 == 30 {
                 out(Captured::Click { t, button: 1 });
             }
@@ -123,7 +127,7 @@ mod tests {
                 Captured::Frame(f) => frames.push((f.t, read_marker(f.data(), f.stride))),
                 Captured::Cursor { .. } => {
                     cursors += 1;
-                    stop.store(cursors == 90, Relaxed);
+                    stop.store(cursors == 61, Relaxed);
                 }
                 Captured::Click { .. } => clicks += 1,
                 _ => {}
@@ -131,9 +135,11 @@ mod tests {
             &stop,
         )
         .unwrap();
-        assert_eq!((frames.len(), cursors, clicks), (60, 90, 1));
-        assert!(frames.iter().enumerate().all(|(i, f)| f.1 == i as u32));
-        let took = frames[59].0 - frames[0].0;
-        assert!((900_000_000..1_300_000_000).contains(&took), "59 frames took {took} ns");
+        assert_eq!((frames.len(), cursors, clicks), (61, 61, 2));
+        assert!(frames[..60].iter().enumerate().all(|(i, f)| f.1 == i as u32) && frames[60].1 == 120);
+        for (from, to) in [(0, 59), (59, 60)] {
+            let took = frames[to].0 - frames[from].0;
+            assert!((900_000_000..1_300_000_000).contains(&took), "{from} to {to} took {took} ns");
+        }
     }
 }

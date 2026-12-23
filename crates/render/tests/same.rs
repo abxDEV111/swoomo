@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use swoomo_media::{Frame, Image, Yuv, bgrx_to_yuv};
-use swoomo_render::{Area, Cpu, CursorAt, CursorImage, Format, Gpu, Ring, Scene, Shadow};
+use swoomo_render::{Area, CameraAt, Cpu, CursorAt, CursorImage, Format, Gpu, Ring, Scene, Shadow};
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -42,6 +42,7 @@ fn scene() -> Scene {
         view: Area::new(0.0, 0.0, W as f32, H as f32),
         rings: vec![],
         cursor: Some(at_rest(300.3, 170.8, 1.0)),
+        camera: None,
     }
 }
 
@@ -49,10 +50,27 @@ fn zoomed(x: f32, y: f32, by: f32) -> Area {
     Area::new(x, y, W as f32 / by, H as f32 / by)
 }
 
+/// A round box near the lower right corner.
+fn small() -> CameraAt {
+    CameraAt {
+        area: Area::new(500.4, 230.7, 110.0, 110.0),
+        source: Area::new(0.21875, 0.0, 0.5625, 1.0),
+        corner: 55.0,
+        shadow: Shadow { strength: 0.6, blur: 18.0, down: 6.0 },
+        mirror: false,
+        alpha: 1.0,
+    }
+}
+
+fn film<'a>(s: &Scene, face: &'a Image) -> swoomo_render::FilmOf<'a> {
+    s.camera.map(|_| (face, true))
+}
+
 fn cpu(s: &Scene, r: &Image) -> Image {
+    let face = recording(320, 180);
     let mut out = Image { data: vec![], width: W, height: H };
     let mut c = Cpu::new(W, H, Format::Bgrx, cursors()).unwrap();
-    c.draw(s, &Frame::Bgrx(r.clone()), true).unwrap();
+    c.draw(s, &Frame::Bgrx(r.clone()), true, film(s, &face)).unwrap();
     c.take(&mut out.data).unwrap();
     out
 }
@@ -104,6 +122,19 @@ fn both_ways_of_drawing_match() {
     cases.push(("fast cursor", Scene { cursor: Some(blurred), view: zoomed(200.0, 80.0, 2.0), ..scene() }));
     let ring = |radius, width, alpha| Ring { x: 305.0, y: 171.5, radius, width, color: [1.0, 0.48, 0.27], alpha };
     cases.push(("clicks", Scene { rings: vec![ring(30.0, 60.0, 0.3), ring(24.0, 3.5, 0.9), ring(400.0, 9.0, 0.7)], view: zoomed(100.0, 50.0, 1.5), ..scene() }));
+    // L5, L6. The four views, and moments between them.
+    let whole = CameraAt { area: Area::new(0.0, 0.0, W as f32, H as f32), source: Area::new(0.0, 0.0, 1.0, 1.0), corner: 0.0, shadow: Shadow::default(), ..small() };
+    let face = recording(320, 180);
+    for (name, c) in [
+        ("small box", small()),
+        ("mirrored", CameraAt { mirror: true, source: Area::new(0.1, 0.2, 0.5, 0.6), ..small() }),
+        ("full camera", whole),
+        ("split", CameraAt { area: Area::new(420.0, 40.5, 180.0, 279.0), source: Area::new(0.32, 0.0, 0.363, 1.0), corner: 14.0, ..small() }),
+        ("growing", CameraAt { area: Area::new(215.3, 101.9, 401.7, 240.2), corner: 31.0, alpha: 0.63, ..small() }),
+        ("past the edge", CameraAt { area: Area::new(-40.0, 300.0, 130.0, 130.0), ..small() }),
+    ] {
+        cases.push((name, Scene { camera: Some(c), view: zoomed(200.0, 80.0, 1.6), ..scene() }));
+    }
     let mut gpu = match Gpu::new(W, H, Format::Bgrx, cursors()) {
         Ok(g) => g,
         Err(e) => return println!("no graphics card here: {e:#}"),
@@ -111,7 +142,7 @@ fn both_ways_of_drawing_match() {
     println!("{}", gpu.name());
     for (name, s) in cases {
         let mut out = Image { data: vec![], width: W, height: H };
-        gpu.draw(&s, &Frame::Bgrx(r.clone()), true).unwrap();
+        gpu.draw(&s, &Frame::Bgrx(r.clone()), true, film(&s, &face)).unwrap();
         gpu.take(&mut out.data).unwrap();
         let (db, worst) = psnr(&out, &cpu(&s, &r));
         println!("{name}: {db:.1} dB, largest difference {worst} of 255");
@@ -127,7 +158,7 @@ fn both_ways_match_in_the_format_of_videos() {
     let mut c = Cpu::new(W, H, Format::Yuv, cursors()).unwrap();
     let on_cpu = draw(&mut |s, changed| {
         let mut out = vec![];
-        c.draw(s, &r, changed).unwrap();
+        c.draw(s, &r, changed, None).unwrap();
         c.take(&mut out).unwrap();
         out
     });
@@ -140,7 +171,7 @@ fn both_ways_match_in_the_format_of_videos() {
     };
     let on_gpu = draw(&mut |s, changed| {
         let mut out = vec![];
-        g.draw(s, &r, changed).unwrap();
+        g.draw(s, &r, changed, None).unwrap();
         g.take(&mut out).unwrap();
         out
     });
@@ -210,10 +241,10 @@ fn impossible_scenes_are_refused() {
         Scene { cursor: Some(CursorAt { image: 5, ..at_rest(0.0, 0.0, 1.0) }), ..scene() },
     ];
     for s in bad {
-        assert!(c.draw(&s, &r, true).is_err());
+        assert!(c.draw(&s, &r, true, Some((&recording(64, 36), true))).is_err());
     }
-    assert!(c.draw(&scene(), &Frame::Bgrx(Image { data: vec![], width: 800, height: 450 }), true).is_err());
-    assert!(c.draw(&scene(), &Frame::Yuv(Yuv { data: vec![0; 10], width: 800, height: 450 }), true).is_err());
+    assert!(c.draw(&scene(), &Frame::Bgrx(Image { data: vec![], width: 800, height: 450 }), true, None).is_err());
+    assert!(c.draw(&scene(), &Frame::Yuv(Yuv { data: vec![0; 10], width: 800, height: 450 }), true, None).is_err());
     assert!(Cpu::new(0, 10, Format::Bgrx, cursors()).is_err());
     assert!(Cpu::new(21, 10, Format::Yuv, cursors()).is_err());
 }
@@ -234,11 +265,11 @@ fn the_window_shows_what_is_exported() {
     let mut g = Gpu::with(device.clone(), queue.clone(), "test".into(), W, H, Format::Bgrx, Arc::default()).unwrap();
     // As when another cursor style is chosen.
     g.set_cursors(cursors());
-    let (frame, s) = (Frame::Yuv(to_yuv(&recording(800, 450))), scene());
+    let (frame, s, face) = (Frame::Yuv(to_yuv(&recording(800, 450))), Scene { camera: Some(small()), ..scene() }, recording(320, 180));
     let screen = g.screen();
-    g.show(&s, &frame, true, &screen.create_view(&Default::default())).unwrap();
+    g.show(&s, &frame, true, Some((&face, true)), &screen.create_view(&Default::default())).unwrap();
     let mut exported = Image { data: vec![], width: W, height: H };
-    g.draw(&s, &frame, false).unwrap();
+    g.draw(&s, &frame, false, Some((&face, false))).unwrap();
     g.take(&mut exported.data).unwrap();
 
     let row = (W * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -256,4 +287,39 @@ fn the_window_shows_what_is_exported() {
     let (db, worst) = psnr(&exported, &Image { data: shown, width: W, height: H });
     println!("the window and the export match at {db:.1} dB, at most {worst} apart");
     assert!(worst == 0, "{db}");
+}
+
+#[test]
+fn l6_the_camera_box_shows_the_right_part_and_nothing_else() {
+    let grey = Image { data: [100, 100, 100, 0].repeat(800 * 450), width: 800, height: 450 };
+    // Red on the left half, blue on the right.
+    let face = Image { data: (0..320 * 180).flat_map(|i| if i % 320 < 160 { [0, 0, 255, 0] } else { [255, 0, 0, 0] }).collect(), width: 320, height: 180 };
+    let plain = Scene { cursor: None, ..scene() };
+    let with = |c: CameraAt| {
+        let mut out = Image { data: vec![], width: W, height: H };
+        let mut p = Cpu::new(W, H, Format::Bgrx, cursors()).unwrap();
+        p.draw(&Scene { camera: Some(c), ..plain.clone() }, &Frame::Bgrx(grey.clone()), true, Some((&face, true))).unwrap();
+        p.take(&mut out.data).unwrap();
+        out
+    };
+    let (red, blue, empty) = ([255, 0, 0], [0, 0, 255], cpu(&plain, &grey));
+    let c = CameraAt { area: Area::new(400.0, 200.0, 100.0, 100.0), corner: 50.0, shadow: Shadow::default(), ..small() };
+    let a = with(c);
+    assert_eq!([at(&a, 420, 250), at(&a, 480, 250)], [red, blue]);
+    // Outside the circle, but inside the square around it.
+    assert_eq!(at(&a, 404, 204), at(&empty, 404, 204));
+    let m = with(CameraAt { mirror: true, ..c });
+    assert_eq!([at(&m, 420, 250), at(&m, 480, 250)], [blue, red]);
+    // Only the left quarter of the camera's picture.
+    let left = with(CameraAt { source: Area::new(0.0, 0.0, 0.25, 0.5), ..c });
+    assert_eq!([at(&left, 420, 250), at(&left, 480, 250)], [red, red]);
+    let half = at(&with(CameraAt { alpha: 0.5, ..c }), 420, 250);
+    assert!(half[0].abs_diff(178) < 2 && half[1].abs_diff(50) < 2, "{half:?}");
+    let shaded = with(CameraAt { shadow: Shadow { strength: 0.8, blur: 20.0, down: 5.0 }, ..c });
+    // 1.5 pixels past the shadow's edge: 0.8 * s * s * (3 - 2 s) with s = 0.4625, so 0.355 darker.
+    let (dark, before) = (at(&shaded, 450, 306)[0], at(&empty, 450, 306)[0]);
+    assert!(dark.abs_diff((f32::from(before) * 0.645).round() as u8) < 2, "{dark} of {before}");
+    assert_eq!(at(&shaded, 450, 340), at(&empty, 450, 340));
+    // Without a picture there is no box.
+    assert_eq!(c.rows(), 100);
 }

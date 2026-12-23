@@ -1,9 +1,9 @@
-use crate::disk::{Disk, Job};
+use crate::camera::Filmed;
+use crate::disk::{Disk, LateFile};
 use crate::sound::Recorded;
 use crate::video::{JpegPool, Spare, Video};
 use crate::{Ended, Msg, State, Status, Warning, lock};
 use std::collections::HashMap;
-use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -35,11 +35,13 @@ enum Pointer {
 pub struct Writer {
     project: Project,
     recording: Recording,
-    events: EventWriter,
+    events: LateFile<EventWriter>,
     tracks: Vec<Arc<Recorded>>,
+    camera: Option<Filmed>,
     status: Arc<Mutex<Status>>,
     disk: Disk,
     min_free: u64,
+    max_file: u64,
 
     /// Set between `begin` and the next pause, also before the first picture.
     running_since: Option<i64>,
@@ -62,8 +64,6 @@ pub struct Writer {
     pictures: Vec<(u32, CursorImage)>,
     clocks: HashMap<bool, ClockReading>,
     unsaved: bool,
-    /// Complete files that still have to reach the disk.
-    closed: Vec<File>,
     synced: i64,
     /// Length of all finished sections.
     done_ns: i64,
@@ -79,17 +79,22 @@ impl Writer {
         project: Project,
         recording: Recording,
         tracks: Vec<Arc<Recorded>>,
+        camera: Option<Filmed>,
         status: Arc<Mutex<Status>>,
-        min_free: u64,
+        (min_free, max_file): (u64, u64),
     ) -> anyhow::Result<Self> {
+        let disk = Disk::new(project.clone())?;
+        let events = project.event_writer()?;
         Ok(Self {
-            events: project.event_writer()?,
-            disk: Disk::new(project.clone())?,
+            events: disk.later.create(move || Ok(events), EventWriter::sync_handle),
+            disk,
             project,
             recording,
             tracks,
+            camera,
             status,
             min_free,
+            max_file,
             running_since: None,
             video: None,
             jpeg: None,
@@ -105,7 +110,6 @@ impl Writer {
             pictures: vec![],
             clocks: HashMap::new(),
             unsaved: false,
-            closed: vec![],
             synced: now_ns(),
             done_ns: 0,
         })
@@ -119,7 +123,14 @@ impl Writer {
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break (Ended::Stopped, now_ns()),
             };
-            let done = msg.map_or(Ok(()), |m| self.handle(m)).and_then(|()| self.housekeeping());
+            let done = match msg {
+                Some(m) => self.handle(m),
+                // The screen stands still, but the camera goes on. Nothing is on
+                // its way now, so nothing can end up in the wrong section.
+                None if self.is_large() => self.last.clone().map_or(Ok(()), |f| self.split(&f, now_ns())),
+                None => Ok(()),
+            };
+            let done = done.and_then(|()| self.housekeeping());
             match done {
                 Ok(true) => {}
                 Ok(false) => break (Ended::DiskFull, now_ns()),
@@ -154,9 +165,15 @@ impl Writer {
             Msg::Captured(c) => self.captured(c)?,
             Msg::Clock(track, reading) => {
                 self.clocks.insert(track == Track::Microphone, reading);
-                self.write_clock(track, reading)?;
+                self.write_clock(track, reading);
             }
-            Msg::Warn(w) => lock(&self.status).warnings.push(w),
+            Msg::Warn(w) => {
+                let mut s = lock(&self.status);
+                if matches!(w, Warning::CameraStopped(_)) {
+                    s.camera = Some(false);
+                }
+                s.warnings.push(w);
+            }
             Msg::Begin(_) | Msg::Pause(_) | Msg::End(..) => {}
         }
         Ok(())
@@ -183,19 +200,19 @@ impl Writer {
             Captured::Cursor { t, x, y, serial } => {
                 self.pointer = Pointer::At { x, y, serial };
                 if in_section(t) {
-                    self.write_pointer(t)?;
+                    self.write_pointer(t);
                 }
             }
             Captured::CursorHidden { t } => {
                 self.pointer = Pointer::Hidden;
                 if in_section(t) {
-                    self.write_pointer(t)?;
+                    self.write_pointer(t);
                 }
             }
             Captured::CursorImage(i) => self.cursor_image(&i)?,
             Captured::Click { t, button } => {
                 if in_section(t) {
-                    self.events.write(&Event::Click { t, button })?;
+                    self.event(Event::Click { t, button });
                 }
             }
         }
@@ -212,13 +229,15 @@ impl Writer {
             } else if jpeg && now >= self.jpeg_until {
                 self.use_jpeg = false;
             }
-            if size != (f.width, f.height) || jpeg != self.use_jpeg {
-                let t = f.t.max(start + 1);
-                self.end_section(t)?;
-                return self.start_section(&f, t);
+            if size != (f.width, f.height) || jpeg != self.use_jpeg || self.is_large() {
+                return self.split(&f, f.t.max(start + 1));
             }
         }
         match &mut self.video {
+            Some(_) if self.disk.later.full() => {
+                lock(&self.status).dropped += 1;
+                Ok(())
+            }
             Some(v) => {
                 v.add(f)?;
                 self.took = [self.took[1], now_ns() - now];
@@ -227,6 +246,18 @@ impl Writer {
             }
             None => self.start_section(&f, f.t.max(begun)),
         }
+    }
+
+    /// Whether a file has nearly reached the most that some disks can hold.
+    fn is_large(&self) -> bool {
+        let camera = self.camera.as_ref().map_or(0, Filmed::bytes);
+        self.video.as_ref().is_some_and(|v| v.bytes.max(camera) > self.max_file)
+    }
+
+    /// The next section begins at once, with this picture.
+    fn split(&mut self, f: &Frame, t: i64) -> anyhow::Result<()> {
+        self.end_section(t)?;
+        self.start_section(&f.at(t), t)
     }
 
     fn overloaded(&mut self) {
@@ -253,6 +284,7 @@ impl Writer {
             screen: screen.clone(),
             microphone: None,
             system: None,
+            camera: None,
         };
         // Sound first: the encoder takes a moment to start.
         for track in &self.tracks {
@@ -260,19 +292,25 @@ impl Writer {
                 Track::Microphone => (format!("mic-{n:04}.wav"), &mut section.microphone),
                 Track::System => (format!("system-{n:04}.wav"), &mut section.system),
             };
-            track.open(&self.project.media(&name)?, t)?;
+            track.open(&self.disk.later, self.project.media(&name)?, t);
             *slot = Some(name);
         }
+        if let Some(c) = &self.camera {
+            let name = format!("camera-{n:04}.mkv");
+            if c.open(&self.disk.later, self.project.media(&name)?, t) {
+                section.camera = Some(name);
+            }
+        }
         self.took = [0; 2];
-        let mut video = Video::new(self.project.media(&screen)?, t, first, pool, self.spare.take())?;
+        let mut video = Video::new(self.disk.later.clone(), self.project.media(&screen)?, t, first, pool, self.spare.take())?;
         video.add(first.clone())?;
         self.video = Some(video);
         self.recording.sections.push(section);
         lock(&self.status).pictures += 1;
-        self.write_pointer(t)?;
+        self.write_pointer(t);
         for track in [Track::Microphone, Track::System] {
             if let Some(c) = self.clocks.get(&(track == Track::Microphone)).copied() {
-                self.write_clock(track, c)?;
+                self.write_clock(track, c);
             }
         }
         self.unsaved = true;
@@ -291,34 +329,37 @@ impl Writer {
         for track in &self.tracks {
             track.close(t);
         }
-        // Never wait for the disk here: after heavy content that took 1.7 s,
-        // and the next section lost all pictures meanwhile.
-        let (file, pool) = video.finish(t)?;
-        self.closed.extend(file);
+        if let Some(c) = &self.camera {
+            c.close(t);
+        }
+        let pool = video.finish(t)?;
         if pool.is_some() {
             self.jpeg = pool;
         }
         Ok(())
     }
 
-    fn write_pointer(&mut self, t: i64) -> anyhow::Result<()> {
+    fn event(&self, e: Event) {
+        self.events.run(0, move |w| w.write(&e));
+    }
+
+    fn write_pointer(&self, t: i64) {
         match self.pointer {
             Pointer::At { x, y, serial } => {
                 let image = self.serials.get(&serial).copied().unwrap_or(0);
-                self.events.write(&Event::Cursor { t, x, y, image })
+                self.event(Event::Cursor { t, x, y, image });
             }
-            Pointer::Hidden => self.events.write(&Event::CursorHidden { t }),
-            Pointer::Unknown => Ok(()),
+            Pointer::Hidden => self.event(Event::CursorHidden { t }),
+            Pointer::Unknown => {}
         }
     }
 
-    fn write_clock(&mut self, track: Track, c: ClockReading) -> anyhow::Result<()> {
+    fn write_clock(&self, track: Track, c: ClockReading) {
         let sample = self.tracks.iter().find(|t| t.track == track).and_then(|t| t.in_file(c.sample));
         if let (Some(sample), Some(_)) = (sample, &self.video) {
             let section = self.recording.sections.len() as u32 - 1;
-            self.events.write(&Event::Clock { t: c.t, track, section, sample })?;
+            self.event(Event::Clock { t: c.t, track, section, sample });
         }
-        Ok(())
     }
 
     /// Saves each different cursor once, however often apps set it again.
@@ -335,9 +376,10 @@ impl Writer {
             e.set_color(png::ColorType::Rgba);
             e.set_depth(png::BitDepth::Eight);
             e.write_header()?.write_image_data(&i.rgba)?;
-            std::fs::write(self.project.cursor_image(id), png)?;
+            let path = self.project.cursor_image(id);
+            self.disk.later.run(png.len(), move || Ok(std::fs::write(path, png)?));
             let (hot_x, hot_y) = (i.hot_x, i.hot_y);
-            self.events.write(&Event::CursorImage { image: id, width: i.width, height: i.height, hot_x, hot_y })?;
+            self.event(Event::CursorImage { image: id, width: i.width, height: i.height, hot_x, hot_y });
         }
         Ok(())
     }
@@ -349,23 +391,15 @@ impl Writer {
             v.collect(false)?;
             lock(&self.status).recorded_ns = self.done_ns + now - v.start;
         }
+        if let Some(e) = self.disk.take_error() {
+            anyhow::bail!("cannot save the recording: {e}");
+        }
         if now - self.synced < SYNC_NS || self.disk.busy() {
             return Ok(true);
         }
-        self.events.flush()?;
-        let mut files = vec![self.events.sync_handle()?];
-        files.extend(self.video.as_ref().and_then(Video::sync_handle));
-        files.extend(self.tracks.iter().filter_map(|t| t.sync_handle()));
-        files.append(&mut self.closed);
-        files.extend(self.tracks.iter().flat_map(|t| t.take_closed()));
-        let save = std::mem::take(&mut self.unsaved).then(|| self.recording.clone());
-        self.disk.submit(Job { files, save });
+        self.events.run(0, EventWriter::flush);
+        self.disk.push(std::mem::take(&mut self.unsaved).then(|| self.recording.clone()));
         self.synced = now;
-        for t in &self.tracks {
-            if let Some(e) = t.take_error() {
-                anyhow::bail!("cannot save sound: {e}");
-            }
-        }
         let free = self.disk.free();
         let mut s = lock(&self.status);
         let warned = s.warnings.iter().any(|w| matches!(w, Warning::LowDisk { .. }));
@@ -380,17 +414,18 @@ impl Writer {
         for t in &self.tracks {
             t.close_all();
         }
-        self.closed.extend(self.tracks.iter().flat_map(|t| t.take_closed()));
-        // An older save must not land after the last one.
-        self.disk.finish();
-        let synced = self.closed.drain(..).try_for_each(|f| f.sync_all());
-        let events = self.events.sync();
+        if let Some(c) = &self.camera {
+            c.close_all();
+        }
+        self.events.run(0, EventWriter::flush);
+        // First, because an older save must not land after the last one.
+        let written = self.disk.finish();
         self.recording.state = swoomo_project::State::Finished;
         // Save even if a track failed: the others are still good.
         self.project.save(&self.recording)?;
         // Now, because the cursor theme may be another one later. Without
         // this, opening the project tries again.
         let _ = self.project.save_shapes(&find_shapes(&self.pictures));
-        ended.and(events).and(synced.map_err(Into::into))
+        ended.and(written)
     }
 }

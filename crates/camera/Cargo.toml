@@ -1,0 +1,14 @@
+[package]
+name = "swoomo-camera"
+description = "R5: pictures from cameras, straight from the Linux kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+libc = "0.2"
+rustix.workspace = true
+swoomo-media = { path = "../media" }
+yuv = "0.8"

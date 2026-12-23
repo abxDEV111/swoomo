@@ -1,5 +1,6 @@
 //! The settings at the right of the editor.
 
+use super::camera;
 use crate::editor::timeline::{Chosen, clock, length, times};
 use crate::theme::{ACCENT, DIM, HOVER, RAISED, TEXT, dim, heading, named, segments, slider, switch};
 use eframe::egui::{self, Align2, Color32, ColorImage, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
@@ -45,6 +46,8 @@ pub struct Panel {
     rest: f32,
     /// The marker whose name gets the keyboard.
     naming: Option<usize>,
+    /// Whether clicks could be recorded.
+    clicks: bool,
     swatches: Vec<TextureHandle>,
     /// An arrow, a caret and a hand for each style, and their size on screen.
     pointers: Vec<Vec<(TextureHandle, Vec2)>>,
@@ -74,7 +77,7 @@ impl Panel {
             let all = [Shape::Arrow, Shape::Text, Shape::Hand].into_iter();
             all.filter_map(|s| draw(s, *style, FINE * 0.85, 0)).map(|d| texture(d.width, d.height, &d.rgba, FINE)).collect()
         });
-        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, swatches: swatches.collect(), pointers: pointers.collect() }
+        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, clicks: movie.has_clicks(), swatches: swatches.collect(), pointers: pointers.collect() }
     }
 
     /// The next picture puts the keyboard into this marker's name.
@@ -88,12 +91,18 @@ impl Panel {
         match *chosen {
             Some(Chosen::Clip(i)) if i < cuts.clips().len() => segment(ui, cuts, i, chosen),
             Some(Chosen::Marker(i)) if i < edit.markers.len() => self.marker(ui, edit, cuts, i, chosen),
+            Some(Chosen::View(i)) if i < edit.camera.views.len() && !camera::chosen(ui, &mut edit.camera, cuts, i) => *chosen = None,
             _ => {}
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, edit: &mut Edit) {
+    /// `camera` is there if a camera was recorded. See `camera::settings`.
+    pub fn show(&mut self, ui: &mut Ui, edit: &mut Edit, camera: Option<Option<i64>>) {
         ui.spacing_mut().item_spacing = vec2(8.0, 9.0);
+        if let Some(now) = camera {
+            camera::settings(ui, &mut edit.camera, now);
+            ui.add_space(12.0);
+        }
         self.background(ui, edit);
         ui.add_space(12.0);
         self.cursor(ui, edit);
@@ -101,7 +110,10 @@ impl Panel {
         clicks(ui, edit);
         ui.add_space(12.0);
         heading(ui, "ZOOM");
-        switch(ui, &mut edit.auto_zoom, "Zoom in on clicks");
+        switch(ui, &mut edit.auto_zoom, if self.clicks { "Zoom in on clicks" } else { "Zoom in where the pointer rests" });
+        if !self.clicks {
+            ui.label(dim("Clicks could not be recorded, so this is a guess."));
+        }
         ui.add_enabled_ui(edit.auto_zoom, |ui| {
             segments(ui, &mut edit.style, &[(Style::Focused, "Focused"), (Style::Smooth, "Smooth")]);
         });
@@ -208,7 +220,7 @@ impl Panel {
 }
 
 /// A box that stands out at the top.
-fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let frame = egui::Frame::new().fill(Color32::from_rgb(26, 27, 31)).stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.5)));
     egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 10, bottom: 0 }).show(ui, |ui| {
         frame.corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {

@@ -1,7 +1,7 @@
+use crate::disk::{LateFile, Later};
 use crate::{Msg, Status, Warning, lock};
 use std::collections::VecDeque;
-use std::fs::File;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -43,13 +43,10 @@ struct Shared {
     clock: Option<ClockReading>,
     /// Usually one. Two while the last sound of a section is still arriving.
     files: Vec<Part>,
-    /// Complete, but maybe not on the disk yet.
-    closed: Vec<File>,
-    error: Option<String>,
 }
 
 struct Part {
-    file: WavWriter,
+    file: LateFile<WavWriter>,
     from: u64,
     to: Option<u64>,
     written: u64,
@@ -57,12 +54,13 @@ struct Part {
 
 impl Part {
     /// Writes the wanted part of a block that starts at sample `at`.
-    fn take(&mut self, block: &[i16], at: u64, channels: usize) -> anyhow::Result<()> {
+    fn take(&mut self, block: &[i16], at: u64, channels: usize) {
         let end = at + (block.len() / channels) as u64;
         let from = (self.from + self.written).clamp(at, end);
         let to = self.to.unwrap_or(end).clamp(from, end);
         self.written += to - from;
-        self.file.write(&block[(from - at) as usize * channels..(to - at) as usize * channels])
+        let wanted = block[(from - at) as usize * channels..(to - at) as usize * channels].to_vec();
+        self.file.run(wanted.len() * 2, move |f| f.write(&wanted));
     }
 
     fn done(&self) -> bool {
@@ -73,11 +71,7 @@ impl Part {
 impl Shared {
     fn take(&mut self, block: &[i16], channels: u8) {
         let channels = usize::from(channels);
-        for p in &mut self.files {
-            if let Err(e) = p.take(block, self.received, channels) {
-                self.error = Some(format!("{e:#}"));
-            }
-        }
+        self.files.iter_mut().for_each(|p| p.take(block, self.received, channels));
         self.finish(false);
         self.recent.extend(block);
         let extra = self.recent.len().saturating_sub(RECENT * channels);
@@ -87,16 +81,8 @@ impl Shared {
 
     /// Closes files that have all their sound, or every file.
     fn finish(&mut self, all: bool) {
-        let mut i = 0;
-        while i < self.files.len() {
-            if all || self.files[i].done() {
-                match self.files.remove(i).file.finish() {
-                    Ok(f) => self.closed.push(f),
-                    Err(e) => self.error = Some(format!("{e:#}")),
-                }
-            } else {
-                i += 1;
-            }
+        for p in self.files.extract_if(.., |p| all || p.done()) {
+            p.file.finish(WavWriter::finish);
         }
     }
 
@@ -127,16 +113,16 @@ impl Recorded {
     }
 
     /// Starts a new file with the sound heard at `t`.
-    pub fn open(&self, path: &Path, t: i64) -> anyhow::Result<()> {
-        let file = WavWriter::create(path, self.channels, RATE)?;
+    pub fn open(&self, later: &Later, path: PathBuf, t: i64) {
+        let channels = self.channels;
+        let file = later.create(move || WavWriter::create(&path, channels, RATE), WavWriter::sync_handle);
         let mut s = lock(&self.shared);
         let kept = (s.recent.len() / usize::from(self.channels)) as u64;
         let oldest = s.received - kept;
         let mut part = Part { file, from: s.sample_at(t).max(oldest), to: None, written: 0 };
         let recent: Vec<i16> = s.recent.iter().copied().collect();
-        part.take(&recent, oldest, usize::from(self.channels))?;
+        part.take(&recent, oldest, usize::from(self.channels));
         s.files.push(part);
-        Ok(())
     }
 
     /// Ends the open file with the sound heard at `t`. That sound may still be
@@ -144,18 +130,14 @@ impl Recorded {
     pub fn close(&self, t: i64) {
         let mut s = lock(&self.shared);
         let to = s.sample_at(t);
-        let mut failed = None;
         if let Some(p) = s.files.last_mut() {
             let length = to.saturating_sub(p.from);
             p.to = Some(p.from + length);
             // Desktop sound arrives early, so there may be too much already.
             if p.written > length {
                 p.written = length;
-                failed = p.file.truncate(length).err();
+                p.file.run(0, move |f| f.truncate(length));
             }
-        }
-        if let Some(e) = failed {
-            s.error = Some(format!("{e:#}"));
         }
         s.finish(false);
     }
@@ -174,19 +156,6 @@ impl Recorded {
     /// Position of a sample inside the open file.
     pub fn in_file(&self, sample: u64) -> Option<i64> {
         lock(&self.shared).files.last().map(|p| sample as i64 - p.from as i64)
-    }
-
-    pub fn sync_handle(&self) -> Option<File> {
-        lock(&self.shared).files.last()?.file.sync_handle().ok()
-    }
-
-    /// Files that are complete and still have to reach the disk.
-    pub fn take_closed(&self) -> Vec<File> {
-        std::mem::take(&mut lock(&self.shared).closed)
-    }
-
-    pub fn take_error(&self) -> Option<String> {
-        lock(&self.shared).error.take()
     }
 
     fn level(&self) -> f32 {
@@ -294,6 +263,7 @@ mod tests {
         let r = Recorded { track: Track::System, channels: 1, live, shared: shared.clone() };
         lock(&shared).clock = Some(ClockReading { t: sec(0), sample: 1000 });
         let feed = |from, len| lock(&shared).take(&block(from, len), 1);
+        let mut disk = crate::disk::Disk::new(swoomo_project::Project::create(dir.path(), "Test").unwrap()).unwrap();
         let read = |name: &str| {
             let mut r = WavReader::open(&dir.path().join(name)).unwrap();
             let mut v = vec![0; r.samples as usize];
@@ -303,18 +273,18 @@ mod tests {
         feed(0, 700);
         feed(700, 700);
         // The start is already in memory, the end still on its way.
-        r.open(&dir.path().join("a"), sec(-400)).unwrap();
+        r.open(&disk.later, dir.path().join("a"), sec(-400));
         assert_eq!(r.in_file(1000), Some(400));
         r.close(sec(900));
         // The next section starts where the first ends.
-        r.open(&dir.path().join("b"), sec(900)).unwrap();
+        r.open(&disk.later, dir.path().join("b"), sec(900));
         for i in 0..4 {
             feed(1400 + i * 300, 300);
         }
         r.close(sec(1500));
         r.close_all();
+        disk.finish().unwrap();
         assert!(read("a") == block(600, 1300), "a: {} samples", read("a").len());
         assert!(read("b") == block(1900, 600), "b: {} samples", read("b").len());
-        assert!(lock(&shared).error.is_none());
     }
 }
