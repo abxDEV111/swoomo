@@ -5,6 +5,7 @@ use crate::words::bar as w;
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use swoomo_control::recordings_folders;
 use swoomo_export::{Look, Movie};
 use swoomo_project::{Cuts, Project};
 use swoomo_render::{Cpu, Format};
@@ -27,7 +28,7 @@ pub fn load(ctx: &Context) -> Shared<Option<Vec<Old>>> {
     let list = Shared::default();
     let (out, ctx) = (Shared::clone(&list), ctx.clone());
     std::thread::spawn(move || {
-        let found: Vec<Old> = crate::tray::recent().iter().filter_map(|p| read(p)).collect();
+        let found: Vec<Old> = newest().iter().filter_map(|p| read(p)).collect();
         *lock(&out) = Some(found.clone());
         ctx.request_repaint();
         for (i, o) in found.iter().enumerate() {
@@ -44,6 +45,19 @@ pub fn load(ctx: &Context) -> Shared<Option<Vec<Old>>> {
         }
     });
     list
+}
+
+/// The newest projects first, from all folders with recordings.
+fn newest() -> Vec<PathBuf> {
+    let mut all: Vec<_> = recordings_folders()
+        .iter()
+        .filter_map(|f| std::fs::read_dir(f).ok())
+        .flat_map(Iterator::flatten)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "swoomo"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    all.sort_by_key(|i| std::cmp::Reverse(i.0));
+    all.into_iter().take(5).map(|e| e.1).collect()
 }
 
 fn read(path: &Path) -> Option<Old> {

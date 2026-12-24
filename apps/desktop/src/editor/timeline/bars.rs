@@ -113,20 +113,18 @@ impl Timeline {
         let line = row.intersect(s.line.expand2(vec2(4.0, 0.0)));
         let block = |r: &Range<i64>| Rect::from_x_y_ranges(s.x(r.start) + 0.5..=s.x(r.end) - 0.5, row.y_range());
         let mut act = None;
-        if !self.scissors {
-            let r = ui.interact(line, id("zoom row"), if locked { Sense::hover() } else { Sense::click() });
-            named(&r, w().zoom_row, None);
-            let keys = ui.input(|i| i.modifiers.command || i.modifiers.shift || i.pointer.is_decidedly_dragging());
-            if !locked && let Some(at) = r.interact_pointer_pos().or(r.hover_pos()).filter(|_| r.hovered() && !keys) {
-                let t = s.t(at.x).clamp(0, whole - 1);
-                if let Some(new) = g.zooms.free(t, 0, g.cuts) {
-                    let b = block(&new);
-                    p.rect(b, CORNERS, c.zoom.gamma_multiply(0.1), Stroke::new(1.0, c.zoom.gamma_multiply(0.5)), StrokeKind::Inside);
-                    icon(p, Icon::Plus, b.intersect(line).center(), 14.0, c.zoom);
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    if r.clicked() {
-                        act = Some(Act::AddZoom(t));
-                    }
+        let r = ui.interact(line, id("zoom row"), if locked { Sense::hover() } else { Sense::click() });
+        named(&r, w().zoom_row, None);
+        let keys = ui.input(|i| i.modifiers.command || i.modifiers.shift || i.pointer.is_decidedly_dragging());
+        if !locked && let Some(at) = r.interact_pointer_pos().or(r.hover_pos()).filter(|_| r.hovered() && !keys) {
+            let t = s.t(at.x).clamp(0, whole - 1);
+            if let Some(new) = g.zooms.free(t, 0, g.cuts) {
+                let b = block(&new);
+                p.rect(b, CORNERS, c.zoom.gamma_multiply(0.1), Stroke::new(1.0, c.zoom.gamma_multiply(0.5)), StrokeKind::Inside);
+                icon(p, Icon::Plus, b.intersect(line).center(), 14.0, c.zoom);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                if r.clicked() {
+                    act = Some(Act::AddZoom(t));
                 }
             }
         }
@@ -140,45 +138,43 @@ impl Timeline {
             let mut lit = chosen;
             // What is pulled, and where to in running time.
             let mut to = None;
-            if !self.scissors {
-                let r = ui.interact(b, id(("zoom", k)), if locked { Sense::hover() } else { Sense::click_and_drag() });
-                named(&r, &(w().zoom_say)(k + 1, &clock(place.start), &times((z.level * 10.0).round() / 10.0)), Some(chosen));
-                lit |= !locked && (r.hovered() || r.dragged() || r.has_focus());
-                if r.clicked() && self.choose(ui, g, Thing::Zoom(*i)) {
-                    act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
+            let r = ui.interact(b, id(("zoom", k)), if locked { Sense::hover() } else { Sense::click_and_drag() });
+            named(&r, &(w().zoom_say)(k + 1, &clock(place.start), &times((z.level * 10.0).round() / 10.0)), Some(chosen));
+            lit |= !locked && (r.hovered() || r.dragged() || r.has_focus());
+            if r.clicked() && self.choose(ui, g, Thing::Zoom(*i)) {
+                act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
+            }
+            if r.drag_started() {
+                self.held = Some(g.zooms.clone());
+            }
+            busy |= r.dragged();
+            if let (Some(at), Some(held)) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held) {
+                let (was, room, t) = (g.cuts.run_of(&held.shown[k].1), held.room(k, g.cuts), g.cuts.run(s.t(at.x)));
+                to = Some((moved(n, &was, t, &room), true));
+            }
+            if !locked {
+                r.on_hover_cursor(CursorIcon::Grab);
+            }
+            let width = 9.0f32.min(b.width() / 4.0);
+            for start in [true, false].into_iter().filter(|_| !locked) {
+                let x = if start { b.left() + width / 2.0 } else { b.right() - width / 2.0 };
+                let grip = Rect::from_center_size(pos2(x, b.center().y), vec2(width, b.height()));
+                if !grip.intersects(ui.clip_rect()) {
+                    continue;
                 }
+                let r = ui.interact(grip, id(("zoom end", k, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                let name = if start { (w().zoom_start)(k + 1) } else { (w().zoom_end)(k + 1) };
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
+                lit |= r.hovered() || r.dragged();
                 if r.drag_started() {
                     self.held = Some(g.zooms.clone());
                 }
                 busy |= r.dragged();
-                if let (Some(at), Some(held)) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held) {
+                if let (Some(at), Some(held)) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held) {
                     let (was, room, t) = (g.cuts.run_of(&held.shown[k].1), held.room(k, g.cuts), g.cuts.run(s.t(at.x)));
-                    to = Some((moved(n, &was, t, &room), true));
-                }
-                if !locked {
-                    r.on_hover_cursor(CursorIcon::Grab);
-                }
-                let width = 9.0f32.min(b.width() / 4.0);
-                for start in [true, false].into_iter().filter(|_| !locked) {
-                    let x = if start { b.left() + width / 2.0 } else { b.right() - width / 2.0 };
-                    let grip = Rect::from_center_size(pos2(x, b.center().y), vec2(width, b.height()));
-                    if !grip.intersects(ui.clip_rect()) {
-                        continue;
-                    }
-                    let r = ui.interact(grip, id(("zoom end", k, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
-                    let name = if start { (w().zoom_start)(k + 1) } else { (w().zoom_end)(k + 1) };
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
-                    lit |= r.hovered() || r.dragged();
-                    if r.drag_started() {
-                        self.held = Some(g.zooms.clone());
-                    }
-                    busy |= r.dragged();
-                    if let (Some(at), Some(held)) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held) {
-                        let (was, room, t) = (g.cuts.run_of(&held.shown[k].1), held.room(k, g.cuts), g.cuts.run(s.t(at.x)));
-                        let t = n.near_run(t).unwrap_or(t);
-                        let least = ZoomPart::LEAST.min(was.end - was.start);
-                        to = Some(if start { (t.clamp(room.start, was.end - least)..was.end, true) } else { (was.start..t.clamp(was.start + least, room.end), false) });
-                    }
+                    let t = n.near_run(t).unwrap_or(t);
+                    let least = ZoomPart::LEAST.min(was.end - was.start);
+                    to = Some(if start { (t.clamp(room.start, was.end - least)..was.end, true) } else { (was.start..t.clamp(was.start + least, room.end), false) });
                 }
             }
             if let (Some((to, starts)), Some(held)) = (to, &self.held) {
@@ -228,51 +224,49 @@ impl Timeline {
             let (sign, name) = if notes { note::look(&g.notes[*i]) } else { let l = item::look(g.kinds[*i].kind); (l.0, l.1.to_owned()) };
             let chosen = self.chosen.has(thing(*i));
             let mut lit = chosen;
-            if !self.scissors {
-                let r = ui.interact(b, id((lane, i)), if locked { Sense::hover() } else { Sense::click_and_drag() });
-                named(&r, &(w().item_say)(&name, i + 1, &clock(place.start)), Some(chosen));
-                lit |= !locked && (r.hovered() || r.dragged() || r.has_focus());
-                if r.clicked() && self.choose(ui, g, thing(*i)) {
-                    act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
+            let r = ui.interact(b, id((lane, i)), if locked { Sense::hover() } else { Sense::click_and_drag() });
+            named(&r, &(w().item_say)(&name, i + 1, &clock(place.start)), Some(chosen));
+            lit |= !locked && (r.hovered() || r.dragged() || r.has_focus());
+            if r.clicked() && self.choose(ui, g, thing(*i)) {
+                act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
+            }
+            // Where it is pulled to, in running time.
+            let mut to = None;
+            if r.drag_started() {
+                self.held_item = Some((lane, g.cuts.run_of(place)));
+            }
+            busy |= r.dragged();
+            if let (Some(at), Some((_, was))) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held_item) {
+                to = Some(moved(n, was, g.cuts.run(s.t(at.x)), &(0..whole)));
+            }
+            if !locked {
+                r.on_hover_cursor(CursorIcon::Grab);
+            }
+            let width = 9.0f32.min(b.width() / 4.0);
+            for start in [true, false].into_iter().filter(|_| !locked) {
+                let x = if start { b.left() + width / 2.0 } else { b.right() - width / 2.0 };
+                let grip = Rect::from_center_size(pos2(x, b.center().y), vec2(width, b.height()));
+                if !grip.intersects(ui.clip_rect()) {
+                    continue;
                 }
-                // Where it is pulled to, in running time.
-                let mut to = None;
+                let r = ui.interact(grip, id((lane, i, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                let name = match (notes, start) { (true, true) => w().note_start, (true, false) => w().note_end, (false, true) => w().item_start, (false, false) => w().item_end }(i + 1);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
+                lit |= r.hovered() || r.dragged();
                 if r.drag_started() {
                     self.held_item = Some((lane, g.cuts.run_of(place)));
                 }
                 busy |= r.dragged();
-                if let (Some(at), Some((_, was))) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held_item) {
-                    to = Some(moved(n, was, g.cuts.run(s.t(at.x)), &(0..whole)));
+                if let (Some(at), Some((_, was))) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held_item) {
+                    let t = g.cuts.run(s.t(at.x));
+                    let t = n.near_run(t).unwrap_or(t);
+                    let least = Item::LEAST.min(was.end - was.start);
+                    to = Some(if start { t.clamp(0, was.end - least)..was.end } else { was.start..t.clamp(was.start + least, whole) });
                 }
-                if !locked {
-                    r.on_hover_cursor(CursorIcon::Grab);
-                }
-                let width = 9.0f32.min(b.width() / 4.0);
-                for start in [true, false].into_iter().filter(|_| !locked) {
-                    let x = if start { b.left() + width / 2.0 } else { b.right() - width / 2.0 };
-                    let grip = Rect::from_center_size(pos2(x, b.center().y), vec2(width, b.height()));
-                    if !grip.intersects(ui.clip_rect()) {
-                        continue;
-                    }
-                    let r = ui.interact(grip, id((lane, i, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
-                    let name = match (notes, start) { (true, true) => w().note_start, (true, false) => w().note_end, (false, true) => w().item_start, (false, false) => w().item_end }(i + 1);
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
-                    lit |= r.hovered() || r.dragged();
-                    if r.drag_started() {
-                        self.held_item = Some((lane, g.cuts.run_of(place)));
-                    }
-                    busy |= r.dragged();
-                    if let (Some(at), Some((_, was))) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held_item) {
-                        let t = g.cuts.run(s.t(at.x));
-                        let t = n.near_run(t).unwrap_or(t);
-                        let least = Item::LEAST.min(was.end - was.start);
-                        to = Some(if start { t.clamp(0, was.end - least)..was.end } else { was.start..t.clamp(was.start + least, whole) });
-                    }
-                }
-                if let Some(to) = to.map(|to| g.cuts.place_of(&to)) {
-                    self.chosen.set(thing(*i));
-                    act = Some(if notes { Act::Note(*i, to) } else { Act::Item(*i, to) });
-                }
+            }
+            if let Some(to) = to.map(|to| g.cuts.place_of(&to)) {
+                self.chosen.set(thing(*i));
+                act = Some(if notes { Act::Note(*i, to) } else { Act::Item(*i, to) });
             }
             let ink = bar(p, b, lane.color(), State { chosen, lit, faint: lane.of(&g.rows).hidden });
             if lit {
@@ -301,15 +295,13 @@ impl Timeline {
             }
             let chosen = self.chosen.has(Thing::Part(*i));
             let mut lit = chosen;
-            if !self.scissors {
-                let r = ui.interact(block, id(("part", *i, span.start)), if locked { Sense::hover() } else { Sense::click() });
-                named(&r, &(w().part_say)(i + 1, &clock(span.start), camera::name(view)), Some(chosen));
-                lit |= !locked && (r.hovered() || r.has_focus());
-                if r.clicked() {
-                    self.strip = Lane::Camera;
-                    if self.choose(ui, g, Thing::Part(*i)) {
-                        act = Some(n.show(r.interact_pointer_pos().unwrap_or(block.center())));
-                    }
+            let r = ui.interact(block, id(("part", *i, span.start)), if locked { Sense::hover() } else { Sense::click() });
+            named(&r, &(w().part_say)(i + 1, &clock(span.start), camera::name(view)), Some(chosen));
+            lit |= !locked && (r.hovered() || r.has_focus());
+            if r.clicked() {
+                self.strip = Lane::Camera;
+                if self.choose(ui, g, Thing::Part(*i)) {
+                    act = Some(n.show(r.interact_pointer_pos().unwrap_or(block.center())));
                 }
             }
             let hidden = view == View::Screen;
@@ -334,7 +326,7 @@ impl Timeline {
                 from = from.max(b);
             }
         }
-        if self.scissors || locked {
+        if locked {
             return act;
         }
         // The borders between them, above everything else.

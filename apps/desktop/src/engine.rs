@@ -2,7 +2,7 @@
 //! the result: Wayland stops drawing covered windows, and a recording must not
 //! depend on that.
 
-use crate::desktop::Notifier;
+use crate::desktop::{Notifier, this_app};
 use crate::settings::{self, Settings, Source};
 use crate::settings_window::place_name;
 use crate::shortcuts::{Shortcuts, Taken};
@@ -460,8 +460,6 @@ impl Engine {
                 if lock(&self.me.keys).as_ref().is_some_and(|k| (&k.toggle, &k.pause) != (&toggle, &pause)) {
                     self.take_keys();
                 }
-                // The tray's list belongs to the folder for recordings.
-                self.tell();
                 Ok(())
             }
             (Do::Quit, _) => {
@@ -767,10 +765,9 @@ impl Engine {
     /// new window, which does appear. Returns only if that fails.
     fn restart(&self, done: Option<&Path>, note: Option<&str>) {
         use std::os::unix::process::CommandExt;
-        let Ok(me) = std::env::current_exe() else { return };
         let options = [("--done", done.map(Path::as_os_str)), ("--note", note.map(OsStr::new))];
         let options = options.into_iter().filter_map(|(name, v)| Some([OsStr::new(name), v?])).flatten();
-        let _ = Command::new(me).args(self.fake.then_some("--fake")).args(options).exec();
+        let _ = this_app().args(self.fake.then_some("--fake")).args(options).exec();
     }
 
     fn show(&mut self) {

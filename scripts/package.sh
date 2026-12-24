@@ -64,6 +64,7 @@ install -m644 packaging/70-swoomo-clicks.rules $tree/usr/share/swoomo/
   echo; echo "Swoomo:"; cat LICENSE
 } >$tree/usr/share/doc/swoomo/copyright
 scripts/licences.py >$tree/usr/share/doc/swoomo/rust-packages.txt
+install -m644 CHANGELOG.md $tree/usr/share/doc/swoomo/
 
 for f in $lib/*; do
   new=$(objdump -T "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)

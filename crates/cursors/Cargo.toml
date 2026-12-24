@@ -1,7 +1,6 @@
 [package]
 name = "swoomo-cursors"
 description = "Recognises the pointer's shape and draws it as an illustration"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

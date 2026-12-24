@@ -477,7 +477,7 @@ impl Editor {
         }
         let hit = over.filter(|_| canvas.clicked());
         if let Some(i) = hit {
-            self.timeline.leave();
+            self.timeline.chosen.clear();
             self.timeline.chosen.set(Thing::Note(i));
         }
         if let Some(o) = self.open.as_mut().filter(|_| write || hit.is_some() && canvas.double_clicked()) {
@@ -503,7 +503,7 @@ impl Editor {
         }
         let hit = hit && canvas.clicked();
         if hit {
-            self.timeline.leave();
+            self.timeline.chosen.clear();
             self.timeline.chosen.set(Thing::Clip(i));
         }
         if new != was {
@@ -711,7 +711,6 @@ impl Editor {
                     o.transport.stop(t);
                 }
             }
-            Some(Act::CutAt(lane, t)) => self.cut_at(lane, t),
             Some(Act::AddZoom(t)) => self.add_zoom(t, 0),
             Some(Act::Zooms(all, moved)) => self.set_zooms(all, moved),
             Some(Act::Item(i, to)) => {
@@ -738,6 +737,7 @@ impl Editor {
                 }
             }
             Some(Act::Row(lane, row)) => self.set_row(lane, row),
+            Some(Act::NextMarker(back)) => self.next_marker(back),
             Some(Act::Automatic) => self.automatic(),
             Some(Act::Edge { clip, start, to }) => {
                 let mut c = (*cuts).clone();
@@ -1074,9 +1074,7 @@ impl eframe::App for Editor {
 pub fn open(project: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
     use std::os::unix::process::CommandExt;
-    let me = std::env::current_exe()?;
-    let mut c = std::process::Command::new(me);
-    let mut c = c.arg("--edit").arg(project).process_group(0).spawn().context("cannot open the editor")?;
+    let mut c = crate::desktop::this_app().arg("--edit").arg(project).process_group(0).spawn().context("cannot open the editor")?;
     std::thread::spawn(move || c.wait());
     Ok(())
 }

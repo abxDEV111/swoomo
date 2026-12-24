@@ -1,10 +1,14 @@
-//! A made-up desktop portal for tests, on the private message bus of a box. It
-//! says whether the desktop is light or dark, and answers like a person when an
-//! app asks for a folder. The first one that starts stays. It prints what it was
-//! asked, and ends with the box.
+//! A made-up desktop for tests, on the private message bus of a box. It says
+//! whether the desktop is light or dark, answers like a person when an app asks
+//! for a folder, and has a bar at the top with the menu of the app's icon. The
+//! first one that starts stays. It prints what it was asked, and ends with the
+//! box.
+
+mod panel;
 
 use anyhow::{Context, bail};
 use futures_util::StreamExt;
+use panel::Panel;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -18,6 +22,8 @@ In a box, such as scripts/x11-box.sh:
   test-portal dark &       starts it; also `light`, or `none` for no choice
   test-portal light        changes the one that is running, at once
   test-portal folder DIR   what is chosen from now on; without DIR, nothing
+  test-portal menu         prints the menu of the app's icon in the top bar
+  test-portal press ENTRY  clicks on an entry of this menu
 ";
 
 const NAME: &str = "org.freedesktop.portal.Desktop";
@@ -105,16 +111,22 @@ impl Folders {
     }
 }
 
-struct Own(Answers);
+struct Own(Answers, Panel);
 
 #[interface(name = "org.swoomo.TestPortal")]
 impl Own {
-    async fn say(&self, words: Vec<String>, #[zbus(connection)] bus: &Connection) -> fdo::Result<()> {
-        if self.0.learn(&words) {
-            let body = (SCHEME.0, SCHEME.1, Variant::U32(self.0.lock().0));
-            bus.emit_signal(None::<&str>, PATH, SETTINGS, "SettingChanged", &body).await?;
+    async fn say(&self, words: Vec<String>, #[zbus(connection)] bus: &Connection) -> fdo::Result<String> {
+        match words[0].as_str() {
+            "menu" => return Ok(self.1.text()),
+            "press" if self.1.press(&words[1], bus).await => {}
+            "press" => return Ok(format!("nothing to press is called {}", words[1])),
+            _ if self.0.learn(&words) => {
+                let body = (SCHEME.0, SCHEME.1, Variant::U32(self.0.lock().0));
+                bus.emit_signal(None::<&str>, PATH, SETTINGS, "SettingChanged", &body).await?;
+            }
+            _ => {}
         }
-        Ok(())
+        Ok(String::new())
     }
 }
 
@@ -126,20 +138,33 @@ fn uri(path: &str) -> String {
 
 fn main() -> anyhow::Result<()> {
     let words: Vec<String> = std::env::args().skip(1).collect();
-    if !matches!(words.iter().map(String::as_str).collect::<Vec<_>>()[..], ["dark" | "light" | "none" | "folder"] | ["folder", _]) {
+    if !matches!(words.iter().map(String::as_str).collect::<Vec<_>>()[..], ["dark" | "light" | "none" | "folder" | "menu"] | ["folder" | "press", _]) {
         bail!("{HELP}");
     }
     if std::env::var_os("BOX").is_none() {
         bail!("this is only for the boxes, never for a real desktop\n\n{HELP}");
     }
     let bus = block_on(Connection::session()).context("this box has no message bus")?;
-    if block_on(bus.call_method(Some(NAME), PATH, Some(OWN), "Say", &(&words,))).is_ok() {
+    if let Ok(answer) = block_on(bus.call_method(Some(NAME), PATH, Some(OWN), "Say", &(&words,))) {
+        let answer: String = answer.body().deserialize()?;
+        if !answer.is_empty() {
+            println!("{answer}");
+        }
         return Ok(());
+    }
+    if matches!(words[0].as_str(), "menu" | "press") {
+        bail!("start it first");
     }
     let answers = Answers::default();
     answers.learn(&words);
-    let build = zbus::connection::Builder::session().serve_at(PATH, Settings(answers.clone())).serve_at(PATH, Folders(answers.clone())).serve_at(PATH, Own(answers));
-    let bus = block_on(build.name(NAME).build())?;
+    let panel = Panel::default();
+    let build = zbus::connection::Builder::session()
+        .serve_at(PATH, Settings(answers.clone()))
+        .serve_at(PATH, Folders(answers.clone()))
+        .serve_at(PATH, Own(answers, panel.clone()))
+        .serve_at(panel::PATH, panel::Watcher(panel.clone()));
+    let bus = block_on(build.name(NAME).name(panel::NAME).build())?;
+    panel.follow(&bus)?;
     // It can only answer while a thread waits inside the library. The end of the
     // box is the end of its bus.
     let mut all = MessageStream::from(&bus);

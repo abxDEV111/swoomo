@@ -12,10 +12,10 @@ use super::chosen::{Chosen, Thing};
 use super::item::Items;
 use super::little::Little;
 use super::zoom::Zooms;
-use crate::icons::{Icon, icon};
-use crate::theme::{colors, keys_held, medium};
+use crate::icons::Icon;
+use crate::theme::{colors, keys_held};
 use crate::words::editor as w;
-use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::Range;
@@ -157,7 +157,6 @@ pub fn heights(lanes: &[Lane], lines: Lines, small: bool) -> [f32; 3] {
 pub enum Act {
     /// Show this moment. The flag is set while the mouse is still down.
     To(i64, bool),
-    CutAt(Lane, i64),
     /// Move an end of a segment to this moment of the recording.
     Edge { clip: usize, start: bool, to: i64 },
     BringBack(usize),
@@ -168,6 +167,8 @@ pub enum Act {
     MoveTitle(usize, i64),
     /// Move a marker to this moment of the recording.
     Marker(usize, i64),
+    /// E22. Show the marker before the white line, or the one after it.
+    NextMarker(bool),
     /// Move the start of a camera part to this moment of the recording.
     /// `before` is the part that shows before it.
     Part { before: usize, i: usize, to: i64 },
@@ -306,7 +307,6 @@ struct Pull {
 
 pub struct Timeline {
     pub chosen: Chosen,
-    pub scissors: bool,
     /// The row that was clicked last, the video or the camera. C cuts it.
     pub strip: Lane,
     /// 1.0 shows the whole video.
@@ -332,7 +332,7 @@ pub struct Timeline {
 
 impl Default for Timeline {
     fn default() -> Self {
-        Self { chosen: Chosen::default(), scissors: false, strip: Lane::Video, zoom: 1.0, left: 0.0, down: 0.0, pull: None, band: None, held: None, held_item: None, last: 0, over: None, clicked: None }
+        Self { chosen: Chosen::default(), strip: Lane::Video, zoom: 1.0, left: 0.0, down: 0.0, pull: None, band: None, held: None, held_item: None, last: 0, over: None, clicked: None }
     }
 }
 
@@ -472,12 +472,6 @@ impl Timeline {
         self.left = self.left.clamp(0.0, whole - whole / f64::from(self.zoom));
     }
 
-    /// Puts the scissors away and chooses nothing.
-    pub fn leave(&mut self) {
-        self.scissors = false;
-        self.chosen.clear();
-    }
-
     /// E17. After a click on something. With Ctrl or Shift it joins what is
     /// chosen, and nothing else happens. Returns whether it was a plain click.
     fn choose(&mut self, ui: &Ui, g: &Given, t: Thing) -> bool {
@@ -535,6 +529,7 @@ impl Timeline {
             left.disable();
         }
         let mut act = heads::show(&mut left, g, &placed, &mut self.strip);
+        act = heads::markers(ui, g, all.intersect(Rect::everything_left_of(field.left()).with_max_y(rows.top()))).or(act);
         ui.painter().vline(field.left() - 0.5, all.y_range(), Stroke::new(1.0, colors().line));
         let area = rows.with_min_x(field.left());
         let mut body = within(ui, area);
@@ -548,44 +543,42 @@ impl Timeline {
         }
         // The rest is pulled over what is behind it, so it gets the mouse first.
         let mut band = None;
-        if !self.scissors {
-            let keys = keys_held(ui.ctx());
-            let more = !g.frozen && (keys.command || keys.shift);
-            // A free place below the video begins a box, and with Ctrl or Shift
-            // every place does. The rest moves the white line.
-            if back.drag_started()
-                && let Some(from) = ui.input(|i| i.pointer.press_origin())
-                && (more || !g.frozen && from.y > row(Lane::Video).bottom() && !row(Lane::Camera).contains(from))
-            {
-                self.band = Some(Band { t: n.s.t(from.x), y: from.y - rows.top() + self.down, before: if more { self.chosen.clone() } else { Chosen::default() } });
-            }
-            if let (Some(b), Some(at)) = (&self.band, back.interact_pointer_pos()) {
-                let box_ = Rect::from_two_pos(pos2(n.s.x(b.t), rows.top() - self.down + b.y), at);
-                self.chosen = b.before.clone();
-                let flags = Rect::from_x_y_ranges(field.x_range(), all.top()..=rows.top());
-                for (row, like) in [(flags, Thing::Marker(0)), (row(Lane::Video), Thing::Clip(0)), (row(Lane::Zoom), Thing::Zoom(0)), (row(Lane::Notes), Thing::Note(0)), (row(Lane::Items), Thing::Item(0)), (row(Lane::Camera), Thing::Part(0))] {
-                    let locked = like.lane().is_some_and(|l| g.locked(l));
-                    // A flag stands to the right of its moment.
-                    let wide = if row == flags { ruler::FLAG } else { 0.0 };
-                    let touched = |r: &Range<i64>| n.s.x(r.start) <= box_.right() && n.s.x(r.end) + wide >= box_.left();
-                    if !locked && row.is_positive() && row.y_range().intersects(box_.y_range()) {
-                        self.chosen.add(g.row(like).into_iter().filter(|t| touched(&t.1)).map(|t| t.0));
-                    }
+        let keys = keys_held(ui.ctx());
+        let more = !g.frozen && (keys.command || keys.shift);
+        // A free place below the video begins a box, and with Ctrl or Shift
+        // every place does. The rest moves the white line.
+        if back.drag_started()
+            && let Some(from) = ui.input(|i| i.pointer.press_origin())
+            && (more || !g.frozen && from.y > row(Lane::Video).bottom() && !row(Lane::Camera).contains(from))
+        {
+            self.band = Some(Band { t: n.s.t(from.x), y: from.y - rows.top() + self.down, before: if more { self.chosen.clone() } else { Chosen::default() } });
+        }
+        if let (Some(b), Some(at)) = (&self.band, back.interact_pointer_pos()) {
+            let box_ = Rect::from_two_pos(pos2(n.s.x(b.t), rows.top() - self.down + b.y), at);
+            self.chosen = b.before.clone();
+            let flags = Rect::from_x_y_ranges(field.x_range(), all.top()..=rows.top());
+            for (row, like) in [(flags, Thing::Marker(0)), (row(Lane::Video), Thing::Clip(0)), (row(Lane::Zoom), Thing::Zoom(0)), (row(Lane::Notes), Thing::Note(0)), (row(Lane::Items), Thing::Item(0)), (row(Lane::Camera), Thing::Part(0))] {
+                let locked = like.lane().is_some_and(|l| g.locked(l));
+                // A flag stands to the right of its moment.
+                let wide = if row == flags { ruler::FLAG } else { 0.0 };
+                let touched = |r: &Range<i64>| n.s.x(r.start) <= box_.right() && n.s.x(r.end) + wide >= box_.left();
+                if !locked && row.is_positive() && row.y_range().intersects(box_.y_range()) {
+                    self.chosen.add(g.row(like).into_iter().filter(|t| touched(&t.1)).map(|t| t.0));
                 }
-                band = Some(box_.intersect(field));
-            } else if let Some(at) = back.interact_pointer_pos().filter(|_| back.dragged() || back.clicked() && !more) {
-                if back.clicked() {
-                    self.chosen.clear();
-                }
-                act = Some(Act::To(n.moment(at), back.dragged()));
             }
-            if back.drag_stopped() && self.band.is_none() {
-                // The last movement can come together with letting go.
-                act = Some(Act::To(back.interact_pointer_pos().map_or(g.now, |at| n.moment(at)), false));
+            band = Some(box_.intersect(field));
+        } else if let Some(at) = back.interact_pointer_pos().filter(|_| back.dragged() || back.clicked() && !more) {
+            if back.clicked() {
+                self.chosen.clear();
             }
-            if !back.dragged() {
-                self.band = None;
-            }
+            act = Some(Act::To(n.moment(at), back.dragged()));
+        }
+        if back.drag_stopped() && self.band.is_none() {
+            // The last movement can come together with letting go.
+            act = Some(Act::To(back.interact_pointer_pos().map_or(g.now, |at| n.moment(at)), false));
+        }
+        if !back.dragged() {
+            self.band = None;
         }
         act = self.video(body, row(Lane::Video), &n).or(act);
         act = self.zooms(body, row(Lane::Zoom), &n).or(act);
@@ -607,9 +600,6 @@ impl Timeline {
         ruler::numbers(&front, field, &n, &flags);
         ruler::white_line(&front, field, rows.bottom(), n.s.x(g.now));
         act = self.flags(&mut front, row(Lane::Video), &n, &flags).or(act);
-        if self.scissors {
-            act = self.cut(&front, &back, &n, [(Lane::Video, row(Lane::Video)), (Lane::Camera, row(Lane::Camera))], area).or(act);
-        }
         self.bars(ui, line, rows, over, whole);
         self.under_mouse(ui, &back, &n, field.with_max_y(row(Lane::Video).bottom().min(rows.bottom())));
         if let Some(b) = band {
@@ -617,29 +607,6 @@ impl Timeline {
         }
         self.last = g.now;
         act
-    }
-
-    /// The scissors: where a click would cut.
-    fn cut(&mut self, ui: &Ui, back: &Response, n: &Now, rows: [(Lane, Rect); 2], area: Rect) -> Option<Act> {
-        let at = ui.input(|i| i.pointer.hover_pos()).filter(|at| area.contains(*at) && back.contains_pointer())?;
-        let (lane, row) = rows.into_iter().find(|r| r.1.contains(at))?;
-        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-        // The camera is often cut where the video is.
-        let c = n.g.cuts;
-        let to = n.g.markers.iter().filter_map(|m| c.video(m.t)).chain([n.g.now]).chain((1..c.clips().len()).filter(|_| lane == Lane::Camera).map(|i| c.place(i).start));
-        let t = n.s.t(at.x).clamp(0, c.length());
-        let t = if n.snapping { snap(&n.s, t, to).unwrap_or(t) } else { t };
-        let (p, x) = (ui.painter(), n.s.x(t));
-        p.vline(x, row.top() - 3.0..=row.bottom() + 3.0, Stroke::new(1.5, colors().accent));
-        let sign = Rect::from_center_size(pos2(x, (row.top() - 11.0).max(area.top() - 11.0)), vec2(66.0, 18.0));
-        p.rect_filled(sign, 6.0, colors().accent);
-        icon(p, Icon::Scissors, sign.left_center() + vec2(12.0, 0.0), 13.0, colors().on_accent);
-        p.text(sign.right_center() - vec2(7.0, 0.0), Align2::RIGHT_CENTER, clock(t), medium(11.0), colors().on_accent);
-        if !ui.input(|i| i.pointer.primary_clicked()) {
-            return None;
-        }
-        self.strip = lane;
-        Some(Act::CutAt(lane, t))
     }
 
     /// The wheel moves along, and with Ctrl it zooms. Over the heads, and while

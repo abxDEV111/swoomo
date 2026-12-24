@@ -594,6 +594,38 @@ Found on the way, and older than this step:
 
 Commands: `scripts/test-editor.sh x11-titles gnome-titles`, `CARDS=1 scripts/editor-sync.sh`, and the tests with `e20` in their names.
 
+## Phase 3, step 7 of 11: five small wishes
+
+The menu in the top bar (R16), the icon of the settings (U1), version numbers (U7), from marker to marker (E22), and no scissors (E1).
+
+- **"Pause" could not be clicked in the desktop's top bar, because the menu used its numbers again.** An entry had the number of its place. Ubuntu's extension for GNOME knows an entry by its number, and changes only what it is told about it. So the second entry was a line before a recording, and stayed a line with the name "Pause" during one. After a recording, three such lines were left. Every entry of a new menu now gets a number that was never used before, and says everything about itself. There are no lines any more, and no list of recordings.
+- **The made-up desktop for the tests has such a top bar now** (`spikes/test-portal`), with the same habits. With the old program it shows the old mistake, just as the real extension does.
+- **The gear is calculated**: eight teeth, and the same from every side. A test looks at that.
+- **The version is one number in `Cargo.toml`.** `CHANGELOG.md` says what each version brought, and a test fails if the two do not agree. `scripts/version.py` makes the next version. The rules are in `CLAUDE.md`. The last number is for repairs, the middle one for something new, and 1.0.0 is the version for everybody.
+- **Only the three programs carry the number.** With it in all 25 crates, every new version would build all of them again, and leave gigabytes of old files behind.
+- **The versions before 0.12.0 got their numbers afterwards**, one for each finished part of the plan, and no tags in git. The programs of that time all say 0.1.0.
+- **The buttons for markers are in the head beside the ruler**, where the flags are, so the tools keep their room. Shift+↑ and Shift+↓ do the same. If a marker is chosen, the next one is chosen then, so one can name them one by one. A marker that was cut out does not count.
+- **While it plays, going back passes a marker that has gone by less than a second ago.** Otherwise the second click would lead to the same one again. ↑ does this for cuts and all else too.
+- **Cut works at the white line only**, in the row that was clicked last. With ten tools, the slider for the closeness of the timeline is back in a window of 1280.
+
+Found on the way, and older than this step:
+
+- **After an update, a Swoomo that was still open could not open its editor.** Linux calls its program file "swoomo-app (deleted)" then. It now looks for the new one at the same place.
+
+| Check | Result |
+| --- | --- |
+| The menu on the owner's desktop | **Pass**: the menu code of the installed extension (Ubuntu 22.04) reads the menus of both programs in a box. The old one gives "Pause" as a line that cannot be clicked. The new one gives Start, Open and Quit, then Stop, Pause and Open. A click on Pause pauses, and the entry is called Resume then |
+| Old entries never come back | **Pass**: a test goes from every state of a recording to every other one, as a desktop that keeps old entries |
+| The menu, used like a person | **Pass** on both desktops: start, pause, resume, stop, open and quit |
+| Replaced while it runs | **Pass**: the program file is replaced, then "New recording" is clicked. The old program says "No such file or directory", the new one opens the bar |
+| Markers | **Pass**: buttons and keys on both desktops and in all window sizes, and a test with cuts, a title card and playing |
+| Used like a person: the editor | **Pass**: `scripts/test-editor.sh`, 713 checks in 28 parts |
+| Used like a person: the bar | **Pass**: `scripts/test-bar.sh`, 227 checks in 6 parts, among them the menu in the top bar |
+| Packages and old systems | **Pass**: `scripts/package.sh` and `scripts/old-systems.sh`, with CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10. All files and programs say 0.12.0, and both packages have the change log |
+| All checks | **Pass**: `scripts/check.sh x11` reports 256 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11 |
+
+Commands: `scripts/test-bar.sh x11-settings gnome-settings`, `scripts/test-editor.sh x11-several gnome-several`, and the tests with `r16_`, `u1_the_gear`, `u7_` and `e22_` in their names.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

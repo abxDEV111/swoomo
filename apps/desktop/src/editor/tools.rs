@@ -22,6 +22,22 @@ pub(super) const SECOND: i64 = 1_000_000_000;
 /// The speeds that [ and ] go through.
 const SPEEDS: [f32; 9] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0];
 
+/// The last moment before `now`, or the first one after it. While it plays, one
+/// that has only just gone by does not count: it would come again and again, and
+/// nobody could get past it.
+fn beside(all: impl Iterator<Item = i64>, now: i64, playing: bool, back: bool) -> Option<i64> {
+    let gone = now - if playing { SECOND } else { SECOND / 1000 };
+    if back { all.filter(|t| *t < gone).max() } else { all.filter(|t| *t > now + SECOND / 1000).min() }
+}
+
+/// E22. The marker before or after `now`, and its moment in the video. One that
+/// was cut out with its place does not count.
+pub(super) fn marker_beside(markers: &[Marker], cuts: &Cuts, now: i64, playing: bool, back: bool) -> Option<(usize, i64)> {
+    let at = |m: &Marker| cuts.video(m.t);
+    let to = beside(markers.iter().filter_map(at), now, playing, back)?;
+    markers.iter().position(|m| at(m) == Some(to)).map(|i| (i, to))
+}
+
 impl Editor {
     /// U1. Whether this row is locked. Then it also says so.
     fn locked(&mut self, lane: Lane) -> bool {
@@ -41,7 +57,7 @@ impl Editor {
     }
 
     /// The row that the tools for cutting work on.
-    fn strip(&self) -> Lane {
+    pub(super) fn strip(&self) -> Lane {
         if self.timeline.strip == Lane::Camera && self.lanes.contains(&Lane::Camera) { Lane::Camera } else { Lane::Video }
     }
 
@@ -66,29 +82,26 @@ impl Editor {
         }
     }
 
-    /// `t` counts in the video.
-    pub(super) fn cut_at(&mut self, lane: Lane, t: i64) {
+    /// Cuts the row that was clicked last at the white line.
+    pub(super) fn cut(&mut self) {
+        let lane = self.strip();
         if self.locked(lane) {
             return;
         }
         let Some(o) = &self.open else { return };
-        if lane == Lane::Camera && o.movie.has_camera() {
-            if let Some(i) = self.edit.camera.cut(o.cuts.recording_start(t.min(o.cuts.length() - 1))) {
-                // The next keys are for what comes from here on.
+        let now = o.transport.now();
+        if lane == Lane::Camera {
+            // The next keys are for what comes from here on.
+            if let Some(i) = self.edit.camera.cut(o.cuts.recording_start(now.min(o.cuts.length() - 1))) {
                 self.timeline.chosen.set(Thing::Part(i));
-                // The scissors can be far from the white line, and one should
-                // see what the settings change.
-                if !o.transport.playing() {
-                    self.jump(t);
-                }
             }
             return;
         }
         let mut c = (*o.cuts).clone();
-        if c.cut(t) {
+        if c.cut(now) {
             self.timeline.chosen.clear();
             self.set_cuts(c);
-        } else if c.card_at(t).is_some() {
+        } else if c.card_at(now).is_some() {
             self.message = Some(Message::note(w().title_whole));
         }
     }
@@ -222,7 +235,7 @@ impl Editor {
         let New { time, there, later } = item::new_place(kind, now, &o.cuts);
         self.pen = None;
         self.edit.items.push(Item { start: time.start, end: time.end, kind, ..item::in_view(self.looks_at.unwrap_or(((0.5, 0.5), 1.0))) });
-        self.timeline.leave();
+        self.timeline.chosen.clear();
         self.timeline.chosen.set(Thing::Item(self.edit.items.len() - 1));
         if later {
             self.jump(there);
@@ -257,7 +270,7 @@ impl Editor {
         self.edit.notes.push(n);
         o.panel.writing = kind == NoteKind::Text;
         self.pen = None;
-        self.timeline.leave();
+        self.timeline.chosen.clear();
         self.timeline.chosen.set(Thing::Note(self.edit.notes.len() - 1));
         if later {
             self.jump(there);
@@ -275,7 +288,7 @@ impl Editor {
         let i = cuts.add_title(now, title::new(&self.edit, &cuts, now));
         o.panel.writing = true;
         self.pen = None;
-        self.timeline.leave();
+        self.timeline.chosen.clear();
         self.timeline.strip = Lane::Video;
         self.timeline.chosen.set(Thing::Clip(i));
         let there = title_whole(&cuts, i).start;
@@ -298,7 +311,6 @@ impl Editor {
             let now = o.transport.now();
             self.jump(o.cuts.wait(o.cuts.run(now)));
         }
-        self.timeline.scissors = false;
         self.pen = Some(note::Pen::default());
     }
 
@@ -373,7 +385,7 @@ impl Editor {
     pub(super) fn crop(&mut self) {
         let Some(o) = &self.open else { return };
         o.transport.pause();
-        self.timeline.leave();
+        self.timeline.chosen.clear();
         self.pen = None;
         self.cropping = Some(Cropping::new(self.edit.crop));
     }
@@ -408,14 +420,24 @@ impl Editor {
     /// Goes to the cut or marker before or after the white line.
     fn next_edge(&mut self, back: bool) {
         let (zooms, items, written, Some(o)) = (self.zooms(), self.items(), self.written(), &self.open) else { return };
-        let (now, c) = (o.transport.now(), &o.cuts);
+        let c = &o.cuts;
         let all = (0..c.clips().len()).map(|i| c.place(i).end).chain([0]).chain(self.edit.markers.iter().filter_map(|m| c.video(m.t)));
         let parts = self.edit.camera.parts.iter().filter(|_| o.movie.has_camera()).filter_map(|v| c.video(v.start));
         let all = all.chain(parts).chain(zooms.shown.iter().map(|z| z.1.start)).chain(items.shown.iter().chain(&written.shown).map(|i| i.1.start));
-        let to = if back { all.filter(|t| *t < now - 1_000_000).max() } else { all.filter(|t| *t > now + 1_000_000).min() };
-        if let Some(t) = to {
+        if let Some(t) = beside(all, o.transport.now(), o.transport.playing(), back) {
             self.jump(t);
         }
+    }
+
+    /// E22. Goes to the marker before or after the white line. If a marker is
+    /// chosen, that one is chosen then, so one can name them one by one.
+    pub(super) fn next_marker(&mut self, back: bool) {
+        let Some(o) = &self.open else { return };
+        let Some((i, t)) = marker_beside(&self.edit.markers, &o.cuts, o.transport.now(), o.transport.playing(), back) else { return };
+        if let Some(Thing::Marker(_)) = self.timeline.chosen.only() {
+            self.timeline.chosen.set(Thing::Marker(i));
+        }
+        self.jump(t);
     }
 
     /// Whether something is in front of the editor, or takes the keys itself.
@@ -459,6 +481,10 @@ impl Editor {
             }
         }
         for (key, back) in [(Key::ArrowUp, true), (Key::ArrowDown, false)] {
+            // The longer one first, see below.
+            if with(Modifiers::SHIFT, key) {
+                self.next_marker(back);
+            }
             if pressed(key) {
                 self.next_edge(back);
             }
@@ -510,10 +536,7 @@ impl Editor {
             self.choose_all();
         }
         if pressed(Key::C) {
-            self.cut_at(self.strip(), now);
-        }
-        if pressed(Key::S) {
-            self.timeline.scissors = !self.timeline.scissors;
+            self.cut();
         }
         if pressed(Key::Delete) || pressed(Key::Backspace) || pressed(Key::X) {
             self.delete_chosen();
@@ -549,7 +572,37 @@ impl Editor {
         }
         // In a text field, it only ends the typing.
         if pressed(Key::Escape) && !self.typing && self.pen.take().is_none() {
-            self.timeline.leave();
+            self.timeline.chosen.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swoomo_project::Title;
+
+    #[test]
+    fn e22_from_marker_to_marker() {
+        const S: i64 = SECOND;
+        let markers = [2, 5, 8].map(|t| Marker { t: t * S, name: String::new() });
+        let mut cuts = Cuts::new(&[], 10 * S);
+        let go = |cuts: &Cuts, now: i64, playing, back| marker_beside(&markers, cuts, now, playing, back);
+        assert_eq!(go(&cuts, 0, false, false), Some((0, 2 * S)));
+        assert_eq!(go(&cuts, 2 * S, false, false), Some((1, 5 * S)), "not the one that shows already");
+        assert_eq!(go(&cuts, 5 * S, false, true), Some((0, 2 * S)));
+        assert_eq!((go(&cuts, 2 * S, false, true), go(&cuts, 8 * S, false, false)), (None, None));
+        // While it plays, the second click on "back" must get past the marker
+        // that the first one went to.
+        let soon = 5 * S + S / 3;
+        assert_eq!(go(&cuts, soon, false, true), Some((1, 5 * S)));
+        assert_eq!(go(&cuts, soon, true, true), Some((0, 2 * S)));
+        assert_eq!(go(&cuts, soon, true, false), Some((2, 8 * S)));
+        // One that was cut out with its place does not count, and the others
+        // are where they are in the video.
+        assert!(cuts.cut_there(4 * S) && cuts.cut_there(6 * S) && cuts.remove(1));
+        cuts.add_title(3 * S, Title { length: 3 * S, ..Title::default() });
+        assert_eq!(go(&cuts, 2 * S, false, false), Some((2, 9 * S)));
+        assert_eq!(go(&cuts, 9 * S, false, true), Some((0, 2 * S)));
     }
 }

@@ -926,6 +926,16 @@ mod tests {
     }
 
     #[test]
+    fn u7_the_change_log_begins_with_this_version() {
+        let mut titles = include_str!("../../../CHANGELOG.md").lines().filter_map(|l| l.strip_prefix("## "));
+        assert_eq!(titles.next(), Some("Next"), "what comes into the next version is written there");
+        let all: Vec<&str> = titles.map(|t| t.split_once(" (").expect("a number and a day").0).collect();
+        assert_eq!(all[0], env!("CARGO_PKG_VERSION"), "scripts/version.py changes both");
+        let numbers: Vec<Vec<u32>> = all.iter().map(|n| n.split('.').map(|p| p.parse().unwrap()).collect()).collect();
+        assert!(numbers.iter().all(|n| n.len() == 3) && numbers.windows(2).all(|n| n[0] > n[1]), "the newest one comes first: {all:?}");
+    }
+
+    #[test]
     fn u3_recordings_and_videos_are_counted() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("Swoomo");

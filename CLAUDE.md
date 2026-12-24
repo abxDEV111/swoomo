@@ -5,7 +5,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- Current phase: 3. Done: the editor's tools, the camera with x264 and AGPL, its strip, and zooms by hand. Now eleven steps, listed under Phase 3 in `plan.md`. The first six, small helpers, the new design, fast editing, highlight and masks, text and shapes, and title cards, are done; the next is five small wishes of the owner, before languages. Stop after each step. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
+- Current phase: 3. Done: the editor's tools, the camera with x264 and AGPL, its strip, and zooms by hand. Now eleven steps, listed under Phase 3 in `plan.md`. The first seven, small helpers, the new design, fast editing, highlight and masks, text and shapes, title cards, and five small wishes, are done; the next is languages. Stop after each step. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - The approved look of the editor is in `docs/design/`: pictures, colours, sizes and the logo.
 - Colours only from `theme.rs`, texts only from `words/`: there will be other languages. Every control needs a name (`named`), for screen readers and for the tests.
 - For each check, show the command and its output. Record measurements in `docs/decisions.md`.
@@ -18,6 +18,15 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 - Must run on old distributions: build for glibc 2.17, and load libpipewire, libinput and similar at runtime.
 - All timestamps are `CLOCK_MONOTONIC` nanoseconds.
 - Use feature IDs from `plan.md` (R3, Z1) in commit messages and tests.
+
+## Versions
+
+Swoomo has one number, such as 0.12.3, in `Cargo.toml` and shown in Settings › About (U7). `CHANGELOG.md` says what each version brought.
+
+- Whatever a user can notice gets a line under "Next" in `CHANGELOG.md`, together with the change itself: under New, Changed, Fixed or Removed, in plain words, without IDs or file names.
+- When a step or a repair is finished, before the last checks: `scripts/version.py new`, or `scripts/version.py fix` if it only repairs something. That gives "Next" its number and day. So the owner always tries a build with a new number.
+- After the owner's yes, commit, and then `git tag v0.12.3`.
+- 1.0.0 is the version for everybody, in Phase 6.
 
 ## Commands
 
@@ -37,7 +46,7 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 - `scripts/test-bar.sh` uses the recording bar like a person does, on both X11 desktops and on Wayland, all at once. Run it after every change to the bar. `scripts/test-bar.sh x11-settings` runs one part. With `SWOOMO_STATS=1`, the bar prints when the camera goes on and off.
 - `scripts/test-editor.sh` uses the editor like a person does, on both desktops, and in all window sizes from 720×480 to 4K. Logs and pictures are in `target/editor/`. Run it after every change to the editor. `scripts/test-editor.sh x11-zooms` runs one part. The simple desktop has a usual dark window, the other one the smallest and light; `SWAP=1` is the other way round.
 - With `SWOOMO_PLACES=FILE`, a window always writes the name and place of every control there, and `scripts/places.py` finds them. Test steps use names (`press "Cut here"`), never places. The bar writes `FILE.bar`, and with places on the screen `FILE.bar.screen`.
-- `target/release/test-portal dark &` is a made-up desktop for these tests: it says light or dark, and chooses a folder. Run it only in a box.
+- `target/release/test-portal dark &` is a made-up desktop for these tests: it says light or dark, chooses a folder, and shows the menu of the icon in the top bar (`test-portal menu`, `test-portal press Pause`), with the habits of Ubuntu's extension for GNOME. Run it only in a box.
 - `scripts/sync-test.sh [seconds]` records flashes and beeps there and measures how far apart they end up in the MP4. `CAMERA=1` in front does it with the camera.
 - `scripts/real-test.sh [seconds]` does it on the real screen, speakers and camera, and measures the editor too. Ask the owner before every run, also to try the script itself: about 75 seconds of flashes and beeps. It starts only with `OWNER_SAID_YES=1`.
 - `scripts/export-speed.sh [seconds]` measures whole exports with zooms, and `NOTES=20` in front adds texts and shapes. Let the laptop rest first: it slows down after two minutes of load.

@@ -1,7 +1,6 @@
 [package]
 name = "swoomo-capture"
 description = "Screen, window, cursor and click capture"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

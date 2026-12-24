@@ -63,16 +63,13 @@ impl Timeline {
             }
             let chosen = self.chosen.has(Thing::Clip(i));
             let (number, count) = g.cuts.number(i);
-            let mut lit = chosen;
-            if !self.scissors {
-                let r = ui.interact(body, id(("clip", i)), if g.locked(Lane::Video) { Sense::hover() } else { Sense::click() });
-                named(&r, &(w().segment_say)(number, count, &length(c.length()), &times(c.speed)), Some(chosen));
-                lit |= (r.hovered() || r.has_focus()) && !g.locked(Lane::Video);
-                if r.clicked() {
-                    self.strip = Lane::Video;
-                    if self.choose(ui, g, Thing::Clip(i)) {
-                        act = Some(n.show(r.interact_pointer_pos().unwrap_or(body.center())));
-                    }
+            let r = ui.interact(body, id(("clip", i)), if g.locked(Lane::Video) { Sense::hover() } else { Sense::click() });
+            named(&r, &(w().segment_say)(number, count, &length(c.length()), &times(c.speed)), Some(chosen));
+            let lit = chosen || (r.hovered() || r.has_focus()) && !g.locked(Lane::Video);
+            if r.clicked() {
+                self.strip = Lane::Video;
+                if self.choose(ui, g, Thing::Clip(i)) {
+                    act = Some(n.show(r.interact_pointer_pos().unwrap_or(body.center())));
                 }
             }
             p.rect_filled(body, CORNERS, if lit { mix(colors().clip, colors().ink, 0.06) } else { colors().clip });
@@ -129,28 +126,25 @@ impl Timeline {
         let chosen = self.chosen.has(Thing::Clip(i));
         let words = title.text.words.split_whitespace().take(12).collect::<Vec<_>>().join(" ");
         let long = length(title.length);
-        let (mut lit, mut goes) = (chosen, None);
-        if !self.scissors {
-            let r = ui.interact(body, id(("clip", i)), if locked { Sense::hover() } else { Sense::click_and_drag() });
-            let (number, count) = g.cuts.number(i);
-            named(&r, &(w().title_say)(number, count, &long, &words), Some(chosen));
-            lit |= (r.hovered() || r.has_focus()) && !locked;
-            if r.clicked() {
-                self.strip = Lane::Video;
-                if self.choose(ui, g, Thing::Clip(i)) {
-                    act = Some(n.show(r.interact_pointer_pos().unwrap_or(body.center())));
-                }
+        let r = ui.interact(body, id(("clip", i)), if locked { Sense::hover() } else { Sense::click_and_drag() });
+        let (number, count) = g.cuts.number(i);
+        named(&r, &(w().title_say)(number, count, &long, &words), Some(chosen));
+        let lit = chosen || (r.hovered() || r.has_focus()) && !locked;
+        if r.clicked() {
+            self.strip = Lane::Video;
+            if self.choose(ui, g, Thing::Clip(i)) {
+                act = Some(n.show(r.interact_pointer_pos().unwrap_or(body.center())));
             }
-            goes = pulled(&r, body.min).zip(ui.input(|i| i.pointer.interact_pos())).map(|(corner, at)| {
-                let t = n.s.t(at.x).clamp(0, g.cuts.length());
-                (corner, n.near(t, [g.now, g.cuts.length()].into_iter()).unwrap_or(t))
-            });
-            if goes.is_some() && !chosen {
-                self.chosen.set(Thing::Clip(i));
-            }
-            if let Some((_, t)) = goes.filter(|_| r.drag_stopped()) {
-                act = Some(Act::MoveTitle(i, t));
-            }
+        }
+        let goes = pulled(&r, body.min).zip(ui.input(|i| i.pointer.interact_pos())).map(|(corner, at)| {
+            let t = n.s.t(at.x).clamp(0, g.cuts.length());
+            (corner, n.near(t, [g.now, g.cuts.length()].into_iter()).unwrap_or(t))
+        });
+        if goes.is_some() && !chosen {
+            self.chosen.set(Thing::Clip(i));
+        }
+        if let Some((_, t)) = goes.filter(|_| r.drag_stopped()) {
+            act = Some(Act::MoveTitle(i, t));
         }
         look(ui, p, body, title, &words, &long, goes.is_some());
         if lit {
@@ -190,7 +184,7 @@ impl Timeline {
         let mut act = None;
         let mut held = false;
         let last = g.cuts.clips().len() - 1;
-        for (i, c) in g.cuts.clips().iter().enumerate().filter(|_| !self.scissors && !g.locked(Lane::Video)) {
+        for (i, c) in g.cuts.clips().iter().enumerate().filter(|_| !g.locked(Lane::Video)) {
             let place = g.cuts.place(i);
             let (a, b) = (s.x(place.start), s.x(place.end));
             for start in [true, false] {
@@ -244,7 +238,7 @@ impl Timeline {
     /// How much was cut out, at the foot of each join. A click brings it back.
     fn joins(&self, ui: &Ui, row: Rect, n: &Now) -> Option<usize> {
         let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
-        let free_to_change = !self.scissors && !g.locked(Lane::Video);
+        let free_to_change = !g.locked(Lane::Video);
         let mut clicked = None;
         let mut free = f32::MIN;
         for i in 0..=g.cuts.clips().len() {

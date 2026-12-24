@@ -1,7 +1,6 @@
 [package]
 name = "swoomo-recorder"
 description = "Records one project: clock, tracks, pause and crash safety"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

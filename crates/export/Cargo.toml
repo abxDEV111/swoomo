@@ -1,7 +1,6 @@
 [package]
 name = "swoomo-export"
 description = "Turns a project into a finished MP4"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

@@ -1,7 +1,6 @@
 [package]
 name = "swoomo-audio"
 description = "Microphone and desktop sound through the PulseAudio protocol"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

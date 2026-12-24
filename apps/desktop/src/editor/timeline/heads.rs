@@ -1,11 +1,12 @@
 //! U1. The left side of the timeline: the name of each row, its eye or
 //! loudspeaker, and its lock. In a small window only icons, with a menu.
 
+use super::super::tools::marker_beside;
 use super::{Act, Given, Lane, id};
 use crate::icons::{Icon, icon};
-use crate::theme::{colors, cut_off, dim, entry, focus_ring, medium, named, toggle_at};
+use crate::theme::{colors, cut_off, dim, entry, focus_ring, medium, named, small_button, toggle_at};
 use crate::words::editor as w;
-use eframe::egui::{Popup, Rect, RectAlign, Sense, Ui, Vec2, pos2, vec2};
+use eframe::egui::{Align, Layout, Popup, Rect, RectAlign, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use swoomo_project::Row;
 
 pub const SMALL: f32 = 44.0;
@@ -35,6 +36,29 @@ pub fn show(ui: &mut Ui, g: &Given, placed: &[(Lane, Rect)], strip: &mut Lane) -
         }
         act = if g.small { small(ui, g, *lane, r) } else { wide(ui, g, *lane, r, strip) }.or(act);
     }
+    act
+}
+
+/// E22. Beside the ruler, where the flags are: from one marker to the next.
+pub fn markers(ui: &mut Ui, g: &Given, r: Rect) -> Option<Act> {
+    let (size, place) = if g.small { (20.0, r.shrink2(vec2(2.0, 0.0))) } else { (BUTTON, r.with_max_x(r.right() - RIGHT)) };
+    let mut act = None;
+    ui.scope_builder(UiBuilder::new().max_rect(place).layout(Layout::right_to_left(Align::Center)), |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (back, i, text) in [(false, Icon::On, w().marker_on), (true, Icon::Back, w().marker_back)] {
+            let there = marker_beside(g.markers, g.cuts, g.now, g.playing, back).is_some();
+            if ui.add_enabled_ui(there, |ui| small_button(ui, i, text, size, 15.0)).inner.clicked() {
+                act = Some(Act::NextMarker(back));
+            }
+        }
+        if !g.small {
+            let c = colors();
+            let (sign, ink) = if g.markers.is_empty() { (c.dim.gamma_multiply(0.62), c.dim) } else { (c.accent, c.text) };
+            icon(ui.painter(), Icon::Flag, pos2(r.left() + 20.0, r.center().y), 15.0, sign);
+            let name = cut_off(ui, w().row_markers, medium(12.0), ink, (ui.available_width() - NAME - 6.0).max(0.0));
+            ui.painter().galley(pos2(r.left() + NAME, r.center().y - name.size().y / 2.0), name, ink);
+        }
+    });
     act
 }
 

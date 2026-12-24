@@ -1,0 +1,137 @@
+# What is new in Swoomo
+
+Every version has a number like 0.12.3, and the newest one is at the top.
+
+- The last number goes up when a version only repairs something.
+- The middle one goes up when there is something new. The last one then begins at 0.
+- The first one becomes 1 when Swoomo is ready for everybody.
+
+The versions before 0.12.0 got their numbers afterwards. Until then, the programs always said 0.1.0.
+
+## Next
+
+## 0.12.0 (24 December 2026)
+
+### New
+
+- Two buttons beside the ruler go to the previous and the next marker, and so do Shift+↑ and Shift+↓.
+- Versions: Settings › About shows the number, and this list says what is in each one.
+
+### Changed
+
+- The menu in the desktop's top bar only has what one needs: start, or stop and pause, and then open and quit.
+- The icon of the settings is a normal gear.
+
+### Fixed
+
+- In the menu in the top bar, "Pause" was a title beside a line, and nobody could click it.
+- After an update, a Swoomo that was still open could not open the editor any more.
+
+### Removed
+
+- The scissors. Cut (C) cuts at the white line.
+- The recordings in the menu in the top bar. The recording bar still lists them.
+
+## 0.11.0 (24 December 2026)
+
+### New
+
+- Title cards: a background with words that fills the whole video while the recording waits.
+
+### Fixed
+
+- The last picture before a cut could be one from the part that was cut out.
+- Alt also switches off snapping for the ends of segments.
+- The white line can be seen on bright pictures too.
+
+## 0.10.0 (24 December 2026)
+
+### New
+
+- Texts in four styles, in every font of the computer, with movements.
+- Arrows, lines, boxes, circles, numbered steps, own pictures and free drawing.
+
+### Fixed
+
+- Copying and pasting between Swoomo and other programs works.
+- After "Cancel", the window for the export has its full size again.
+
+## 0.9.0 (24 December 2026)
+
+### New
+
+- Highlight: everything but one part of the picture gets darker. It can follow the mouse.
+- Blur, Pixels and Cover hide a part of the picture, for example a password.
+
+## 0.8.0 (24 December 2026)
+
+### New
+
+- Fast editing: jumping in a video shows the right picture at once, thanks to a small copy that Swoomo makes in the background. A bar shows how far it is, and the settings can switch it off.
+- Small pictures and sound waves on the timeline, and a picture under the mouse.
+
+### Fixed
+
+- On a busy computer, the end of a pull with the mouse could get lost.
+
+## 0.7.0 (23 December 2026)
+
+### New
+
+- A new look for the editor and the recording bar: light, dark or like the desktop, with a logo.
+- A window for all settings, with the folder for recordings and the shortcuts.
+- The rows of the timeline can be hidden and locked.
+- The editor works in every window size from 720 × 480 up to 4K.
+
+### Fixed
+
+- Changing a shortcut works, and saving a setting no longer stops the recording bar.
+
+## 0.6.0 (23 December 2026)
+
+### New
+
+- One key hides all automatic zooms and brings them back.
+- Buttons for one second and one picture back and on.
+- Cutting at all markers at once.
+- Several segments, markers and zooms can be chosen, changed and deleted together.
+
+## 0.5.0 (23 December 2026)
+
+### New
+
+- Zooms can be added, moved, stretched, changed and deleted by hand.
+
+## 0.4.0 (23 December 2026)
+
+### New
+
+- The camera is recorded too. It shows in a small box, alone or beside the screen, and can be cut without the video.
+- Smaller and better videos, with the x264 encoder.
+
+### Changed
+
+- The licence is the GNU AGPL, version 3 or later.
+
+## 0.3.0 (23 December 2026)
+
+### New
+
+- Cuts, speed, crop, markers, and undo without a limit.
+- Effects for clicks, and a calmer mouse pointer.
+
+## 0.2.0 (23 December 2026)
+
+### New
+
+- Automatic zooms that follow the clicks.
+- The editor, with backgrounds, pointer styles and the export as MP4.
+- The recording bar.
+
+## 0.1.0 (22 December 2026)
+
+### New
+
+- Records the screen, a window or an area, with the microphone and the computer's sound, on X11 and Wayland.
+- Pause, a countdown, shortcuts, and rescue of a recording after a crash.
+- Packages for old and new distributions.

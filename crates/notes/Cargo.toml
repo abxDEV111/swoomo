@@ -1,7 +1,6 @@
 [package]
 name = "swoomo-notes"
 description = "Draws texts, shapes and own pictures for a video"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

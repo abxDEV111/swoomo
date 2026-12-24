@@ -25,7 +25,6 @@ pub(super) const CLOSER: f32 = 0.12;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Cut,
-    Scissors,
     Delete,
     Zoom,
     Text,
@@ -38,13 +37,12 @@ enum Tool {
 }
 
 /// In groups, with a line between them. The last ones go into the menu first.
-const TOOLS: [(Tool, u8); 11] = [(Tool::Cut, 0), (Tool::Scissors, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Text, 1), (Tool::Title, 1), (Tool::Shapes, 1), (Tool::Highlight, 1), (Tool::Blur, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
+const TOOLS: [(Tool, u8); 10] = [(Tool::Cut, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Text, 1), (Tool::Title, 1), (Tool::Shapes, 1), (Tool::Highlight, 1), (Tool::Blur, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
 
 impl Tool {
     fn look(self) -> (Icon, &'static str) {
         match self {
             Self::Cut => (Icon::Cut, w().cut),
-            Self::Scissors => (Icon::Scissors, w().scissors),
             Self::Delete => (Icon::Bin, w().delete),
             Self::Zoom => (Icon::Zoom, w().zoom),
             Self::Text => (Icon::Text, w().text),
@@ -147,7 +145,7 @@ fn progress(ui: &mut Ui, done: f32, names: bool) {
 
 impl Editor {
     fn new_recording(&mut self) {
-        match std::env::current_exe().and_then(|me| std::process::Command::new(me).spawn()) {
+        match crate::desktop::this_app().spawn() {
             // Not waiting for it leaves a trace in the process list.
             Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
             Err(e) => self.message = Some(Message::error((w().not_opened)(&e.to_string()))),
@@ -256,8 +254,7 @@ impl Editor {
     fn state(&self, t: Tool) -> (&'static str, bool, bool) {
         let ready = self.cropping.is_none();
         match t {
-            Tool::Cut => (if self.timeline.strip == Lane::Camera { w().cut_camera_hint } else { w().cut_hint }, false, ready),
-            Tool::Scissors => (w().scissors_hint, self.timeline.scissors, ready),
+            Tool::Cut => (if self.strip() == Lane::Camera { w().cut_camera_hint } else { w().cut_hint }, false, ready),
             Tool::Delete => (w().delete_hint, false, ready && self.open.as_ref().is_some_and(|o| self.meant().can_go(&self.edit, &o.cuts))),
             Tool::Zoom => (w().zoom_hint, false, ready),
             Tool::Text => (w().text_hint, false, ready),
@@ -272,8 +269,7 @@ impl Editor {
 
     fn work(&mut self, t: Tool, now: i64) {
         match t {
-            Tool::Cut => self.cut_at(self.timeline.strip, now),
-            Tool::Scissors => self.timeline.scissors = !self.timeline.scissors,
+            Tool::Cut => self.cut(),
             Tool::Delete => self.delete_chosen(),
             Tool::Zoom => self.add_zoom(now, LEAD),
             Tool::Text => self.add_note(NoteKind::Text, now, None),

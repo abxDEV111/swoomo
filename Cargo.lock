@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "input-reader"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "input",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "native-ui"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2388,7 +2388,7 @@ dependencies = [
 
 [[package]]
 name = "portal-capture"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "recording-check"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "spike-common",
@@ -2966,7 +2966,7 @@ dependencies = [
 
 [[package]]
 name = "spike-common"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "png",
@@ -3013,7 +3013,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-audio"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "pollster 0.4.0",
@@ -3024,7 +3024,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-camera"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-capture"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3049,7 +3049,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-cli"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "lexopt",
@@ -3068,7 +3068,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-control"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "rustix 1.1.7",
@@ -3079,7 +3079,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-cursors"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "png",
  "serde",
@@ -3089,7 +3089,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-desktop"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3120,7 +3120,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-export"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "png",
@@ -3141,7 +3141,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-input"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "input",
@@ -3151,7 +3151,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-media"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "openh264-sys2",
@@ -3162,14 +3162,14 @@ dependencies = [
 
 [[package]]
 name = "swoomo-motion"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "swoomo-notes"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "cosmic-text",
@@ -3180,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-project"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -3192,7 +3192,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-recorder"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "png",
@@ -3208,7 +3208,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-render"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3243,7 +3243,7 @@ dependencies = [
 
 [[package]]
 name = "sync-check"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "pollster 0.4.0",
@@ -3303,7 +3303,7 @@ dependencies = [
 
 [[package]]
 name = "test-portal"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -3312,7 +3312,7 @@ dependencies = [
 
 [[package]]
 name = "test-target"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "softbuffer",
@@ -3668,7 +3668,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "virtual-input"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "evdev",
@@ -4411,7 +4411,7 @@ dependencies = [
 
 [[package]]
 name = "x11-capture"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "rustix 1.1.7",

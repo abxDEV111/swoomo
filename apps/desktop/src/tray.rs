@@ -2,85 +2,68 @@
 //! GNOME shows it only with an extension, which Ubuntu includes. So it is
 //! never the only way to stop a recording.
 
-use crate::engine::{Do, Handle, Shared, Stage, View, lock};
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use swoomo_control::recordings_folders;
 use crate::desktop::call;
+use crate::engine::{Do, Handle, Shared, Stage, View, lock};
 use crate::logo::{self, Ground};
 use crate::words::bar as w;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use zbus::{Connection, block_on};
 use zbus::{ObjectPath, OwnedVariant, Str, Structure, Variant};
 
 const ITEM: &str = "/StatusNotifierItem";
 const MENU: &str = "/StatusNotifierItem/menu";
 
-#[derive(Debug, Clone, PartialEq)]
-struct Entry {
-    text: String,
-    /// Nothing happens for titles, and an empty text is a separator.
-    action: Option<Do>,
-}
-
-fn entry(text: impl Into<String>, action: Do) -> Entry {
-    Entry { text: text.into(), action: Some(action) }
-}
-
-fn separator() -> Entry {
-    Entry { text: String::new(), action: None }
-}
+/// What it says and does. Grey if there is nothing to do.
+type Entry = (&'static str, Option<Do>);
 
 pub fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
 }
 
-fn menu(v: &View, recent: &[PathBuf]) -> Vec<Entry> {
-    let mut m = vec![];
-    match &v.stage {
-        Stage::Recording { paused } => {
-            m.push(entry(w().stop_recording, Do::Stop));
-            m.push(entry(if *paused { w().resume } else { w().pause }, Do::TogglePause));
-        }
-        Stage::Opening | Stage::Countdown(_) => m.push(entry(w().cancel, Do::Cancel)),
-        Stage::Saving => m.push(Entry { text: w().saving.into(), action: None }),
-        Stage::Ready | Stage::Done(_) => m.push(entry(w().start_recording, Do::Toggle)),
-    }
-    m.extend([separator(), entry(w().open, Do::Show)]);
-    if matches!(v.stage, Stage::Ready | Stage::Done(_)) && !recent.is_empty() {
-        m.extend([separator(), Entry { text: w().recent.into(), action: None }]);
-        for p in recent {
-            let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            // An underscore would mark a keyboard letter in menus.
-            m.push(entry(name.replace('_', "__"), Do::Edit(p.clone())));
-        }
-    }
+/// First the recording, then the app. So short that it needs no lines.
+fn menu(stage: &Stage) -> Vec<Entry> {
+    let mut m = match stage {
+        Stage::Recording { paused } => vec![(w().stop_recording, Some(Do::Stop)), (if *paused { w().resume } else { w().pause }, Some(Do::TogglePause))],
+        Stage::Opening | Stage::Countdown(_) => vec![(w().cancel, Some(Do::Cancel))],
+        Stage::Saving => vec![(w().saving, None)],
+        Stage::Ready | Stage::Done(_) => vec![(w().start_recording, Some(Do::Toggle))],
+    };
+    m.push((w().open, Some(Do::Show)));
     // Without this app, nothing would show that a recording goes on.
-    if !matches!(v.stage, Stage::Recording { .. } | Stage::Saving) {
-        m.extend([separator(), entry(w().quit_short, Do::Quit)]);
+    if !matches!(stage, Stage::Recording { .. } | Stage::Saving) {
+        m.push((w().quit_short, Some(Do::Quit)));
     }
     m
 }
 
-/// The newest projects first, from all folders with recordings.
-pub fn recent() -> Vec<PathBuf> {
-    let mut all: Vec<_> = recordings_folders()
-        .iter()
-        .filter_map(|f| std::fs::read_dir(f).ok())
-        .flat_map(Iterator::flatten)
-        .filter(|e| e.path().extension().is_some_and(|x| x == "swoomo"))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    all.sort_by_key(|i| std::cmp::Reverse(i.0));
-    all.into_iter().take(5).map(|e| e.1).collect()
-}
-
+#[derive(Default)]
 struct State {
-    entries: Vec<Entry>,
+    /// With their numbers.
+    entries: Vec<(i32, Entry)>,
     recording: bool,
     title: String,
+}
+
+impl State {
+    /// Returns true if the menu is another one now. Then all its entries get
+    /// numbers that were never used before: GNOME's extension knows an entry by
+    /// its number, and makes a mix of the old and the new one otherwise. It also
+    /// never moves an entry that it knows.
+    fn fill(&mut self, entries: Vec<Entry>) -> bool {
+        if self.entries.iter().map(|e| &e.1).eq(&entries) {
+            return false;
+        }
+        let first = self.entries.last().map_or(1, |e| e.0 + 1);
+        self.entries = (first..).zip(entries).collect();
+        true
+    }
+
+    fn entry(&self, id: i32) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.0 == id).map(|e| &e.1)
+    }
 }
 
 struct Item(Shared<State>, Handle);
@@ -164,16 +147,9 @@ fn owned<'a>(v: impl Into<Variant<'a>>) -> Option<OwnedVariant> {
     v.into().try_to_owned().ok()
 }
 
-fn properties(e: &Entry) -> Properties {
-    let mut p = Properties::new();
-    let mut set = |k: &str, v: Option<OwnedVariant>| drop(v.map(|v| p.insert(k.into(), v)));
-    if e.text.is_empty() {
-        set("type", owned(Str::from("separator")));
-    } else {
-        set("label", owned(Str::from(e.text.as_str())));
-        set("enabled", owned(e.action.is_some()));
-    }
-    p
+fn properties((text, action): &Entry) -> Properties {
+    let all = [("type", owned(Str::from("standard"))), ("label", owned(Str::from(*text))), ("enabled", owned(action.is_some()))];
+    all.into_iter().filter_map(|(k, v)| Some((k.into(), v?))).collect()
 }
 
 #[zbus::interface(name = "com.canonical.dbusmenu")]
@@ -198,8 +174,8 @@ impl Menu {
     fn get_layout(&self, parent: i32, _depth: i32, _names: Vec<String>) -> (u32, Layout) {
         let mut children = vec![];
         if parent == 0 {
-            for (i, e) in lock(&self.0).entries.iter().enumerate() {
-                let item = Structure::builder().add_field(i as i32 + 1).add_field(properties(e)).add_field(Vec::<OwnedVariant>::new()).build();
+            for (id, e) in &lock(&self.0).entries {
+                let item = Structure::builder().add_field(*id).add_field(properties(e)).add_field(Vec::<OwnedVariant>::new()).build();
                 children.extend(item.ok().and_then(owned));
             }
         }
@@ -211,21 +187,19 @@ impl Menu {
     }
 
     fn get_group_properties(&self, ids: Vec<i32>, _names: Vec<String>) -> Vec<(i32, Properties)> {
-        let s = lock(&self.0);
-        let all = s.entries.iter().enumerate().map(|(i, e)| (i as i32 + 1, properties(e)));
-        all.filter(|(i, _)| ids.is_empty() || ids.contains(i)).collect()
+        let wanted = |id: &i32| ids.is_empty() || ids.contains(id);
+        lock(&self.0).entries.iter().filter(|e| wanted(&e.0)).map(|(id, e)| (*id, properties(e))).collect()
     }
 
     fn get_property(&self, id: i32, name: &str) -> zbus::fdo::Result<OwnedVariant> {
-        let s = lock(&self.0);
-        let found = usize::try_from(id - 1).ok().and_then(|i| s.entries.get(i)).and_then(|e| properties(e).remove(name));
+        let found = lock(&self.0).entry(id).and_then(|e| properties(e).remove(name));
         found.ok_or_else(|| zbus::fdo::Error::InvalidArgs("no such property".into()))
     }
 
     fn event(&self, id: i32, kind: &str, _data: Variant<'_>, _time: u32) {
-        let action = usize::try_from(id - 1).ok().and_then(|i| lock(&self.0).entries.get(i)?.action.clone());
-        if let (true, Some(a)) = (kind == "clicked", action) {
-            self.1.ask(a);
+        let entry = lock(&self.0).entry(id).cloned();
+        if let (true, Some((_, Some(action)))) = (kind == "clicked", entry) {
+            self.1.ask(action);
         }
     }
 
@@ -257,7 +231,9 @@ pub struct Tray {
 impl Tray {
     /// `None` when this desktop shows no tray icons.
     pub fn start(me: Handle) -> Option<Self> {
-        let state = Shared::new(State { entries: menu(&View::default(), &recent()), recording: false, title: "Swoomo".into() }.into());
+        let mut first = State { title: "Swoomo".into(), ..State::default() };
+        first.fill(menu(&Stage::Ready));
+        let state = Shared::new(first.into());
         let revision = Arc::new(AtomicU32::new(1));
         let build = zbus::connection::Builder::session()
             .serve_at(ITEM, Item(state.clone(), me.clone()))
@@ -278,14 +254,13 @@ impl Tray {
             Stage::Recording { paused: true } => (w().now_paused)(&clock(v.seconds)),
             _ => "Swoomo".into(),
         };
-        let entries = menu(v, &if recording { vec![] } else { recent() });
         let (icon_changed, title_changed, menu_changed);
         {
             let mut s = lock(&self.state);
-            icon_changed = s.recording != recording;
+            icon_changed = std::mem::replace(&mut s.recording, recording) != recording;
             title_changed = s.title != title;
-            menu_changed = s.entries != entries;
-            *s = State { entries, recording, title };
+            s.title = title;
+            menu_changed = s.fill(menu(&v.stage));
         }
         let emit = |path: &str, interface: &str, name: &str| drop(block_on(self.bus.emit_signal(None::<&str>, path, interface, name, &())));
         if icon_changed {
@@ -306,19 +281,46 @@ impl Tray {
 mod tests {
     use super::*;
 
+    const ALL: [Stage; 6] = [Stage::Ready, Stage::Opening, Stage::Countdown(2.0), Stage::Recording { paused: false }, Stage::Recording { paused: true }, Stage::Saving];
+
     #[test]
     fn r16_the_menu_follows_the_recording() {
-        let texts = |stage| {
-            let v = View { stage, ..View::default() };
-            menu(&v, &["/x/My_talk.swoomo".into()]).into_iter().map(|e| e.text).collect::<Vec<_>>()
-        };
-        assert_eq!(texts(Stage::Ready), ["Start recording", "", "Open Swoomo", "", "Recent recordings", "My__talk", "", "Quit"]);
-        assert_eq!(texts(Stage::Recording { paused: false }), ["Stop recording", "Pause", "", "Open Swoomo"]);
-        assert_eq!(texts(Stage::Recording { paused: true })[1], "Resume");
+        let texts = |stage| menu(&stage).into_iter().map(|e| e.0).collect::<Vec<_>>();
+        assert_eq!(texts(Stage::Ready), ["Start recording", "Open Swoomo", "Quit"]);
+        assert_eq!(texts(Stage::Countdown(2.0)), ["Cancel", "Open Swoomo", "Quit"]);
+        assert_eq!(texts(Stage::Recording { paused: false }), ["Stop recording", "Pause", "Open Swoomo"]);
+        assert_eq!(texts(Stage::Recording { paused: true }), ["Stop recording", "Resume", "Open Swoomo"]);
+        assert_eq!(menu(&Stage::Saving)[0].1, None);
         assert_eq!(clock(3725.9), "1:02:05");
         assert_eq!(clock(65.0), "01:05");
         for (size, _, data) in icon(true).into_iter().chain(icon(false)) {
             assert_eq!(data.len(), (size * size * 4) as usize);
         }
+    }
+
+    /// GNOME's extension keeps every entry by its number, and changes only what
+    /// it is told about it. So Pause once was a line that nobody could click.
+    #[test]
+    fn r16_no_entry_of_an_old_menu_comes_back() {
+        let mut state = State::default();
+        let mut desktop = HashMap::<i32, Properties>::new();
+        // From every stage to every other one.
+        for (from, to) in ALL.iter().flat_map(|a| ALL.iter().map(move |b| (a, b))) {
+            for stage in [from, to] {
+                let (before, wanted) = (state.entries.clone(), menu(stage));
+                let is_new = state.fill(wanted.clone());
+                assert_eq!(is_new, !before.iter().map(|e| &e.1).eq(&wanted), "{from:?} to {to:?}");
+                for (id, e) in &state.entries {
+                    assert!(!is_new || !desktop.contains_key(id), "the number {id} was used before");
+                    desktop.entry(*id).or_default().extend(properties(e));
+                    assert_eq!(desktop[id], properties(e));
+                    assert_eq!(state.entry(*id), Some(e));
+                }
+                // A late click on an old entry does nothing.
+                assert!(!is_new || before.iter().all(|e| state.entry(e.0).is_none()));
+            }
+        }
+        let known = ["type", "label", "enabled"];
+        assert!(desktop.values().all(|p| p.len() == known.len() && known.iter().all(|k| p.contains_key(*k))), "every entry says everything about itself");
     }
 }

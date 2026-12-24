@@ -268,6 +268,19 @@ is "and the usual folder is used" "$(find "$videos" -name recording.json | wc -l
 target/release/swoomo-app >/dev/null; sleep 1.5; press Settings; press General .6 Swoomo
 is "the settings say so too" "$(has "This folder is not there")" yes; shot gone
 press "Usual folder"; is "back to the usual folder" "$(key folder) $(has "This folder is not there")" "None no"
+
+# The menu of its icon in the desktop's top bar.
+x key Escape; sleep .5
+is "the icon's menu has only the usual things" "$(portal menu)" "[Start recording] [Open Swoomo] [Quit]"
+state() { target/release/swoomo status 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)["state"])' || echo none; }
+portal press "Start recording"; sleep 3; is "it starts a recording" "$(state) $(portal menu)" "recording [Stop recording] [Pause] [Open Swoomo]"
+portal press Pause; sleep .7; is "Pause pauses it" "$(state) $(portal menu)" "paused [Stop recording] [Resume] [Open Swoomo]"
+portal press Resume; sleep .7; is "Resume goes on" "$(state) $(portal menu)" "recording [Stop recording] [Pause] [Open Swoomo]"
+portal press "Stop recording"; sleep 2.5; is "Stop recording saves it" "$(find "$videos" -name recording.json | wc -l) $(portal menu)" "2 [Start recording] [Open Swoomo] [Quit]"
+# GNOME also counts minimised windows as visible.
+[ "$box" = gnome ] || is "and the bar stays away" "$(bar)" ""
+portal press "Open Swoomo"; sleep 1.5; is "Open Swoomo does" "$([ -n "$(bar)" ] && echo shown)" shown
+portal press Quit; sleep 1; is "Quit ends it" "$(kill -0 $app 2>/dev/null && echo runs)" ""
 fi
 
 if [ "$part" = small ]; then

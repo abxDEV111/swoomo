@@ -23,6 +23,11 @@ where
     block_on(bus.call_method(Some(to), path, Some(interface), method, body)).ok()
 }
 
+/// This app once more. If an update has replaced it while it runs, the new one.
+pub fn this_app() -> Command {
+    Command::new(program("swoomo-app"))
+}
+
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 

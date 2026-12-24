@@ -111,7 +111,7 @@ fn start(run: impl FnOnce(bool) -> eframe::Result) -> std::process::ExitCode {
     // A process can open its event loop only once, so the second try with
     // plain OpenGL needs a fresh one.
     use std::os::unix::process::CommandExt;
-    let again = std::env::current_exe().map(|me| std::process::Command::new(me).args(std::env::args_os().skip(1)).env(RENDERER, "gl").exec());
+    let again = desktop::this_app().args(std::env::args_os().skip(1)).env(RENDERER, "gl").exec();
     eprintln!("swoomo-app: cannot open a window: {e}; {again:?}");
     1.into()
 }

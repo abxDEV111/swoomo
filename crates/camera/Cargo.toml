@@ -1,7 +1,6 @@
 [package]
 name = "swoomo-camera"
 description = "R5: pictures from cameras, straight from the Linux kernel"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

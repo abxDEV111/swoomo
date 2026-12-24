@@ -183,10 +183,10 @@ key ctrl+shift+z; saved "redo" 'len(c)' 2
 press "4.0 s was cut out here"; saved "a click on what was cut brings it back" 'len(c)' 3
 key ctrl+z; saved "and undo takes it out again" 'len(c)' 2
 
-# With the scissors the segments cannot be chosen, so they have no names.
-a=$(s 2 8.02); key s; at "$a" $row; sleep .2; shot 2-scissors; click "$a" $row; key Escape
-saved "the scissors cut where they click" 'len(c), round(c[0][1])' "(3, 2)"
-key ctrl+z
+# One tool cuts, and only at the white line.
+a=$(s 2 8.02); key s; click "$a" $row; saved "a click never cuts, also not after S" 'len(c)' 2
+press Cut; saved "the button cuts where the white line is" 'len(c), round(c[0][1])' "(3, 2)"
+key Escape ctrl+z
 
 # The end of the first segment, one second to the left. The rest moves up.
 second=$(($(s 1 8.02) - $(s 0 8.02)))
@@ -504,7 +504,6 @@ saved "it can be moved, and where it was the segment is whole again" 'len(c), 8.
 is "the marker is back at its place in the video" "$(count 'Marker at 0:06.0')" 1
 key c; is "it cannot be cut, and the editor says why" "$(count 'A title card cannot be cut'), $(get 'len(c)')" "1, 3"; press "Close this message"
 key bracketright; is "and it has no speed" "$(count 'A title card has no speed'), $(get '[i[2] for i in c]')" "1, [1.0, 1.0, 1.0]"; press "Close this message"
-a=$(s 10 14.02); key s; click "$a" $row; key Escape; is "the scissors do not cut it either" "$(count 'A title card cannot be cut'), $(get 'len(c)')" "1, 3"; press "Close this message"
 
 # While it crops, one sees the recording.
 before=$(get 'T'); press "Title card 1 of"; crop; sleep .5; shot 123-crop
@@ -545,6 +544,17 @@ saved "one second and one picture, back and on" '[round(i["t"] / 1e6) for i in e
 key Home; x mousemove --window "$w" $(spot "One second on") sleep .1 mousedown 1 sleep .8 mouseup 1 sleep .3; key m
 saved "a button that is held goes on" 'len(m), 3 <= m[2][0] <= 8' "(3, True)"
 key ctrl+z
+
+# E22. From marker to marker, past everything else.
+ways() { echo "$(places state "Previous marker"), $(places state "Next marker")"; }
+key Escape Home; is "before the first marker there is only a next one" "$(ways)" "- grey, - ready"
+press "Next marker"; is "a button goes to the next marker" "$(now), $(ways)" "2.0, - grey, - ready"
+key shift+Down; is "Shift+↓ too, and that was the last one" "$(now), $(ways)" "3.0, - ready, - grey"
+key shift+Down; is "there it stays" "$(now)" 3.0
+press "Previous marker"; is "a button goes back" "$(now)" 2.0
+key End shift+Up; is "Shift+↑ comes back from the end" "$(now)" 3.0
+press "Marker at 0:03.0"; key shift+Up; is "if a marker is chosen, the next one is chosen then" "$(now), $(places state "Marker at 0:02.0"), $(places state "Marker at 0:03.0")" "2.0, on ready, off ready"
+key Escape; [ $small = 1 ] || shot 40-markers
 
 # Z1. All automatic zooms go and come back, and mine stay.
 is "there are automatic zooms" "$(count 'Zoom \d+ from')" 4
@@ -614,8 +624,9 @@ c() { s "$1" 8.02; }
 click "$(c 7)" $row; key Home; shot 12-camera
 click "$(c 2)" $strip; shot 13-part; key c; key 2
 saved "C cuts the strip that was clicked last, and a key changes the new part" 'v, len(c)' "([(0.0, 'small'), (2.0, 'full')], 0)"
-a=$(c 4); key s; click "$a" $strip; key Escape
-saved "the scissors cut the camera alone, into two equal parts" 'v, len(c)' "([(0.0, 'small'), (2.0, 'full'), (4.0, 'full')], 0)"
+click "$(c 4)" $strip; press Cut
+saved "the button cuts the camera alone, into two equal parts" 'v, len(c)' "([(0.0, 'small'), (2.0, 'full'), (4.0, 'full')], 0)"
+key Escape
 press "Camera part 3 from"; press "Screen and camera side by side (3)"
 saved "its settings change it" 'v[2][1], len(c)' "('split', 0)"
 press "Camera left"; by Width 40 0; sleep .3; shot 14-split
@@ -666,7 +677,7 @@ row=$(high "$video"); change Lock Video; shot 52-locked
 saved "the lock holds a row" 'row("video")["locked"]' True
 click "$(s 4 12.02)" $row; is "nothing in it can be chosen" "$(count 'Segment 1 of 1$')" 0
 key c; saved "nor cut" 'c' "[]"; is "and it says why" "$(count 'The row “Video” is locked. Click')" 1
-press "Close this message"; a=$(s 5 12.02); key s; click "$a" $row; key Escape; saved "the scissors do nothing there either" 'c' "[]"
+press "Close this message"
 press "Zoom 2 from"; key x; saved "the other rows are free" 'len(z)' 3
 change Unlock Video; click "$(s 4 12.02)" $row; key c; saved "unlocked, it can be cut again" 'len(c)' 2
 
