@@ -139,7 +139,7 @@ impl Timeline {
             // What is pulled, and where to in running time.
             let mut to = None;
             let r = ui.interact(b, id(("zoom", k)), if locked { Sense::hover() } else { Sense::click_and_drag() });
-            named(&r, &(w().zoom_say)(k + 1, &clock(place.start), &times((z.level * 10.0).round() / 10.0)), Some(chosen));
+            named(&r, &(w().zoom_say)(k + 1, &clock(place.start), &times((g.zooms.times(z) * 10.0).round() / 10.0)), Some(chosen));
             lit |= !locked && (r.hovered() || r.dragged() || r.has_focus());
             if r.clicked() && self.choose(ui, g, Thing::Zoom(*i)) {
                 act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
@@ -187,7 +187,7 @@ impl Timeline {
                 grips(p, b, 12.0, c.ink);
             }
             let seen = b.intersect(ui.clip_rect());
-            let mut text = times((z.level * 10.0).round() / 10.0);
+            let mut text = times((g.zooms.times(z) * 10.0).round() / 10.0);
             if z.stay && seen.width() > 110.0 {
                 text = format!("{text} · {}", w().stays);
             }

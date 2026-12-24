@@ -21,7 +21,8 @@ In a box, such as scripts/x11-box.sh:
 
   test-portal dark &       starts it; also `light`, or `none` for no choice
   test-portal light        changes the one that is running, at once
-  test-portal folder DIR   what is chosen from now on; without DIR, nothing
+  test-portal folder DIR   what is chosen from now on; without DIR, nothing.
+                           A file is saved in DIR, under the name that the app says
   test-portal menu         prints the menu of the app's icon in the top bar
   test-portal press ENTRY  clicks on an entry of this menu
 ";
@@ -87,28 +88,42 @@ struct Folders(Answers);
 #[interface(name = "org.freedesktop.portal.FileChooser")]
 impl Folders {
     fn open_file(&self, _parent: &str, title: &str, options: HashMap<String, OwnedVariant>, #[zbus(header)] header: Header<'_>, #[zbus(connection)] bus: &Connection) -> fdo::Result<zbus::OwnedObjectPath> {
-        let text = |name: &str| options.get(name).and_then(|v| if let Variant::Str(s) = &**v { Some(s.to_string()) } else { None });
         let is_folder = options.get("directory").is_some_and(|v| matches!(&**v, Variant::Bool(true)));
         println!("asked: {title}, {}", if is_folder { "a folder" } else { "a file" });
-        let sender = header.sender().map(ToString::to_string).unwrap_or_default();
-        let token = text("handle_token").unwrap_or_else(|| "t".into());
-        let path = format!("{PATH}/request/{}/{token}", sender.trim_start_matches(':').replace('.', "_"));
-        let (chosen, bus, to) = (self.0.lock().1.clone(), bus.clone(), path.clone());
-        std::thread::spawn(move || {
-            std::thread::sleep(LOOKING);
-            let uris = chosen.iter().map(|f| uri(&f.to_string_lossy())).collect::<Vec<_>>();
-            println!("answered: {}", uris.first().map_or("cancelled", String::as_str));
-            let found = HashMap::from([("uris", Variant::from(uris))]);
-            let body = (u32::from(chosen.is_none()), found);
-            let _ = block_on(bus.emit_signal(Some(sender.as_str()), to.as_str(), "org.freedesktop.portal.Request", "Response", &body));
-        });
-        path.try_into().map_err(|e| fdo::Error::Failed(format!("{e}")))
+        answer(self.0.lock().1.clone(), &options, &header, bus)
+    }
+
+    fn save_file(&self, _parent: &str, title: &str, options: HashMap<String, OwnedVariant>, #[zbus(header)] header: Header<'_>, #[zbus(connection)] bus: &Connection) -> fdo::Result<zbus::OwnedObjectPath> {
+        let name = text(&options, "current_name").unwrap_or_default();
+        println!("asked: {title}, a place for {name}");
+        answer(self.0.lock().1.as_ref().map(|d| d.join(name)), &options, &header, bus)
     }
 
     #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         4
     }
+}
+
+fn text(options: &HashMap<String, OwnedVariant>, name: &str) -> Option<String> {
+    options.get(name).and_then(|v| if let Variant::Str(s) = &**v { Some(s.to_string()) } else { None })
+}
+
+/// Says a moment later what was chosen.
+fn answer(chosen: Option<PathBuf>, options: &HashMap<String, OwnedVariant>, header: &Header<'_>, bus: &Connection) -> fdo::Result<zbus::OwnedObjectPath> {
+    let sender = header.sender().map(ToString::to_string).unwrap_or_default();
+    let token = text(options, "handle_token").unwrap_or_else(|| "t".into());
+    let path = format!("{PATH}/request/{}/{token}", sender.trim_start_matches(':').replace('.', "_"));
+    let (bus, to) = (bus.clone(), path.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(LOOKING);
+        let uris = chosen.iter().map(|f| uri(&f.to_string_lossy())).collect::<Vec<_>>();
+        println!("answered: {}", uris.first().map_or("cancelled", String::as_str));
+        let found = HashMap::from([("uris", Variant::from(uris))]);
+        let body = (u32::from(chosen.is_none()), found);
+        let _ = block_on(bus.emit_signal(Some(sender.as_str()), to.as_str(), "org.freedesktop.portal.Request", "Response", &body));
+    });
+    path.try_into().map_err(|e| fdo::Error::Failed(format!("{e}")))
 }
 
 struct Own(Answers, Panel);

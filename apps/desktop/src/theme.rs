@@ -395,9 +395,10 @@ pub fn labelled(ui: &mut Ui, i: Icon, text: &str) -> Response {
     r
 }
 
-/// A button that opens a list, with what is chosen in it now.
+/// A button that opens a list, with what is chosen in it now. Names that people
+/// have typed can be too long for it.
 pub fn opener(ui: &mut Ui, text: &str, name: &str) -> Response {
-    let g = ui.painter().layout_no_wrap(text.into(), medium(12.5), colors().text);
+    let g = cut_off(ui, text, medium(12.5), colors().text, (ui.available_width() - 44.0).clamp(60.0, 220.0));
     let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + 44.0, 32.0), Sense::click());
     ui.painter().rect_filled(rect, 9.0, colors().under(&r));
     ui.painter().galley(rect.left_center() + vec2(13.0, -g.size().y / 2.0), g, colors().text);

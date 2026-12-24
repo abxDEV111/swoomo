@@ -139,11 +139,7 @@ impl Notes {
     /// The picture on the card. It is sent when it is new.
     fn picture(&mut self, d: &wgpu::Device, q: &wgpu::Queue, image: &Arc<NoteImage>) -> wgpu::BindGroup {
         let at = self.sent.iter().position(|s| Arc::ptr_eq(&s.image, image)).unwrap_or_else(|| {
-            let most = d.limits().max_texture_dimension_2d;
-            let mut small = None;
-            while let Some(i) = Some(small.as_ref().unwrap_or(image)).filter(|i: &&Arc<NoteImage>| i.width.max(i.height) > most) {
-                small = Some(Arc::new(i.half()));
-            }
+            let small = image.at_most(d.limits().max_texture_dimension_2d);
             let i = small.as_ref().unwrap_or(image);
             let texture = texture(d, (i.width, i.height), Rgba8Unorm, INPUT);
             send(q, &texture, (i.width, i.height), &i.rgba);

@@ -1,9 +1,10 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, Clip, Item, Note, Project, Rows, Title, ZoomPart, write_atomic};
+use crate::{CameraLook, Clip, Item, Note, Project, Rows, Title, Wall, ZoomPart, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 use swoomo_cursors::Style as CursorStyle;
 use swoomo_motion::{Smoothing, Style};
 
@@ -17,7 +18,9 @@ use swoomo_motion::{Smoothing, Style};
 /// 8: `items` and `rows.items`. Version 7 is the same without them.
 /// 9: `notes` and `rows.notes`. Version 8 is the same without them.
 /// 10: title cards in `clips`. Version 9 is the same without them.
-pub const EDIT_SCHEMA: u32 = 10;
+/// 11: `shape`, `fill`, `frame.wall` and `frame.blur`. Version 10 is the same
+/// without them.
+pub const EDIT_SCHEMA: u32 = 11;
 
 const EDIT: &str = "project.json";
 
@@ -54,6 +57,11 @@ pub struct Edit {
     pub click_dip: bool,
     /// E8. The part of the picture to show.
     pub crop: Option<Crop>,
+    /// L3. The video's width by its height. None is that of the recording.
+    pub shape: Option<(u32, u32)>,
+    /// L3. In another shape, the recording fills the video, and what shows
+    /// follows the mouse. Otherwise all of it shows, on more background.
+    pub fill: bool,
     /// E1, E2, E20. The parts to keep, and the title cards between them. Empty
     /// means everything. See `Cuts`.
     pub clips: Vec<Clip>,
@@ -113,6 +121,10 @@ pub struct Marker {
 pub struct Frame {
     /// From the top left corner to the bottom right one.
     pub background: (Color, Color),
+    /// L1. A picture instead. The colours show where it is missing.
+    pub wall: Option<Wall>,
+    /// How much that picture blurs, from 0.0 to 1.0.
+    pub blur: f32,
     pub padding: f32,
     pub corners: f32,
     pub inset: f32,
@@ -138,6 +150,8 @@ impl Default for Edit {
             click: ClickEffect::default(),
             click_dip: true,
             crop: None,
+            shape: None,
+            fill: true,
             clips: vec![],
             markers: vec![],
             camera: CameraLook::default(),
@@ -172,11 +186,19 @@ impl Crop {
 
 impl Default for Frame {
     fn default() -> Self {
-        Self { background: ([72, 61, 199], [226, 109, 146]), padding: 60.0, corners: 14.0, inset: 0.0, inset_color: [24, 24, 30], shadow: 0.5 }
+        Self { background: ([72, 61, 199], [226, 109, 146]), wall: None, blur: 0.0, padding: 60.0, corners: 14.0, inset: 0.0, inset_color: [24, 24, 30], shadow: 0.5 }
     }
 }
 
 impl Edit {
+    /// From a file that any version of Swoomo has written.
+    pub fn from_value(all: serde_json::Value) -> anyhow::Result<Self> {
+        read(all)
+    }
+
+    /// L3. The narrowest and the widest video.
+    pub const SHAPES: RangeInclusive<f32> = 0.25..=4.0;
+
     /// The recording as it is.
     pub fn plain() -> Self {
         Self {
@@ -208,12 +230,15 @@ impl Edit {
             within(&mut f.corners, 200.0);
             within(&mut f.inset, 100.0);
             within(&mut f.shadow, 1.0);
+            within(&mut f.blur, 1.0);
+            f.wall = f.wall.take().and_then(Wall::repaired);
         }
         self.cursor_size = if self.cursor_size.is_finite() { self.cursor_size.clamp(0.5, 5.0) } else { 2.0 };
         within(&mut self.cursor_blur, 1.0);
         self.click.size = if self.click.size.is_finite() { self.click.size.clamp(0.3, 4.0) } else { 1.0 };
         self.hide_idle = self.hide_idle.filter(|s| s.is_finite()).map(|s| s.clamp(0.5, 60.0));
         self.crop = self.crop.and_then(Crop::repaired);
+        self.shape = self.shape.filter(|(w, h)| *w > 0 && *h > 0 && Self::SHAPES.contains(&(*w as f32 / *h as f32)));
         self.markers.sort_by_key(|m| m.t);
         self.camera.repair();
         self.rows.video.hidden = false;
@@ -228,50 +253,48 @@ impl Edit {
     }
 }
 
+/// The settings as any version has written them.
+pub(crate) fn read(mut all: serde_json::Value) -> anyhow::Result<Edit> {
+    let version = all.get("schema_version").and_then(|v| v.as_u64()).context("it has no version")?;
+    if version > u64::from(EDIT_SCHEMA) {
+        bail!("it was saved by a newer version of Swoomo");
+    }
+    if version < 2 {
+        let trim = all.get("trim").and_then(|t| serde_json::from_value::<(i64, i64)>(t.clone()).ok());
+        if let Some((start, end)) = trim.filter(|(a, b)| *a >= 0 && a < b) {
+            all["clips"] = serde_json::to_value([Clip::new(start, end, 1.0)])?;
+        }
+    }
+    if version < 4
+        && let Some(c) = all.get("camera").and_then(CameraLook::from_views)
+    {
+        all["camera"] = c;
+    }
+    // As far as one can tell which were never changed by hand.
+    if version == 5 {
+        for z in all.get_mut("zooms").and_then(|z| z.as_array_mut()).into_iter().flatten().filter_map(|z| z.as_object_mut()) {
+            let on = |k: &str| z.get(k).and_then(|v| v.as_bool());
+            let auto = on("exact") == Some(false) && on("stay") != Some(true) && on("at_once") != Some(true);
+            z.insert("auto".into(), auto.into());
+        }
+    }
+    all["schema_version"] = EDIT_SCHEMA.into();
+    let mut edit: Edit = serde_json::from_value(all)?;
+    edit.repair();
+    Ok(edit)
+}
+
 impl Project {
     /// The usual look when nothing was saved yet.
     pub fn load_edit(&self) -> anyhow::Result<Edit> {
-        #[derive(Deserialize)]
-        struct Version {
-            schema_version: u32,
-        }
         let path = self.dir().join(EDIT);
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Edit::default()),
             Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
         };
-        let parse = || -> anyhow::Result<Edit> {
-            let v: Version = serde_json::from_slice(&bytes)?;
-            if v.schema_version > EDIT_SCHEMA {
-                bail!("it was saved by a newer version of Swoomo");
-            }
-            let mut all: serde_json::Value = serde_json::from_slice(&bytes)?;
-            if v.schema_version < 2 {
-                let trim = all.get("trim").and_then(|t| serde_json::from_value::<(i64, i64)>(t.clone()).ok());
-                if let Some((start, end)) = trim.filter(|(a, b)| *a >= 0 && a < b) {
-                    all["clips"] = serde_json::to_value([Clip::new(start, end, 1.0)])?;
-                }
-            }
-            if v.schema_version < 4
-                && let Some(c) = all.get("camera").and_then(CameraLook::from_views)
-            {
-                all["camera"] = c;
-            }
-            // As far as one can tell which were never changed by hand.
-            if v.schema_version == 5 {
-                for z in all.get_mut("zooms").and_then(|z| z.as_array_mut()).into_iter().flatten().filter_map(|z| z.as_object_mut()) {
-                    let on = |k: &str| z.get(k).and_then(|v| v.as_bool());
-                    let auto = on("exact") == Some(false) && on("stay") != Some(true) && on("at_once") != Some(true);
-                    z.insert("auto".into(), auto.into());
-                }
-            }
-            all["schema_version"] = EDIT_SCHEMA.into();
-            Ok(serde_json::from_value(all)?)
-        };
-        let mut edit = parse().with_context(|| format!("cannot open {}", path.display()))?;
-        edit.repair();
-        Ok(edit)
+        let parse = || read(serde_json::from_slice(&bytes)?);
+        parse().with_context(|| format!("cannot open {}", path.display()))
     }
 
     pub fn save_edit(&self, edit: &Edit) -> anyhow::Result<()> {
@@ -353,6 +376,16 @@ mod tests {
         assert_eq!((t[0].length, &t[0].text, t[0].background), (*Title::LENGTHS.start(), &Title::default().text, Title::default().background));
         assert_eq!((t[1].length, t[1].background, t[1].text.size, t[1].text.x, t[1].text.moves), (*Title::LENGTHS.end(), ([1, 2, 3], [4, 5, 6]), 14.0, 1.5, false));
         assert_eq!((&*t[1].text.words, t[1].text.start), ("Part 2", 0));
+        // L1, L3. Before that, a video had the shape of its recording.
+        assert_eq!((p.load_edit().unwrap().shape, p.load_edit().unwrap().fill), (None, true));
+        for (shape, want) in [("[9, 16]", Some((9, 16))), ("[0, 9]", None), ("[1, 9]", None), ("[4294967295, 1]", None), ("null", None)] {
+            write(&format!(r#"{{"schema_version": 11, "shape": {shape}, "fill": false, "frame": {{"wall": {{"own": "../a.png"}}, "blur": 7}}}}"#));
+            let e = p.load_edit().unwrap();
+            let f = e.frame.unwrap();
+            assert_eq!((e.shape, e.fill, f.wall, f.blur, f.padding), (want, false, None, 1.0, 60.0));
+        }
+        write(r#"{"schema_version": 11, "frame": {"wall": {"drawn": "of the future"}}}"#);
+        assert_eq!(p.load_edit().unwrap().frame.unwrap().wall, Some(Wall::Drawn("of the future".into())));
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));
         write("{");

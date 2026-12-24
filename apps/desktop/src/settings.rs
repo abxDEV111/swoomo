@@ -1,6 +1,7 @@
 //! What the user chose last time. The bar and each editor are programs of their
 //! own, so every one of them notices when another one changes the file.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
 use swoomo_control::config_folder;
@@ -38,6 +39,19 @@ pub enum Language {
     Russian,
     /// With simplified characters.
     Chinese,
+}
+
+/// R20. What a new recording looks like.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewLook {
+    /// Like the video that someone changed last.
+    #[default]
+    Last,
+    /// As Swoomo looks by itself.
+    Usual,
+    /// L13. This look, or the usual one if it is gone.
+    Named(String),
 }
 
 /// An area, and the size of the screen it was chosen on.
@@ -78,6 +92,8 @@ pub struct Settings {
     pub folder: Option<PathBuf>,
     /// Z1. New recordings start with automatic zooms.
     pub auto_zoom: bool,
+    #[serde(deserialize_with = "known")]
+    pub new_look: NewLook,
     /// E21. The editor makes a small copy of a recording, and uses it.
     pub small_copy: bool,
     /// U1. In the editor, in points. `None` is the usual size.
@@ -99,8 +115,8 @@ fn seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     })
 }
 
-/// A newer Swoomo may know more languages. All other settings must stay then.
-fn known<'de, D: Deserializer<'de>>(d: D) -> Result<Language, D::Error> {
+/// A newer Swoomo may know more of them. All other settings must stay then.
+fn known<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
@@ -124,6 +140,7 @@ impl Default for Settings {
             language: Language::System,
             folder: None,
             auto_zoom: true,
+            new_look: NewLook::Last,
             small_copy: true,
             panel_width: None,
             timeline_height: None,
@@ -211,6 +228,17 @@ mod tests {
             assert_eq!((s.language, s.theme, s.countdown), (Language::System, Theme::Dark, 5), "{unknown}");
         }
         assert_eq!(read(r#""chinese""#).language, Language::Chinese);
+    }
+
+    #[test]
+    fn r20_the_look_of_new_recordings_is_kept() {
+        for look in [NewLook::Last, NewLook::Usual, NewLook::Named("Für ihn".into())] {
+            let text = serde_json::to_string(&Settings { new_look: look.clone(), ..Settings::default() }).unwrap();
+            assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().new_look, look, "{text}");
+        }
+        for old in ["{}", r#"{"new_look":"by_chance"}"#, r#"{"new_look":{"of_day":7}}"#] {
+            assert_eq!(serde_json::from_str::<Settings>(old).unwrap(), Settings::default(), "{old}");
+        }
     }
 
     #[test]

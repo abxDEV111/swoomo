@@ -20,6 +20,7 @@ pub enum Group {
     Clicks,
     Zoom,
     Camera,
+    Looks,
 }
 
 impl Group {
@@ -30,6 +31,7 @@ impl Group {
             Self::Clicks => w().clicks,
             Self::Zoom => w().zoom,
             Self::Camera => w().camera,
+            Self::Looks => w().looks,
         }
     }
 
@@ -40,6 +42,7 @@ impl Group {
             Self::Clicks => Icon::Click,
             Self::Zoom => Icon::Zoom,
             Self::Camera => Icon::Camera,
+            Self::Looks => Icon::Palette,
         }
     }
 }
@@ -72,8 +75,8 @@ pub fn show(ui: &mut Ui, camera: bool, lit: Option<Group>) -> Option<Go> {
     let mut go = None;
     let place = ui.max_rect();
     ui.painter().vline(place.left() + 0.5, place.y_range(), Stroke::new(1.0, colors().line));
-    let groups = [Group::Background, Group::Cursor, Group::Clicks, Group::Zoom, Group::Camera];
-    let groups = &groups[..groups.len() - usize::from(!camera)];
+    let groups = [Group::Background, Group::Cursor, Group::Clicks, Group::Zoom, Group::Camera, Group::Looks];
+    let groups: Vec<Group> = groups.into_iter().filter(|g| camera || *g != Group::Camera).collect();
     let all = 2.0 * EDGE + (groups.len() + 2) as f32 * (BUTTON + GAP) - GAP;
     let free = ui.available_height() - all;
     ui.spacing_mut().item_spacing = vec2(0.0, GAP);
@@ -81,8 +84,8 @@ pub fn show(ui: &mut Ui, camera: bool, lit: Option<Group>) -> Option<Go> {
     ScrollArea::vertical().auto_shrink(false).scroll_bar_visibility(eframe::egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
         ui.add_space(EDGE - GAP);
         for g in groups {
-            if button(ui, g.icon(), g.name(), &(w().group)(g.name()), lit == Some(*g)) {
-                go = Some(Go::Group(*g));
+            if button(ui, g.icon(), g.name(), &(w().group)(g.name()), lit == Some(g)) {
+                go = Some(Go::Group(g));
             }
         }
         ui.add_space((free - GAP).max(0.0));

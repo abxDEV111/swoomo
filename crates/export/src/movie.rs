@@ -5,8 +5,9 @@ use crate::item::Items;
 use crate::note::{Around, Notes, Shown};
 use crate::picture::{SectionFilm, SectionVideo};
 use crate::small::{Reader, Small};
-use crate::stage::{Framing, Layout, SmallBox, Stage, fit, mix_area};
+use crate::stage::{Framing, Layout, SmallBox, Stage, cover, fit, mix_area};
 use crate::title::Titles;
+use crate::wall::{Behind, Walls, sized};
 use anyhow::{Context, ensure};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
@@ -18,7 +19,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use swoomo_cursors::{Drawing, FRAMES, Shape, Style, Themes, draw};
 use swoomo_media::{Frame, FrameAt, Mask, MkvReader};
-use swoomo_motion::{Camera, Click, HOLD, LEAD, Manner, Place, Pointer, Smoothing, Stretch, Zoom, from_clicks, from_rests, place_at};
+use swoomo_motion::{Camera, Click, HOLD, LEAD, Manner, Place, Pointer, Reach, Room, Smoothing, Stretch, View, Zoom, from_clicks, from_rests, place_at};
 use swoomo_project::{ClickEffect, ClickSource, Color, Crop, Cuts, Edit, Effect, Event, Project, Rect, Section, State, Track, ZoomPart};
 use swoomo_render::{Area, CameraAt, CursorAt, CursorImage, FilmOf, Light, Ring, Scene, Shadow};
 
@@ -50,6 +51,8 @@ pub struct Movie {
     images: Vec<(i64, usize)>,
     clicks: Vec<i64>,
     pub(crate) notes: Arc<Notes>,
+    /// L1.
+    walls: Arc<Walls>,
 }
 
 impl Movie {
@@ -97,6 +100,7 @@ impl Movie {
             images: vec![],
             clicks: vec![],
             notes: Arc::new(Notes::new(project.pictures())),
+            walls: Arc::new(Walls::new(project.pictures())),
         };
         for i in 0..this.spans.len() {
             this.source(i, None)?;
@@ -213,12 +217,29 @@ impl Movie {
         self.source(0, crop).map_or((16.0, 9.0), |a| (a.width, a.height))
     }
 
+    /// L3. The video's shape, with the recording's shorter side.
+    fn form(&self, edit: &Edit) -> (f32, f32) {
+        let (w, h) = self.shape(edit.crop);
+        let Some((a, b)) = edit.shape.map(|(a, b)| (a as f32, b as f32)) else { return (w, h) };
+        let k = w.min(h) / a.min(b);
+        (a * k, b * k)
+    }
+
+    /// L3. Whether the recording fills a video of another shape, so that not all
+    /// of it shows.
+    pub fn fills(&self, edit: &Edit) -> bool {
+        let (own, form) = (self.shape(edit.crop), self.form(edit));
+        let by = own.0 / own.1 / (form.0 / form.1);
+        // Nobody would see less than this.
+        edit.fill && !(0.99..1.01).contains(&by)
+    }
+
     /// The video's size when its shorter side has `lines` pixels, or in the
     /// recording's own size.
     pub fn size(&self, edit: &Edit, lines: Option<u32>) -> (u32, u32) {
         // The most that H.264 allows at its highest level.
         const MOST: f32 = 4096.0 * 2304.0;
-        let (w, h) = self.shape(edit.crop);
+        let (w, h) = self.form(edit);
         let scale = lines.map_or(1.0, |l| l as f32 / w.min(h)).min((MOST / (w * h)).sqrt()).min(8192.0 / w.max(h));
         let even = |v: f32| ((v * scale / 2.0).round() as u32 * 2).clamp(16, 8192);
         (even(w), even(h))
@@ -242,7 +263,7 @@ impl Movie {
     /// L6. The camera's small box, for letting the mouse move it. None without
     /// a camera. Its numbers are on the canvas, see `canvas`.
     pub fn small_box(&self, edit: &Edit, part: usize) -> Option<SmallBox> {
-        self.aspect.map(|a| SmallBox::new(self.canvas(edit.crop), a, &edit.camera.parts[part]))
+        self.aspect.map(|a| SmallBox::new(self.canvas(edit), a, &edit.camera.parts[part]))
     }
 
     pub fn has_camera(&self) -> bool {
@@ -269,8 +290,8 @@ impl Movie {
     }
 
     /// Size of the canvas: the video's shape, with 1080 on the shorter side.
-    pub fn canvas(&self, crop: Option<Crop>) -> (f32, f32) {
-        let (w, h) = self.shape(crop);
+    pub fn canvas(&self, edit: &Edit) -> (f32, f32) {
+        let (w, h) = self.form(edit);
         let grow = LINES / w.min(h);
         (w * grow, h * grow)
     }
@@ -549,15 +570,15 @@ pub struct Look {
     /// Size of the canvas.
     canvas: (f32, f32),
     background: [[f32; 3]; 2],
+    /// L1. The picture over it.
+    wall: Option<(Behind, Arc<Walls>)>,
     corner: f32,
     inset: f32,
     inset_color: [f32; 3],
     shadow: f32,
-    /// Start of each section in recording time, the part of its picture that
-    /// shows, and where.
-    cards: Vec<(i64, Area, Area)>,
-    /// The whole recorded picture of each section.
-    whole: Vec<Area>,
+    cards: Vec<Card>,
+    /// L3. The recording fills its place, and its edges are cut.
+    fills: bool,
     /// L5, L6. None when the camera never shows.
     stage: Option<Stage>,
     /// How much later than it was recorded the camera shows.
@@ -596,15 +617,63 @@ const SHUTTER: f32 = 33_000_000.0;
 
 const LINES: f32 = 1080.0;
 
+/// Where one section of the recording stands on the canvas.
+#[derive(Debug, Clone, Copy)]
+struct Card {
+    /// Its start in recording time.
+    start: i64,
+    /// The whole recorded picture, and the part of it that shows.
+    whole: Area,
+    source: Area,
+    /// Its place, with the inset.
+    place: Area,
+    /// Where all of `source` would be. L3: this can reach past the canvas, and
+    /// then only what lies in `place` shows, and the rest moves behind it.
+    all: Area,
+}
+
+impl Card {
+    /// The whole recorded picture on the canvas, also what was cropped away.
+    fn ground(&self) -> Area {
+        spread(self.whole, self.source, self.all)
+    }
+
+    /// L3. How far it reaches past its place, across and down.
+    fn past(&self, inset: f32) -> (f32, f32) {
+        let p = self.place.shrink(inset);
+        (self.all.width - p.width, self.all.height - p.height)
+    }
+
+    /// Everything there is to see on this canvas, and how much of it shows without
+    /// a zoom. While the camera stands `beside` it, that is only the recording.
+    fn reach(&self, inset: f32, canvas: (f32, f32), beside: Option<Area>) -> (Area, (f32, f32)) {
+        match beside {
+            Some(place) => {
+                let to = place.shrink(inset);
+                let k = (to.width / self.all.width).max(to.height / self.all.height);
+                (self.all, (to.width / k, to.height / k))
+            }
+            None => {
+                let past = self.past(inset);
+                (Area::new(-past.0 / 2.0, -past.1 / 2.0, canvas.0 + past.0, canvas.1 + past.1), canvas)
+            }
+        }
+    }
+
+    /// L3. With only a part of the recording, the video is already close to it. A
+    /// zoom then enlarges that by less. See `ZoomPart::enlarges`.
+    fn closer(&self, inset: f32) -> f32 {
+        let p = self.place.shrink(inset);
+        ((p.width * p.height) / (self.all.width * self.all.height)).sqrt().min(1.0)
+    }
+}
+
 /// Where the recording stands on the canvas, and what happened there. All of
 /// it is in recording time, and does not depend on cuts.
 struct Placed {
     canvas: (f32, f32),
     padding: f32,
-    /// Start of each section, the part of its picture that shows, and where.
-    cards: Vec<(i64, Area, Area)>,
-    /// The whole recorded picture of each section.
-    whole: Vec<Area>,
+    cards: Vec<Card>,
     inset: f32,
     /// The pointer: the picture it is in, its places, and the end.
     recorded: Vec<(Area, Vec<Place>, i64)>,
@@ -613,27 +682,34 @@ struct Placed {
 }
 
 impl Placed {
-    fn new(movie: &Movie, edit: &Edit) -> anyhow::Result<Self> {
-        let canvas = movie.canvas(edit.crop);
+    /// The padding, the inset, and where each section stands.
+    fn cards(movie: &Movie, edit: &Edit) -> anyhow::Result<(f32, f32, Vec<Card>)> {
+        let (canvas, fills) = (movie.canvas(edit), movie.fills(edit));
         let frame = edit.frame.as_ref();
         // Narrow windows would lose too much to the usual padding.
         let padding = frame.map_or(0.0, |f| f.padding);
         let inner = Area::new(0.0, 0.0, canvas.0, canvas.1).shrink(padding);
-        let (mut cards, mut whole) = (vec![], vec![]);
+        let inset = frame.map_or(0.0, |f| f.inset);
+        let mut cards = vec![];
         for (i, span) in movie.spans.iter().enumerate() {
             let source = movie.source(i, edit.crop)?;
-            whole.push(movie.source(i, None)?);
+            let size = (source.width, source.height);
             // Another size than the first section's is fitted and centred.
-            cards.push((span.start, source, fit((source.width, source.height), inner)));
+            let place = if fills { inner } else { fit(size, inner) };
+            let picture = place.shrink(inset);
+            cards.push(Card { start: span.start, whole: movie.source(i, None)?, source, place, all: if fills { cover(size, picture) } else { picture } });
         }
-        let inset = frame.map_or(0.0, |f| f.inset);
+        Ok((padding, inset, cards))
+    }
+
+    fn new(movie: &Movie, edit: &Edit) -> anyhow::Result<Self> {
+        let (canvas, (padding, inset, cards)) = (movie.canvas(edit), Self::cards(movie, edit)?);
         // The pointer on the canvas, still in recording time.
         let recorded: Vec<(Area, Vec<Place>, i64)> = movie
             .stretches
             .iter()
             .map(|(i, places, end)| {
-                let (_, source, card) = &cards[*i];
-                let picture = card.shrink(inset);
+                let Card { source, all: picture, .. } = cards[*i];
                 let scale = (picture.width / source.width, picture.height / source.height);
                 let to = |p: &Place| Place {
                     t: p.t,
@@ -652,18 +728,11 @@ impl Placed {
                 (outside(picture, x, y) == 0.0).then_some(Click { t, x, y })
             })
             .collect();
-        Ok(Self { canvas, padding, cards, whole, inset, recorded, clicks })
+        Ok(Self { canvas, padding, cards, inset, recorded, clicks })
     }
 
-    fn card(&self, t: i64) -> usize {
-        self.cards.partition_point(|c| c.0 <= t).max(1) - 1
-    }
-
-    /// The whole recorded picture on the canvas, also what was cropped away.
-    fn whole(&self, t: i64) -> Area {
-        let i = self.card(t);
-        let ((_, source, card), whole) = (self.cards[i], self.whole[i]);
-        spread(whole, source, card.shrink(self.inset))
+    fn card(&self, t: i64) -> &Card {
+        &self.cards[self.cards.partition_point(|c| c.start <= t).max(1) - 1]
     }
 
     /// Z1. The automatic zooms.
@@ -677,23 +746,34 @@ impl Placed {
 
     /// Z3. The zooms on the canvas, and as they are saved. Also those that are
     /// switched off.
-    fn zooms(&self, movie: &Movie, edit: &Edit) -> (Vec<Zoom>, Vec<ZoomPart>) {
+    fn zooms(&self, movie: &Movie, edit: &Edit) -> anyhow::Result<(Vec<Zoom>, Vec<ZoomPart>)> {
         // The moment that decides which picture a zoom belongs to.
         let when = |start: i64, end: i64| (start + LEAD).min(start + (end - start) / 2);
-        if let Some(parts) = &edit.zooms {
+        // L3. In every shape, the same zooms at the same moments.
+        let same = match (&edit.zooms, edit.shape) {
+            (Some(z), _) => Some(z.clone()),
+            (None, Some(_)) => {
+                let own = Edit { shape: None, ..edit.clone() };
+                Some(Self::new(movie, &own)?.zooms(movie, &own)?.1)
+            }
+            (None, None) => None,
+        };
+        if let Some(parts) = same {
             let zoom = |z: &ZoomPart| {
-                let a = self.whole(when(z.start, z.end));
-                Zoom { start: z.start, end: z.end, level: z.level, x: a.x + z.x * a.width, y: a.y + z.y * a.height, stay: z.stay, at_once: z.at_once, exact: z.exact }
+                let c = self.card(when(z.start, z.end));
+                let a = c.ground();
+                let level = ZoomPart::enlarges(z.level, c.closer(self.inset));
+                Zoom { start: z.start, end: z.end, level, x: a.x + z.x * a.width, y: a.y + z.y * a.height, stay: z.stay, at_once: z.at_once, exact: z.exact }
             };
-            return (parts.iter().map(zoom).collect(), parts.clone());
+            return Ok((parts.iter().map(zoom).collect(), parts));
         }
         let zooms = self.automatic(movie);
         let part = |z: &Zoom| {
-            let a = self.whole(when(z.start, z.end));
+            let a = self.card(when(z.start, z.end)).ground();
             ZoomPart { start: z.start, end: z.end, level: z.level, x: (z.x - a.x) / a.width, y: (z.y - a.y) / a.height, stay: false, at_once: false, exact: false, auto: true }
         };
         let parts = zooms.iter().map(part).collect();
-        (zooms, parts)
+        Ok((zooms, parts))
     }
 }
 
@@ -709,8 +789,13 @@ impl Movie {
     pub fn zooms(&self, edit: &Edit) -> Vec<ZoomPart> {
         match &edit.zooms {
             Some(z) => z.clone(),
-            None => Placed::new(self, edit).map_or(vec![], |p| p.zooms(self, edit).1),
+            None => Placed::new(self, edit).and_then(|p| p.zooms(self, edit)).map_or(vec![], |z| z.1),
         }
+    }
+
+    /// L3. For `ZoomPart::enlarges`: 1.0 while all of the recording shows.
+    pub fn closer(&self, edit: &Edit) -> f32 {
+        if self.fills(edit) { Placed::cards(self, edit).map_or(1.0, |(_, inset, cards)| cards[0].closer(inset)) } else { 1.0 }
     }
 
     /// Where the pointer was, in parts of the recorded picture.
@@ -722,22 +807,40 @@ impl Movie {
 }
 
 /// Z2. Where the picture stands while nothing is zoomed, for choosing by hand
-/// what a zoom shows. Everything counts in parts of the video's size.
+/// what a zoom shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ground {
-    /// The whole recorded picture, also what was cropped away.
+    /// The whole recorded picture, also what was cropped away. In parts of the
+    /// video's size.
     whole: Area,
-    /// What a zoom enlarges: all of the video, or only the recording when the
-    /// camera stands beside it.
+    reach: Within,
+}
+
+/// What a zoom can show, in parts of the whole recorded picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Within {
+    /// Everything that it can look at: also the background, or only the recording
+    /// when the camera stands beside it.
     room: Area,
+    /// Width and height of what shows without a zoom.
+    view: (f32, f32),
+    /// See `ZoomPart::enlarges`.
+    closer: f32,
 }
 
 impl Ground {
+    /// L3. For a video of another shape, while all of the recording shows.
+    pub fn through(self, reach: Within) -> Self {
+        Self { reach, ..self }
+    }
+
     /// What a zoom shows that looks at `spot`, in parts of the recorded picture.
     pub fn window(&self, level: f32, spot: (f32, f32)) -> Area {
-        let (r, k) = (self.room, 1.0 / level.max(1.0));
-        let axis = |at: f32, size: f32, spot: f32, from: f32, all: f32| (at + size * spot - all * k / 2.0).clamp(from, from + all * (1.0 - k));
-        Area::new(axis(self.whole.x, self.whole.width, spot.0, r.x, r.width), axis(self.whole.y, self.whole.height, spot.1, r.y, r.height), r.width * k, r.height * k)
+        let (r, w) = (&self.reach, &self.whole);
+        let by = ZoomPart::enlarges(level, r.closer).max(1.0);
+        let axis = |spot: f32, from: f32, all: f32, size: f32| (spot - size / 2.0).clamp(from, from + (all - size).max(0.0));
+        let (width, height) = (r.view.0 / by, r.view.1 / by);
+        Area::new(w.x + axis(spot.0, r.room.x, r.room.width, width) * w.width, w.y + axis(spot.1, r.room.y, r.room.height, height) * w.height, width * w.width, height * w.height)
     }
 
     /// The other way round: the spot for a window with its middle here.
@@ -748,7 +851,7 @@ impl Ground {
 
     /// What a window as wide as this zooms to.
     pub fn level(&self, width: f32) -> f32 {
-        self.room.width / width.max(0.001)
+        ZoomPart::level_for(self.reach.view.0 * self.whole.width / width.max(0.001), self.reach.closer)
     }
 }
 
@@ -758,20 +861,22 @@ impl Look {
         let cuts = all.running();
         let frame = edit.frame.as_ref();
         let placed = Placed::new(movie, edit)?;
-        let (zooms, parts) = placed.zooms(movie, edit);
+        let (zooms, parts) = placed.zooms(movie, edit)?;
         let (zooms, parts): (Vec<_>, Vec<_>) = zooms.into_iter().zip(parts).filter(|z| edit.shows(&z.1)).unzip();
-        let Placed { canvas, padding, cards, whole, recorded, clicks, .. } = placed;
+        let Placed { canvas, padding, cards, inset, recorded, clicks } = placed;
+        let fills = movie.fills(edit);
         let length = cuts.length();
         let pointer_clicks: Vec<i64> = movie.clicks.iter().filter_map(|t| cuts.video(*t)).collect();
         let clicks: Vec<Click> = clicks.iter().filter_map(|c| Some(Click { t: cuts.video(c.t)?, ..*c })).collect();
         let manner = Manner { smoothing: edit.cursor, steady: edit.steady, hide: edit.hide_idle.map(|s| (f64::from(s) * 1e9) as i64) };
         let pointer = Pointer::new(&stretches(&recorded, &cuts), &pointer_clicks, manner, length);
         let left: Vec<Zoom> = zooms_left(&parts, &cuts).into_iter().map(|(i, r)| Zoom { start: r.start, end: r.end, ..zooms[i] }).collect();
-        let camera = Camera::new(&left, &pointer, edit.style, canvas, length);
         let delay = i64::from(edit.camera.delay) * 1_000_000;
         let (corner, shadow) = frame.map_or((0.0, 0.0), |f| (f.corners, f.shadow));
-        let framing = Framing { canvas, padding, corner, shadow: shadow_of(shadow, 1.0) };
+        let framing = Framing { canvas, padding, corner, shadow: shadow_of(shadow, 1.0), fill: fills };
         let stage = movie.aspect.filter(|_| !edit.rows.camera.hidden).map(|a| Stage::new(framing, &edit.camera, a, &movie.filmed(delay), &cuts)).filter(Stage::is_used);
+        let room = if fills { room(&cards, inset, canvas, stage.as_ref(), &cuts) } else { Room::plain(canvas) };
+        let camera = Camera::new(&left, &pointer, edit.style, room, length);
         let color = |c: Color| c.map(|v| f32::from(v) / 255.0);
         Ok(Self {
             canvas,
@@ -781,15 +886,16 @@ impl Look {
             titles: Titles::new(&all),
             cuts: all,
             running: cuts,
+            wall: frame.and_then(|f| Some((Behind { wall: f.wall.clone()?, blur: f.blur, colors: f.background }, movie.walls.clone()))),
             background: frame.map_or([[0.0; 3]; 2], |f| [color(f.background.0), color(f.background.1)]),
             corner,
-            inset: frame.map_or(0.0, |f| f.inset),
+            inset,
             inset_color: frame.map_or([0.0; 3], |f| color(f.inset_color)),
             shadow,
             stage,
             delay,
             cards,
-            whole,
+            fills,
             pointer,
             camera,
             zooms,
@@ -814,9 +920,9 @@ impl Look {
 
     /// Pixels for each unit of an illustration, enough for the closest zoom.
     fn raster(&self, size: (u32, u32)) -> f32 {
-        let (_, source, card) = self.cards[0];
+        let Card { source, all, .. } = self.cards[0];
         let level = self.zooms.iter().map(|z| z.level).fold(1.0, f32::max);
-        let unit = card.width / source.width * size.0 as f32 / self.canvas.0 * self.pointers.size * self.pointers.unit;
+        let unit = all.width / source.width * size.0 as f32 / self.canvas.0 * self.pointers.size * self.pointers.unit;
         (unit * level).clamp(0.5, 24.0)
     }
 
@@ -836,18 +942,29 @@ impl Look {
     }
 
     /// Z2. For choosing by hand what a zoom shows. Only right in a look without
-    /// zooms. None while the camera covers the recording.
+    /// zooms that shows all of the recording. None while the camera covers it.
     pub fn ground(&self, t: i64) -> Option<Ground> {
         let run = self.run(t)?;
-        let (i, source, card) = self.card(run);
-        let layout = self.stage.as_ref().map(|s| s.at(run, card, 1.0));
+        let (c, reach) = (self.card(run).1, self.reach(t)?);
+        let picture = self.stage.as_ref().map_or(c.place, |s| s.at(run, c.place, 1.0).screen).shrink(self.inset);
+        let on = spread(c.whole, c.source, picture);
+        let whole = Area::new(on.x / self.canvas.0, on.y / self.canvas.1, on.width / self.canvas.0, on.height / self.canvas.1);
+        Some(Ground { whole, reach })
+    }
+
+    /// Z2, L3. What a zoom could show at a moment. None while the camera covers
+    /// the recording.
+    pub fn reach(&self, t: i64) -> Option<Within> {
+        let run = self.run(t)?;
+        let c = self.card(run).1;
+        let layout = self.stage.as_ref().map(|s| s.at(run, c.place, 1.0));
         if layout.is_some_and(|l| l.pointer < 0.5) {
             return None;
         }
-        let picture = layout.map_or(card, |l| l.screen).shrink(self.inset);
-        let room = if layout.is_some_and(|l| l.inside > 0.5) { picture } else { Area::new(0.0, 0.0, self.canvas.0, self.canvas.1) };
-        let part = |a: Area| Area::new(a.x / self.canvas.0, a.y / self.canvas.1, a.width / self.canvas.0, a.height / self.canvas.1);
-        Some(Ground { whole: part(spread(self.whole[i], source, picture)), room: part(room) })
+        let (room, view) = c.reach(self.inset, self.canvas, layout.filter(|l| l.inside > 0.5).map(|l| l.screen));
+        let a = c.ground();
+        let room = Area::new((room.x - a.x) / a.width, (room.y - a.y) / a.height, room.width / a.width, room.height / a.height);
+        Some(Within { room, view: (view.0 / a.width, view.1 / a.height), closer: c.closer(self.inset) })
     }
 
     /// None while the camera covers the recording.
@@ -855,21 +972,21 @@ impl Look {
         let run = self.run(t)?;
         let size = (self.canvas.0.round() as u32, self.canvas.1.round() as u32);
         let s = self.draw(run, size, |_| ()).0;
-        let (i, source, card) = self.card(run);
-        if self.stage.as_ref().is_some_and(|l| l.at(run, card, 1.0).pointer < 0.5) {
+        let c = self.card(run).1;
+        if self.stage.as_ref().is_some_and(|l| l.at(run, c.place, 1.0).pointer < 0.5) {
             return None;
         }
-        let on = spread(self.whole[i], s.source, s.card.shrink(s.inset));
+        let on = spread(c.whole, s.source, s.card.shrink(s.inset));
         let whole = Area::new((on.x - s.view.x) / s.view.width, (on.y - s.view.y) / s.view.height, on.width / s.view.width, on.height / s.view.height);
-        let usual = spread(self.whole[i], source, card.shrink(self.inset));
+        let usual = c.ground();
         let mouse = self.pointer.near(run).map(|(x, y)| ((x - usual.x) / usual.width, (y - usual.y) / usual.height));
         Some(Held { whole, level: whole.width * size.0 as f32 / usual.width, mouse })
     }
 
-    /// The section at a moment, the part of its picture that shows, and where.
-    fn card(&self, run: i64) -> (usize, Area, Area) {
-        let i = self.cards.partition_point(|c| c.0 <= self.running.recording(run)).max(1) - 1;
-        (i, self.cards[i].1, self.cards[i].2)
+    /// The section at a moment, and where it stands.
+    fn card(&self, run: i64) -> (usize, &Card) {
+        let i = self.cards.partition_point(|c| c.start <= self.running.recording(run)).max(1) - 1;
+        (i, &self.cards[i])
     }
 
     /// E9. The masks at a moment of the recording, in a picture of a section that
@@ -877,18 +994,16 @@ impl Look {
     fn masks(&self, t: i64, span: usize, k: u32) -> Vec<Mask> {
         // The edges of the small copy are less exact by one of its pixels.
         let small = |r: Range<u32>| if k == 1 { r } else { (r.start / k).saturating_sub(1)..r.end.div_ceil(k) + 1 };
-        self.items.masks(t, self.whole[span]).into_iter().map(|m| Mask { x: small(m.x), y: small(m.y), how: m.how }).collect()
+        self.items.masks(t, self.cards[span].whole).into_iter().map(|m| Mask { x: small(m.x), y: small(m.y), how: m.how }).collect()
     }
 
     /// Z2. The spot in the middle of what shows, in parts of the recorded
     /// picture, and how close the zoom is.
     pub fn looks_at(&self, t: i64) -> ((f32, f32), f32) {
         let run = self.cuts.run_under(t);
-        let v = self.camera.at(run);
-        let (i, source, card) = self.card(run);
-        let a = spread(self.whole[i], source, card.shrink(self.inset));
+        let (((x, y), level), a) = (self.camera.eye(run), self.card(run).1.ground());
         let part = |v: f32| v.clamp(0.0, 1.0);
-        ((part((v.x + v.width / 2.0 - a.x) / a.width), part((v.y + v.height / 2.0 - a.y) / a.height)), self.canvas.0 / v.width)
+        ((part((x - a.x) / a.width), part((y - a.y) / a.height)), level)
     }
 
     /// All zooms, in recording time. `in_video` gives those that are left.
@@ -907,7 +1022,7 @@ impl Look {
         if let Some(i) = self.cuts.card_at(t) {
             notes.extend(self.titles.at(&self.cuts, i, t, &self.notes, &Around::flat(self.canvas, size)));
         }
-        Scene { notes, ..scene }
+        Scene { notes, wall: self.wall.as_ref().and_then(|(w, all)| all.get(w, sized(self.canvas, size))), ..scene }
     }
 
     /// E18, E19. Where the texts and shapes stand that are there now: their
@@ -931,30 +1046,45 @@ impl Look {
         let k = (size.0 as f32 / self.canvas.0, size.1 as f32 / self.canvas.1);
         let scale = k.0.min(k.1);
         let grow = |a: Area| Area::new(a.x * k.0, a.y * k.1, a.width * k.0, a.height * k.1);
-        let (section, source, card) = self.card(run);
-        let view = self.camera.at(run);
-        let mut view = Area::new(view.x, view.y, view.width, view.height);
-        let layout = self.stage.as_ref().map(|s| s.at(run, card, self.canvas.0 / view.width));
-        // Where the picture is, and where it would be without the camera.
-        let usual = card.shrink(self.inset);
-        let (mut place, mut part, mut shade) = (card, Area::new(0.0, 0.0, 1.0, 1.0), 1.0);
-        if let Some(l) = layout.filter(|l| l.screen != card || l.inside > 0.0) {
-            // The zoom stays inside the card: a part of the picture fills it.
-            let level = view.width / self.canvas.0;
-            let middle = ((view.x + view.width / 2.0 - usual.x) / usual.width, (view.y + view.height / 2.0 - usual.y) / usual.height);
-            let from = |m: f32| (m - level / 2.0).clamp(0.0, 1.0 - level.min(1.0));
-            let zoomed = Area::new(from(middle.0), from(middle.1), level.min(1.0), level.min(1.0));
-            (place, part, shade) = (l.screen, mix_area(part, zoomed, l.inside), l.shade);
-            view = mix_area(view, Area::new(0.0, 0.0, self.canvas.0, self.canvas.1), l.inside);
+        let c = self.card(run).1;
+        let (source, usual, whole) = (c.source, c.all, c.ground());
+        let (middle, level) = self.camera.eye(run);
+        // L3. Where the recording reaches past its place, it moves behind it, and
+        // the place and the background stay.
+        let past = c.past(self.inset);
+        let axis = |v: f32, size: f32, past: f32| {
+            let (pan, shown) = ((v - size / 2.0).clamp(-past / 2.0, past / 2.0), size / level);
+            ((v - pan - shown / 2.0).clamp(0.0, size - shown), shown)
+        };
+        let ((x, width), (y, height)) = (axis(middle.0, self.canvas.0, past.0), axis(middle.1, self.canvas.1, past.1));
+        let (mut view, all) = (Area::new(x, y, width, height), Area::new(0.0, 0.0, self.canvas.0, self.canvas.1));
+        let layout = self.stage.as_ref().map(|s| s.at(run, c.place, level));
+        let (mut place, mut part, mut shade) = (c.place, WHOLE, 1.0);
+        if self.fills || layout.is_some_and(|l| l.screen != c.place || l.inside > 0.0) {
+            let inside;
+            (place, inside, shade) = layout.map_or((place, 0.0, shade), |l| (l.screen, l.inside, l.shade));
+            // What fills the place when it is so much larger there.
+            let to = place.shrink(self.inset);
+            let k = (to.width / usual.width).max(to.height / usual.height);
+            let through = |level: f32| {
+                let axis = |v: f32, from: f32, size: f32, to: f32| {
+                    let part = to / (k * level * size);
+                    if part > 0.99999 { (0.0, 1.0) } else { (((v - from) / size - part / 2.0).clamp(0.0, 1.0 - part), part) }
+                };
+                let ((x, width), (y, height)) = (axis(middle.0, usual.x, usual.width, to.width), axis(middle.1, usual.y, usual.height, to.height));
+                Area::new(x, y, width, height)
+            };
+            // Beside the camera, the zoom stays inside of the place.
+            part = mix_area(through(1.0), through(level), inside);
+            view = mix_area(view, all, inside);
         }
         let moved = Moved { from: usual, part, to: place.shrink(self.inset) };
-        let (dim, lights) = self.items.lights(run, spread(self.whole[section], source, usual), self.pointer.near(run));
+        let (dim, lights) = self.items.lights(run, whole, self.pointer.near(run));
         let lights = lights.into_iter().map(|l| {
             let ((x, y), by) = (moved.point(l.area.x, l.area.y), moved.scale());
             let line = (l.edge.0 * scale * by, l.edge.1);
             Light { area: grow(Area::new(x, y, l.area.width * by, l.area.height * by)), corner: l.corner * scale * by, soft: l.soft * scale * by, edge: line, ..l }
         }).collect();
-        let recording = source;
         let source = Area::new(source.x + part.x * source.width, source.y + part.y * source.height, part.width * source.width, part.height * source.height);
         let (card, inset, view) = (grow(place), self.inset * scale, grow(view));
         let picture = card.shrink(inset);
@@ -984,7 +1114,7 @@ impl Look {
         let clip = Area::new((picture.x - view.x) * zoom, (picture.y - view.y) * zoom, picture.width * zoom, picture.height * zoom);
         let notes = notes(&Around {
             canvas: self.canvas,
-            whole: spread(self.whole[section], recording, usual),
+            whole,
             k,
             scale,
             moved: &|x, y| moved.point(x, y),
@@ -992,11 +1122,12 @@ impl Look {
             view,
             size,
             seen,
-            clip: (part.width < 1.0).then_some((clip, (self.corner - self.inset).max(0.0) * scale * zoom)),
+            clip: moved.is_cut().then_some((clip, (self.corner - self.inset).max(0.0) * scale * zoom)),
             tight: false,
         });
         let scene = Scene {
             background: self.background,
+            wall: None,
             card,
             corner: self.corner * scale,
             inset,
@@ -1031,8 +1162,8 @@ impl Look {
         let first = self.clicks.partition_point(|c| c.t < run - LONG);
         for c in self.clicks[first..].iter().take_while(|c| c.t <= run) {
             let (x, y) = moved.point(c.x, c.y);
-            if moved.part.width < 1.0 && outside(&moved.to, x, y) > 0.0 {
-                continue; // the zoom has left it behind
+            if moved.is_cut() && outside(&moved.to, x, y) > 0.0 {
+                continue; // it lies where nothing shows now
             }
             let mut add = |delay: i64, time: i64, ring: &dyn Fn(f32, f32) -> (f32, f32, f32)| {
                 let v = (run - c.t - delay) as f32 / time as f32;
@@ -1082,13 +1213,21 @@ struct Moved {
     to: Area,
 }
 
+/// All of a picture, in parts of its size.
+const WHOLE: Area = Area { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
+
 impl Moved {
+    /// Whether something of the picture does not show.
+    fn is_cut(&self) -> bool {
+        self.part != WHOLE
+    }
+
     fn scale(&self) -> f32 {
         self.to.width / self.from.width / self.part.width
     }
 
     fn point(&self, x: f32, y: f32) -> (f32, f32) {
-        if self.from == self.to && self.part.width == 1.0 {
+        if self.from == self.to && !self.is_cut() {
             return (x, y);
         }
         let axis = |v: f32, a: f32, size: f32, part: f32, by: f32, b: f32, now: f32| b + ((v - a) / size - part) / by * now;
@@ -1106,6 +1245,26 @@ fn scale_of(k: (f32, f32)) -> f32 {
 /// How far a point lies outside an area. 0.0 inside.
 fn outside(a: &Area, x: f32, y: f32) -> f32 {
     (a.x - x).max(x - a.x - a.width).max(a.y - y).max(y - a.y - a.height).max(0.0)
+}
+
+/// L3. What there is to see while the recording fills its place, in running time.
+fn room(cards: &[Card], inset: f32, canvas: (f32, f32), stage: Option<&Stage>, cuts: &Cuts) -> Room {
+    let at = |t: i64| cards.partition_point(|c| c.start <= cuts.recording(t)).max(1) - 1;
+    // Each new section may have another size, and beside the camera is less room.
+    let beside = stage.map_or_else(|| vec![(0, None)], |s| s.beside(cards[0].place));
+    let mut times: Vec<i64> = beside.iter().map(|b| b.0).collect();
+    for (i, clip) in cuts.clips().iter().enumerate() {
+        times.push(cuts.video_in(i, clip.start));
+        times.extend(cards.iter().filter(|c| clip.start < c.start && c.start < clip.end).map(|c| cuts.video_in(i, c.start)));
+    }
+    times.sort_unstable();
+    times.dedup();
+    let reach = |t: i64| {
+        let place = beside[beside.partition_point(|b| b.0 <= t).max(1) - 1].1;
+        let (a, shown) = cards[at(t)].reach(inset, canvas, place);
+        Reach { from: t, all: View { x: a.x, y: a.y, width: a.width, height: a.height }, shown }
+    };
+    Room::new(reach(0), times.into_iter().map(reach))
 }
 
 /// The pointer's stretches in running time, for cuts without title cards. A new
@@ -1482,12 +1641,29 @@ mod tests {
         let whole = spread(Area::new(0.0, 0.0, 3840.0, 1080.0), Area::new(1920.0, 0.0, 1920.0, 1080.0), picture);
         assert_eq!(whole, Area::new(-1740.0, 60.0, 3600.0, 960.0));
         let part = |a: Area| Area::new(a.x / 1920.0, a.y / 1080.0, a.width / 1920.0, a.height / 1080.0);
-        let g = Ground { whole: part(whole), room: Area::new(0.0, 0.0, 1.0, 1.0) };
+        let ground = |source: Area, all: Area| {
+            let card = Card { start: 0, whole: Area::new(0.0, 0.0, 3840.0, 1080.0), source, place: Area::new(0.0, 0.0, 1920.0, 1080.0), all };
+            let (a, (room, view)) = (card.ground(), card.reach(0.0, (1920.0, 1080.0), None));
+            let room = Area::new((room.x - a.x) / a.width, (room.y - a.y) / a.height, room.width / a.width, room.height / a.height);
+            Ground { whole: part(a), reach: Within { room, view: (view.0 / a.width, view.1 / a.height), closer: card.closer(0.0) } }
+        };
+        let close = |a: Area, b: [f32; 4]| [a.x, a.y, a.width, a.height].iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
+        let view = (1920.0 / 3600.0, 1080.0 / 960.0);
+        let g = Ground { whole: part(whole), reach: Within { room: Area::new(1740.0 / 3600.0, -60.0 / 960.0, view.0, view.1), view, closer: 1.0 } };
         let w = g.window(2.0, (0.75, 0.5));
-        assert_eq!((w.x, w.y, w.width, w.height), (0.25, 0.25, 0.5, 0.5));
-        assert_eq!((g.spot(0.5, 0.5), g.level(w.width)), ((0.75, 0.5), 2.0));
+        assert!(close(w, [0.25, 0.25, 0.5, 0.5]), "{w:?}");
+        assert_eq!(g.spot(0.5, 0.5), (0.75, 0.5));
+        assert!((g.level(w.width) - 2.0).abs() < 1e-4);
         // What was cropped away is not reached.
-        assert_eq!(g.window(4.0, (0.0, 0.0)), Area::new(0.0, 0.0, 0.25, 0.25));
+        assert!(close(g.window(4.0, (0.0, 0.0)), [0.0, 0.0, 0.25, 0.25]));
+        // L3. The recording is twice as wide as the video. A window can go to its
+        // very edge, and half of it already shows without a zoom.
+        let g = ground(Area::new(0.0, 0.0, 3840.0, 1080.0), Area::new(-960.0, 0.0, 3840.0, 1080.0));
+        let w = g.window(1.0, (0.0, 0.5));
+        assert!(close(w, [-0.5, 0.0, 1.0, 1.0]), "{w:?}");
+        let w = g.window(2.0, (1.0, 0.5));
+        assert!(w.width > 0.5 && (w.x + w.width - 1.5).abs() < 1e-5, "{w:?}");
+        assert!((g.level(w.width) - 2.0).abs() < 1e-4);
     }
 
     #[test]

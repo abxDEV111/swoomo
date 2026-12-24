@@ -1,21 +1,26 @@
 //! U1. The side panel: one group of settings at a time. The settings of what is
 //! chosen on the timeline take its place, see `thing.rs`.
 
+use super::behind::Behind;
 use super::camera;
+use super::looks::Looks;
 use super::rail::Group;
 use super::timeline::{Lane, clock};
 use crate::icons::{Icon, icon};
+use crate::settings::NewLook;
+use crate::shelf::Shelf;
 use crate::theme::{PERCENT, PIXELS, SECONDS, TIMES, Unit, button, colors, cut_off, dim, fitted, gradient, heading, named, segments, slider, small_button, strong, switch, toggle};
 use crate::words::editor as w;
 use eframe::egui::{self, Align, Color32, ColorImage, FontId, Layout, Margin, Popup, PopupCloseBehavior, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, color_picker, pos2, vec2};
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::path::PathBuf;
 use swoomo_cursors::{Shape, Style as CursorStyle, draw};
 use swoomo_export::Movie;
 use swoomo_motion::{Smoothing, Style};
 use swoomo_project::{Color, Cuts, Edit, Effect, Frame, Rows, ZoomPart};
 
-type Pair = (Color, Color);
+pub(super) type Pair = (Color, Color);
 
 /// Gradients first, then plain colours.
 const BACKGROUNDS: [Pair; 12] = [
@@ -55,6 +60,28 @@ pub enum Ask {
     Draw(bool),
     /// Z3. This zoom gets these settings.
     Zoom(usize, ZoomPart),
+    /// L1. Choose a picture for behind the recording.
+    ChooseBehind,
+    /// L13. Open a look from a file, save one as a file, or delete one.
+    OpenLook,
+    SendLook(String),
+    DeleteLook(String),
+    /// R20. What new recordings look like.
+    NewLook(NewLook),
+    /// Say why that did not work.
+    Failed(String),
+}
+
+/// What the groups of settings need to know about the video.
+pub struct Video<'a> {
+    pub cuts: &'a Cuts,
+    /// L5. The camera part to show.
+    pub part: Option<usize>,
+    /// It is higher than wide.
+    pub upright: bool,
+    /// Width by height of the recording.
+    pub own: f32,
+    pub new_look: &'a NewLook,
 }
 
 pub struct Panel {
@@ -72,6 +99,8 @@ pub struct Panel {
     clicks: bool,
     /// An arrow, a caret and a hand for each style, and their size on screen.
     pointers: Vec<Vec<(TextureHandle, Vec2)>>,
+    pub(super) behind: Behind,
+    pub(super) looks: Looks,
 }
 
 fn cursor_name(style: CursorStyle) -> &'static str {
@@ -167,7 +196,8 @@ fn notices(ui: &mut Ui, lane: Lane, rows: &mut Rows) -> bool {
 }
 
 impl Panel {
-    pub fn new(ctx: &egui::Context, movie: &Movie, edit: &Edit) -> Self {
+    /// `pictures` is the recording's folder for them.
+    pub fn new(ctx: &egui::Context, movie: &Movie, edit: &Edit, pictures: PathBuf) -> Self {
         // Sharp on screens of twice the usual density as well.
         const FINE: f32 = 2.0;
         let texture = |w: u32, h: u32, rgba: &[u8], fine: f32| {
@@ -181,7 +211,7 @@ impl Panel {
             let all = [Shape::Arrow, Shape::Text, Shape::Hand].into_iter();
             all.filter_map(|s| draw(s, *style, FINE * 0.85, 0)).map(|d| texture(d.width, d.height, &d.rgba, FINE)).collect()
         });
-        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, writing: false, wanted_font: String::new(), clicks: movie.has_clicks(), pointers: pointers.collect() }
+        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, writing: false, wanted_font: String::new(), clicks: movie.has_clicks(), pointers: pointers.collect(), behind: Behind::new(ctx, Shelf::open(), pictures), looks: Looks::default() }
     }
 
     /// The next picture puts the keyboard into this marker's name.
@@ -189,9 +219,8 @@ impl Panel {
         self.naming = Some(i);
     }
 
-    /// One group of settings. `part` is the camera part to show, and `upright`
-    /// a video that is higher than wide.
-    pub fn group(&mut self, ui: &mut Ui, group: Group, edit: &mut Edit, cuts: &Cuts, part: Option<usize>, upright: bool) {
+    /// One group of settings.
+    pub fn group(&mut self, ui: &mut Ui, group: Group, edit: &mut Edit, video: &Video) -> Option<Ask> {
         head(ui, |ui| {
             ui.add_space(SIDE);
             ui.label(egui::RichText::new(group.name()).font(strong(14.0)));
@@ -204,33 +233,36 @@ impl Panel {
                 }
             }
         });
+        let mut ask = None;
         body(ui, group, |ui| match group {
-            Group::Background => self.background(ui, edit),
+            Group::Background => ask = self.background(ui, edit),
+            Group::Looks => ask = self.looks.show(ui, edit, &mut self.behind, video.own, video.new_look),
             Group::Cursor => self.cursor(ui, edit),
             Group::Clicks => clicks(ui, edit),
             Group::Zoom => self.zoom(ui, edit),
             Group::Camera => {
                 let locked = notices(ui, Lane::Camera, &mut edit.rows);
                 let look = &mut edit.camera;
-                let i = part.unwrap_or(0).min(look.parts.len() - 1);
+                let i = video.part.unwrap_or(0).min(look.parts.len() - 1);
                 ui.add_enabled_ui(!locked, |ui| {
                     if look.parts.len() > 1 {
-                        let from = cuts.video(look.parts[i].start).map_or(String::new(), clock);
+                        let from = video.cuts.video(look.parts[i].start).map_or(String::new(), clock);
                         ui.label(dim((w().part_under_line)(i + 1, look.parts.len(), &from)));
                     }
-                    camera::part(ui, look, i, upright);
+                    camera::part(ui, look, i, video.upright);
                     camera::whole(ui, look);
                 });
             }
         });
+        ask
     }
 
-    fn background(&mut self, ui: &mut Ui, edit: &mut Edit) {
+    fn background(&mut self, ui: &mut Ui, edit: &mut Edit) -> Option<Ask> {
         let Some(f) = &mut edit.frame else {
             ui.label(dim(w().no_background));
-            return;
+            return None;
         };
-        backgrounds(ui, &mut f.background);
+        let ask = self.behind.show(ui, f);
         ui.add_space(2.0);
         heading(ui, w().frame);
         slider(ui, w().margin, &mut f.padding, 0.0..=200.0, PIXELS, None);
@@ -238,6 +270,7 @@ impl Panel {
         slider(ui, w().shadow, &mut f.shadow, 0.0..=1.0, PERCENT, None);
         slider(ui, w().edge, &mut f.inset, 0.0..=40.0, PIXELS, None);
         self.frame = f.clone();
+        ask
     }
 
     fn cursor(&mut self, ui: &mut Ui, edit: &mut Edit) {
@@ -311,21 +344,42 @@ impl Panel {
     }
 }
 
-/// Backgrounds to choose from.
-pub(super) fn backgrounds(ui: &mut Ui, now: &mut Pair) {
+/// The edge of a small picture to choose, and its name.
+pub(super) fn ring(ui: &Ui, r: Rect, b: &Response, name: &str, on: bool) {
+    ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(127, 130, 150, 64)), StrokeKind::Inside);
+    if on || b.hovered() || b.has_focus() {
+        ui.painter().rect_stroke(r.expand(2.0), 10.0, Stroke::new(2.0, if on { colors().accent } else { colors().dim }), StrokeKind::Outside);
+    }
+    named(b, name, Some(on));
+}
+
+/// Pairs of colours to choose from. `on` is whether one of them shows now. True
+/// after a click.
+pub(super) fn backgrounds(ui: &mut Ui, now: &mut Pair, on: bool) -> bool {
     let height = ((ui.available_width() - 35.0) / 6.0 / 1.25).min(36.0);
+    let mut hit = false;
     tiles(ui, BACKGROUNDS.len(), 6, height, |ui, i, r, b| {
         gradient(ui.painter(), r, 8.0, BACKGROUNDS[i]);
-        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(127, 130, 150, 64)), StrokeKind::Inside);
-        let chosen = *now == BACKGROUNDS[i];
-        if chosen || b.hovered() || b.has_focus() {
-            ui.painter().rect_stroke(r.expand(2.0), 10.0, Stroke::new(2.0, if chosen { colors().accent } else { colors().dim }), StrokeKind::Outside);
-        }
-        named(&b, &(w().background_number)(i + 1), Some(chosen));
+        ring(ui, r, &b, &(w().background_number)(i + 1), on && *now == BACKGROUNDS[i]);
         if b.clicked() {
-            *now = BACKGROUNDS[i];
+            (*now, hit) = (BACKGROUNDS[i], true);
         }
     });
+    hit
+}
+
+/// Any colour, in a small window below its button. True if it is another one
+/// now.
+pub(super) fn any_colour(b: &Response, color: &mut Color) -> bool {
+    let was = *color;
+    Popup::menu(b).gap(6.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.spacing_mut().slider_width = 200.0;
+        let mut c = Color32::from_rgb(was[0], was[1], was[2]);
+        if color_picker::color_picker_color32(ui, &mut c, color_picker::Alpha::Opaque) {
+            *color = [c.r(), c.g(), c.b()];
+        }
+    });
+    *color != was
 }
 
 /// Colours to choose from. `name` is what each one is called.
@@ -351,14 +405,7 @@ pub(super) fn swatches(ui: &mut Ui, color: &mut Color, all: &[Color; 7], name: f
             return;
         }
         named(&b, w().other_colour, Some(on));
-        let b = b.on_hover_text(w().other_colour);
-        Popup::menu(&b).gap(6.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.spacing_mut().slider_width = 200.0;
-            let mut c = Color32::from_rgb(now[0], now[1], now[2]);
-            if color_picker::color_picker_color32(ui, &mut c, color_picker::Alpha::Opaque) {
-                *color = [c.r(), c.g(), c.b()];
-            }
-        });
+        any_colour(&b.on_hover_text(w().other_colour), color);
     });
 }
 

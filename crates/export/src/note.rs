@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use swoomo_notes::{Added, Extent, Letters, Painter, Scale};
-use swoomo_project::{Cuts, Edit, Motion, Note, NoteKind};
+use swoomo_project::{Cuts, Edit, Motion, Note, NoteKind, Wall};
 use swoomo_render::{Area, NoteAt, NoteImage};
 
 /// Typing takes this long for each letter, and never more than this part of the
@@ -122,6 +122,12 @@ impl Notes {
     /// What is missing on this computer for the texts and pictures of a video.
     pub fn missing(&self, edit: &Edit) -> Vec<Missing> {
         let mut out = vec![];
+        // L1. The picture behind the recording.
+        if let Some(Wall::Own(file)) = edit.frame.as_ref().and_then(|f| f.wall.as_ref())
+            && !self.folder.join(file).is_file()
+        {
+            out.push(Missing::Picture(file.clone()));
+        }
         let notes = edit.notes.iter().filter(|_| !edit.rows.notes.hidden);
         for n in notes.chain(edit.clips.iter().filter_map(|c| Some(&c.title.as_ref()?.text))) {
             let lost = match n.kind {

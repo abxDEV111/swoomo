@@ -10,7 +10,7 @@ mod camera;
 mod pointer;
 mod zooms;
 
-pub use camera::{Camera, Style, View};
+pub use camera::{Camera, Reach, Room, Style, View};
 pub use pointer::{Manner, Place, Pointer, Smoothing, Stretch, place_at};
 pub use zooms::{Click, HOLD, LEAD, Zoom, from_clicks, from_rests};
 

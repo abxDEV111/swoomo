@@ -10,18 +10,20 @@ mod sound;
 mod stage;
 mod stretch;
 mod title;
+mod wall;
 mod wave;
 
 pub use glance::{Glance, Little};
 pub use item::{COMES, in_video_between, item_in_video};
-pub use movie::{Ground, Held, Look, Movie, Player, Shot, in_video};
+pub use movie::{Ground, Held, Look, Movie, Player, Shot, Within, in_video};
 pub use note::{Missing, Notes};
 /// The font of the texts, and of the window.
-pub use swoomo_notes::{Added, INTER};
+pub use swoomo_notes::{Added, INTER, clean as clean_picture, clear as clear_pictures, keep as keep_picture};
 pub use small::{LIMIT, Small, clean, copies_size, delete_copies, forget};
 pub use sound::Mixer;
 pub use stage::SmallBox;
 pub use title::title_whole;
+pub use wall::{PAPERS, look_behind, pack, paper, paper_colors, picture_behind, unpack};
 pub use wave::Wave;
 
 use anyhow::{Context, bail, ensure};

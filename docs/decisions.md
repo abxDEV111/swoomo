@@ -419,7 +419,7 @@ The side panel and the timeline (U1), light and dark (U2), the settings (U3), sm
 - **A locked row can still be hidden or shown.** The lock is against changes by mistake, and the eye is a click on purpose.
 - **Keys do nothing while something is in front:** the export, the settings, the list of keys, an open menu, or a text field.
 - **While the crop tool is open, the timeline only moves the white line.** It shows the whole recording then, so changes there would not be seen.
-- **The side panel is 260 to 480 wide, and the picture never gets smaller than 320×170.** Both sizes are saved once the mouse lets go, as `panel_width` and `timeline_height`.
+- **The side panel is 260 to 480 wide (since step 9: 284 to 480), and the picture never gets smaller than 320×170.** Both sizes are saved once the mouse lets go, as `panel_width` and `timeline_height`.
 - **A window opens no larger than the screen**, less 90 for the bars of the desktop. Before, it could end below a screen of 768 lines.
 - **Below 1180 the tools lose their names, below 1040×640 the panel gets narrower** and the top row gets a ☰. Tools without room go into a menu at the end of their row.
 - **A key pressed quickly several times counts every time**, in the order of the presses. Before, the editor saw all presses of one picture as one.
@@ -640,6 +640,26 @@ English, German, French, Italian, Russian and Simplified Chinese (U5), in the ed
 - **Typographic rules are a test as well**: French spaces before : ; ! and ?, the right quotation marks, and full-width signs in Chinese.
 - **The shortcuts in GNOME's settings keep the names they got when they were added.** Changing them would mean changing the owner's settings without a question.
 - **The translations were not read by native speakers yet.** That should happen before the public version.
+
+## Phase 3, step 9 of 11: sizes and looks
+
+Sizes (L3), backgrounds (L1, without Unsplash), looks with a name (L13) and the look of new recordings (R20).
+
+- **Another shape changes the video, not the recording.** The short side always counts as 1080, so texts, corners and the camera box keep their size. “720p” is 720×1280 for an upright video.
+- **Fill the video, or show everything.** To fill it is the usual way, as the owner chose it: the camera of the zooms moves along with the mouse, also where there is no zoom. A zoom of 1.6× then brings less, because the picture is larger already, and the timeline says how much is left of it.
+- **To choose the spot of a zoom, one sees the whole recording**, with a frame in the shape of the video. The same while cropping.
+- **Check of the phase, “changing the aspect ratio keeps focus points in view”: pass.** `l3_every_shape_shows_where_the_mouse_is` measures it in five shapes from 9:16 to 3:1: the mouse is in the picture in at least 99 of 100 moments, and never more than 60 pixels outside. Measured: 3052 of 3060 moments, and 19 pixels at most.
+- **The twelve wallpapers are our own and are drawn by formulas**, so they need no files and have no licence of others. One takes 28 to 91 ms in 1080p, once for a size of the window. Their names are in old projects, so none may ever be removed. Each also gives two colours like its own, for title cards.
+- **The graphics card and the processor draw the picture behind the recording with the same formula**, as with everything else; the test that compares both has three more cases.
+- **Own pictures are copied into the recording’s folder** as a PNG of at most 4096 pixels, without the place and the time that a photo carries. The same picture twice is only one file.
+- **A look is one file** (`NAME.swoomo-look`, JSON) with its picture in it. It has the background, the shape, the pointer, clicks and the camera, and never cuts, zooms, markers or texts. From someone else’s file only pixels are taken: the picture is read and written again. Opening one never replaces another look with the same name.
+- **A new recording gets the look of the video that was changed last.** To open an old video and only watch or cut it changes nothing. This includes the size, so after an upright video the next one is upright too. The settings can switch it off, or choose one look for all. Recordings from the terminal always look as usual.
+- **No picture ever gets the name of one that is gone.** Open windows remember pictures by their names, so a favourite could have shown the picture of an older one. The last picture in a folder therefore stays, even if nobody uses it.
+- **If someone takes the ending of a file’s name away, the look gets a free name.** The desktop has only asked about the name without the ending, so nothing may be replaced.
+- **The settings at the side are at least 284 wide now, not 260.** At 260, words were cut off in every language, also in English, and no test had looked. One window of `scripts/test-languages.py` now has the narrowest panel.
+- **Test: `scripts/test-editor.sh x11-looks gnome-looks`** does all of it like a person, with a made-up desktop that also answers “save as”. It records three times to see how a new recording looks.
+- **Speed of saving**: 82 and 75 pictures a second with `scripts/export-speed.sh 20 "typing scroll" gpu:x264`, against 83 and 76 before. 12 s with sound and camera, in turns: 92 to 95 with 0.13.0, 92 to 94 now. With a wallpaper 90 and 93, upright 90 and 91. Right after hours of tests, the same laptop gave only 58 and 54, so let it rest first.
+- **Checks of 0.14.0** (24 December 2026): `scripts/check.sh x11`: 287 tests passed. `scripts/test-bar.sh`: 231 checks. `scripts/test-editor.sh`: 809 checks. `scripts/test-languages.py`: 59 states of the editor in six languages, now also with the narrowest settings, and nothing is cut off. `scripts/export-speed.sh`: 82 and 75 pictures a second (before: 83 and 76). The packages install and start on CentOS 7, Ubuntu 16.04 and 18.04, and Debian 10.
 
 ## Phase 0 checks
 

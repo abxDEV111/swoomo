@@ -887,6 +887,86 @@ fn z3_zooms_by_hand_show_what_was_chosen_when_it_was_chosen() {
     }
 }
 
+/// L3: a video of any shape shows the recording undistorted, with the mouse in
+/// the picture, and every zoom shows what the frame in the editor said.
+#[test]
+fn l3_every_shape_shows_where_the_mouse_is() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let camera = swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, ..Default::default() });
+    let p = record_with(dir.path(), Fake::default(), None, &[2500, 1500], Some(camera));
+    let movie = Movie::open(&p).unwrap();
+    let ms = |v: i64| v * 1_000_000;
+    let crop = Some(Crop { x: 0.1, y: 0.2, width: 0.6, height: 0.7 });
+    let zoom = |start: i64, end: i64, level: f32, x: f32, y: f32| ZoomPart { start: ms(start), end: ms(end), level, x, y, stay: true, at_once: true, ..ZoomPart::default() };
+    let zooms = vec![zoom(1000, 1500, 2.0, 0.3, 0.3), zoom(1500, 2000, 1.1, 0.6, 0.5), zoom(3000, 3500, 5.0, 0.9, 1.0)];
+    let own = movie.shape(None);
+    let (mut zoomed, mut near, mut worst) = (0, (0, 0), (0.0, String::new()));
+    for shape in [(9, 16), (4, 5), (1, 1), (16, 9), (3, 1)] {
+        for (view, crop, fill) in [(View::Screen, None, true), (View::Small, crop, true), (View::Split, None, true), (View::Split, crop, true), (View::Screen, crop, false), (View::Split, None, false)] {
+            let edit = Edit { shape: Some(shape), fill, crop, camera: views(&[(0, view)]), zooms: Some(zooms.clone()), hide_idle: None, ..Edit::default() };
+            let size = movie.size(&edit, Some(360));
+            assert!((size.0 as f32 / size.1 as f32 / (shape.0 as f32 / shape.1 as f32) - 1.0).abs() < 0.01 && size.0.min(size.1) == 360, "{size:?}");
+            let look = Look::new(&movie, &edit).unwrap();
+            let bare = Look::new(&movie, &Edit { zooms: Some(vec![]), ..edit.clone() }).unwrap();
+            let aim = Look::new(&movie, &Edit { zooms: Some(vec![]), shape: None, ..edit.clone() }).unwrap();
+            let fills = movie.fills(&edit);
+            assert_eq!(fills, fill && (shape != (16, 9) || crop.is_some()));
+            let mut before: Option<swoomo_render::Scene> = None;
+            for n in 0..movie.length() * 60 / 1_000_000_000 {
+                let t = n * 1_000_000_000 / 60;
+                let what = format!("{shape:?} {view:?} {} {fill} {t}", crop.is_some());
+                let s = look.scene(t, size);
+                let picture = s.card.shrink(s.inset);
+                let (across, down) = (picture.width / s.source.width, picture.height / s.source.height);
+                assert!((across / down - 1.0).abs() < 0.005, "{what}: {across} {down}");
+                let all = movie.shape(None);
+                let (left, top) = crop.map_or((0.0, 0.0), |c| (c.x * all.0, c.y * all.1));
+                let shown = movie.shape(crop);
+                assert!(s.source.x > left - 1.0 && s.source.y > top - 1.0 && s.source.x + s.source.width < left + shown.0 + 1.0 && s.source.y + s.source.height < top + shown.1 + 1.0, "{what}: {:?}", s.source);
+                if !fills && view == View::Screen {
+                    assert!((s.source.width - shown.0).abs() < 0.01 && (s.source.height - shown.1).abs() < 0.01, "{what}");
+                }
+                // The editor's handles lie on the picture.
+                let held = look.held(t).unwrap();
+                if let Some(c) = &s.cursor {
+                    let m = held.mouse.unwrap();
+                    let at = ((held.whole.x + m.0 * held.whole.width) * s.view.width + s.view.x, (held.whole.y + m.1 * held.whole.height) * s.view.height + s.view.y);
+                    assert!((at.0 - c.x).abs() < 0.6 && (at.1 - c.y).abs() < 0.6, "{what}: {at:?} {c:?}");
+                }
+                // What shows now, in parts of the recorded picture.
+                let part = |a: swoomo_render::Area, w: swoomo_render::Area| [(a.x - w.x) / w.width, (a.y - w.y) / w.height, a.width / w.width, a.height / w.height];
+                let whole = swoomo_render::Area::new(0.0, 0.0, 1.0, 1.0);
+                let seen = part(if view == View::Split { swoomo_render::Area::new((picture.x - s.view.x) / s.view.width, (picture.y - s.view.y) / s.view.height, picture.width / s.view.width, picture.height / s.view.height) } else { whole }, held.whole);
+                if let Some(z) = zooms.iter().find(|z| (z.start..z.end).contains(&t)) {
+                    let g = aim.ground(t).unwrap().through(bare.reach(t).unwrap());
+                    let want = part(g.window(z.level, (z.x, z.y)), aim.held(t).unwrap().whole);
+                    assert!(seen.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.002), "{what}: {seen:?} {want:?}");
+                    let width = g.window(z.level, (z.x, z.y)).width;
+                    assert!((g.level(width) - z.level).abs() < 0.01, "{what}");
+                    zoomed += 1;
+                } else if let Some(m) = held.mouse.filter(|m| crop.is_none_or(|c| (c.x..c.x + c.width).contains(&m.0) && (c.y..c.y + c.height).contains(&m.1))) {
+                    // Without a zoom, it follows the mouse. That may be faster
+                    // for a moment.
+                    let far = (0..2).map(|i| { let v = [m.0, m.1][i]; (seen[i] - v).max(v - seen[i] - seen[i + 2]) * [own.0, own.1][i] }).fold(0.0, f32::max);
+                    near.1 += 1;
+                    near.0 += i32::from(far < 1.0);
+                    if far > worst.0 {
+                        worst = (far, what.clone());
+                    }
+                    if let Some(b) = before.filter(|b| b.view == s.view && t % ms(2500) > ms(100)) {
+                        let far = (b.source.x - s.source.x).abs().max((b.source.y - s.source.y).abs());
+                        assert!(far < own.0 * 0.05 || zooms.iter().any(|z| (z.end..z.end + ms(20)).contains(&t)), "{what}: {far}");
+                    }
+                }
+                before = Some(s);
+            }
+        }
+    }
+    println!("{zoomed} zoomed pictures, and {} of {} others with the mouse. Farthest outside: {worst:?}", near.0, near.1);
+    assert!(zoomed > 2000 && near.0 * 100 > near.1 * 99 && worst.0 < 60.0);
+}
+
 /// Z1: all automatic zooms go with one switch, and come back as they were.
 /// Those that someone made or changed stay.
 #[test]
@@ -1129,9 +1209,10 @@ fn e10_the_light_stands_where_it_was_put() {
     let zooms = Some(vec![ZoomPart { start: ms(1000), end: ms(2200), level: 2.0, x: 0.5, y: 0.4, stay: true, ..ZoomPart::default() }]);
     let crop = Some(Crop { x: 0.1, y: 0.2, width: 0.7, height: 0.7 });
     let mut checked = 0;
-    for (crop, view) in [(None, View::Screen), (crop, View::Small), (None, View::Split), (crop, View::Split)] {
+    let shapes = [None, Some((9, 16)), Some((3, 1))];
+    for (crop, view, shape) in [(None, View::Screen), (crop, View::Small), (None, View::Split), (crop, View::Split)].iter().flat_map(|(c, v)| shapes.map(|s| (*c, *v, s))) {
         for follow in [false, true] {
-            let edit = Edit { crop, camera: views(&[(0, view)]), zooms: zooms.clone(), items: vec![Item { follow, ..light }], ..Edit::default() };
+            let edit = Edit { crop, shape, camera: views(&[(0, view)]), zooms: zooms.clone(), items: vec![Item { follow, ..light }], ..Edit::default() };
             let look = Look::new(&movie, &edit).unwrap();
             let size = movie.size(&edit, None);
             let shape = movie.shape(None);
@@ -1150,7 +1231,7 @@ fn e10_the_light_stands_where_it_was_put() {
                 let at = if follow { held.mouse.map(|m| (m.0 - 0.1, m.1 - 0.125)).unwrap() } else { (0.4, 0.3) };
                 let want = (at.0 * shape.0, at.1 * shape.1, 0.2 * shape.0, 0.25 * shape.1);
                 for (a, b) in [(own.0, want.0), (own.1, want.1), (own.2, want.2), (own.3, want.3)] {
-                    assert!((a - b).abs() < 0.6, "{view:?} {follow} {t}: {own:?} {want:?}");
+                    assert!((a - b).abs() < 0.6, "{view:?} {:?} {follow} {t}: {own:?} {want:?}", edit.shape);
                 }
                 if let (true, Some(c)) = (follow, s.cursor) {
                     assert!((l.x + l.width / 2.0 - c.x).abs() < 1.0 && (l.y + l.height / 2.0 - c.y).abs() < 1.0);

@@ -136,7 +136,7 @@ const SIDES: [(i8, i8); 4] = [(-1, -1), (1, -1), (-1, 1), (1, 1)];
 /// whether the box was only clicked.
 pub fn over(ui: &mut Ui, place: Rect, movie: &Movie, edit: &mut Edit, i: usize, drawn: Rect) -> bool {
     let Some(now) = movie.small_box(edit, i) else { return false };
-    let canvas = movie.canvas(edit.crop);
+    let canvas = movie.canvas(edit);
     // Screen pixels for each unit of the canvas.
     let k = place.width() / canvas.0;
     let look = &edit.camera.parts[i];

@@ -33,6 +33,7 @@ fn at_rest(x: f32, y: f32, scale: f32) -> CursorAt {
 fn scene() -> Scene {
     Scene {
         background: [[0.95, 0.45, 0.3], [0.3, 0.2, 0.7]],
+        wall: None,
         card: Area::new(40.0, 22.5, 560.0, 315.0),
         corner: 14.0,
         inset: 0.0,
@@ -133,6 +134,13 @@ fn both_ways_of_drawing_match() {
     cases.push(("big cursor", Scene { cursor: Some(at_rest(600.0, 340.0, 3.7)), ..scene() }));
     cases.push(("full", Scene { card: Area::new(0.0, 0.0, W as f32, H as f32), corner: 0.0, shadow: Shadow::default(), cursor: None, ..scene() }));
     let blurred = CursorAt { alpha: 0.6, trail: (60.0, -23.0), ..at_rest(320.0, 180.0, 1.4) };
+    let wall = |w: u32, h: u32| {
+        let rgba = (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x * 255 / w) as u8, (y * 255 / h) as u8, if (x / 9 + y / 7) % 2 == 0 { 200 } else { 60 }, 255])).collect();
+        Some(Arc::new(NoteImage { width: w, height: h, rgba }))
+    };
+    cases.push(("wall", Scene { wall: wall(W, H), ..scene() }));
+    cases.push(("wall in a zoom", Scene { wall: wall(W, H), view: zoomed(3.0, 5.0, 1.3), ..scene() }));
+    cases.push(("small wall", Scene { wall: wall(200, 90), ..scene() }));
     cases.push(("fast cursor", Scene { cursor: Some(blurred), view: zoomed(200.0, 80.0, 2.0), ..scene() }));
     let ring = |radius, width, alpha| Ring { x: 305.0, y: 171.5, radius, width, color: [1.0, 0.48, 0.27], alpha };
     cases.push(("clicks", Scene { rings: vec![ring(30.0, 60.0, 0.3), ring(24.0, 3.5, 0.9), ring(400.0, 9.0, 0.7)], view: zoomed(100.0, 50.0, 1.5), ..scene() }));
@@ -314,6 +322,7 @@ fn impossible_scenes_are_refused() {
         Scene { lights: vec![Light { area: Area::new(0.0, f32::NAN, 5.0, 5.0), corner: 0.0, soft: 0.0, part: 1.0, edge: (0.0, 0.0) }], ..scene() },
         Scene { notes: vec![NoteAt { area: Area::new(0.0, 0.0, f32::NAN, 5.0), ..note(20) }], ..scene() },
         Scene { notes: vec![NoteAt { image: Arc::new(NoteImage { width: 9, height: 9, rgba: vec![0; 7] }), ..note(20) }], ..scene() },
+        Scene { wall: Some(Arc::new(NoteImage { width: 9, height: 9, rgba: vec![0; 7] })), ..scene() },
         Scene { cursor: Some(CursorAt { image: 5, ..at_rest(0.0, 0.0, 1.0) }), ..scene() },
     ];
     for s in bad {

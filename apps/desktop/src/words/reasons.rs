@@ -103,6 +103,7 @@ mod tests {
         "picture is too large",
         "recording without {}",
         "that name cannot be used for a folder",
+        "the background has no picture",
         "the camera has no place",
         "the decoder returned no picture",
         "the H.264 encoder failed (error {})",

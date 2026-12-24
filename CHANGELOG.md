@@ -10,6 +10,20 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.14.0 (24 December 2026)
+
+### New
+
+- Sizes: a list at the top of the editor changes the shape of the video, from very wide to upright for phones, also with the usual sizes for Twitter, YouTube and Instagram. The recording can fill the video and follow the mouse, or all of it can show.
+- Twelve wallpapers for behind the recording, any two colours, or a picture of your own. Wallpapers and pictures can be blurred.
+- Favourite backgrounds, and a button that chooses a wallpaper by chance.
+- Looks: keep how a video looks under a name, give it to other videos with one click, save it as a file for someone else, and open such a file.
+- A new recording looks like the last video that you changed. Settings › General can switch that off, or always use one of your looks.
+
+### Fixed
+
+- The settings at the side of the editor could be pulled so narrow that some words were cut off.
+
 ## 0.13.0 (24 December 2026)
 
 ### New

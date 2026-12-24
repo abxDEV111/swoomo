@@ -14,6 +14,7 @@ mod places;
 mod recent;
 mod settings;
 mod settings_window;
+mod shelf;
 mod shortcuts;
 mod theme;
 mod tray;

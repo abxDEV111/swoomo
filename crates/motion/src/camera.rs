@@ -39,8 +39,38 @@ pub struct View {
 /// the view, so small movements do not shake the picture.
 const CALM: f32 = 0.5;
 
+/// L3. What there is to look at from some moment on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reach {
+    pub from: i64,
+    /// Everything. It can be larger than the canvas.
+    pub all: View,
+    /// Width and height of what shows of it without a zoom.
+    pub shown: (f32, f32),
+}
+
+/// Where the camera can look, in order. Never empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Room(Vec<Reach>);
+
+impl Room {
+    /// Only the canvas, all the time.
+    pub fn plain((width, height): (f32, f32)) -> Self {
+        Self(vec![Reach { from: 0, all: View { x: 0.0, y: 0.0, width, height }, shown: (width, height) }])
+    }
+
+    /// The first one also counts for the time before it.
+    pub fn new(first: Reach, others: impl IntoIterator<Item = Reach>) -> Self {
+        Self(std::iter::once(first).chain(others).collect())
+    }
+
+    fn at(&self, t: i64) -> &Reach {
+        &self.0[self.0.partition_point(|r| r.from <= t).max(1) - 1]
+    }
+}
+
 pub struct Camera {
-    canvas: (f32, f32),
+    room: Room,
     /// Zoom level and the middle of the view, for each step.
     path: Vec<[f32; 3]>,
     /// Z4. The steps that nothing leads to, and the exact moments of the jumps.
@@ -48,10 +78,11 @@ pub struct Camera {
 }
 
 impl Camera {
-    /// `zooms` are in order and do not overlap.
-    pub fn new(zooms: &[Zoom], pointer: &Pointer, style: Style, canvas: (f32, f32), length: i64) -> Self {
-        let (w, h) = canvas;
-        let whole = [1.0, w / 2.0, h / 2.0];
+    /// `zooms` are in order and do not overlap. Where not everything shows, the
+    /// camera also follows the pointer without a zoom.
+    pub fn new(zooms: &[Zoom], pointer: &Pointer, style: Style, room: Room, length: i64) -> Self {
+        let a = &room.0[0].all;
+        let whole = [1.0, a.x + a.width / 2.0, a.y + a.height / 2.0];
         let speed = style.strength().sqrt();
         let step = 1.0 / STEPS as f32;
         let fade = (-speed * step).exp();
@@ -69,19 +100,20 @@ impl Camera {
                         jumps.push((s, i.map_or(before.map_or(t, |z| z.end), |i| zooms[i].start)));
                     }
                     current = i;
-                    goal = i.map_or(whole, |i| [zooms[i].level.max(1.0), zooms[i].x, zooms[i].y]);
+                    goal = i.map_or([1.0, goal[1], goal[2]], |i| [zooms[i].level.max(1.0), zooms[i].x, zooms[i].y]);
                 }
-                if let Some(z) = i.map(|i| &zooms[i]) {
-                    // On the way there it looks at the zoom's own place. After
-                    // that, it follows the pointer.
-                    let arrived = !z.stay && (z.at_once || t - z.start > 600_000_000);
-                    if let Some((x, y)) = pointer.step(s).filter(|_| arrived) {
-                        let near = |goal: f32, at: f32, size: f32| goal.clamp(at - size * CALM / 2.0, at + size * CALM / 2.0);
-                        (goal[1], goal[2]) = (near(goal[1], x, w / goal[0]), near(goal[2], y, h / goal[0]));
-                    }
-                    (goal[1], goal[2]) = (inside(goal[1], w, goal[0]), inside(goal[2], h, goal[0]));
+                // On the way there it looks at the zoom's own place. After that,
+                // it follows the pointer.
+                let follows = i.map(|i| &zooms[i]).is_none_or(|z| !z.stay && (z.at_once || t - z.start > 600_000_000));
+                let r = room.at(t);
+                let (w, h) = r.shown;
+                if let Some((x, y)) = pointer.step(s).filter(|_| follows) {
+                    let near = |goal: f32, at: f32, size: f32| goal.clamp(at - size * CALM / 2.0, at + size * CALM / 2.0);
+                    (goal[1], goal[2]) = (near(goal[1], x, w / goal[0]), near(goal[2], y, h / goal[0]));
                 }
-                if jump {
+                (goal[1], goal[2]) = (inside(goal[1], w / goal[0], r.all.x, r.all.width), inside(goal[2], h / goal[0], r.all.y, r.all.height));
+                // At the start it is already where it belongs.
+                if jump || s == 0 && i.is_none() {
                     (now, moving) = (goal, [0.0; 3]);
                 }
                 // The exact movement of such a spring over one step.
@@ -94,31 +126,33 @@ impl Camera {
                 now
             })
             .collect();
-        Self { canvas, path, jumps }
+        Self { room, path, jumps }
     }
 
-    /// Never shows anything outside the canvas.
-    pub fn at(&self, t: i64) -> View {
+    /// The middle of what shows, and how many times larger it is.
+    pub fn eye(&self, t: i64) -> ((f32, f32), f32) {
         let (a, b, mut part) = around(t, self.path.len());
         if let Ok(j) = self.jumps.binary_search_by_key(&b, |j| j.0) {
             part = if t >= self.jumps[j].1 { 1.0 } else { 0.0 };
         }
         let [level, x, y] = [0, 1, 2].map(|k| self.path[a][k] + (self.path[b][k] - self.path[a][k]) * part);
-        let (w, h) = self.canvas;
         // Too close to 1.0 to see: keep the picture perfectly sharp.
-        if level < 1.0005 {
-            return View { x: 0.0, y: 0.0, width: w, height: h };
-        }
-        let (width, height) = (w / level, h / level);
-        let corner = |middle: f32, size: f32, whole: f32| (middle - size / 2.0).clamp(0.0, whole - size);
-        View { x: corner(x, width, w), y: corner(y, height, h), width, height }
+        ((x, y), if level < 1.0005 { 1.0 } else { level })
+    }
+
+    /// The part that shows. It never reaches past what there is.
+    pub fn at(&self, t: i64) -> View {
+        let (((x, y), level), r) = (self.eye(t), self.room.at(t));
+        let (width, height) = (r.shown.0 / level, r.shown.1 / level);
+        let corner = |middle: f32, size: f32, from: f32, all: f32| inside(middle, size, from, all) - size / 2.0;
+        View { x: corner(x, width, r.all.x, r.all.width), y: corner(y, height, r.all.y, r.all.height), width, height }
     }
 }
 
-/// The nearest middle for which the view stays on the canvas.
-fn inside(middle: f32, size: f32, level: f32) -> f32 {
-    let half = size / level / 2.0;
-    middle.clamp(half, (size - half).max(half))
+/// The nearest middle for which something of this size stays inside.
+fn inside(middle: f32, size: f32, from: f32, all: f32) -> f32 {
+    let half = size / 2.0;
+    middle.clamp(from + half, (from + all - half).max(from + half))
 }
 
 #[cfg(test)]
@@ -145,7 +179,7 @@ mod tests {
         let click = Click { t: 5 * SECOND, x: 700.0, y: 500.0 };
         let z = from_clicks(&[click], 20 * SECOND, CANVAS);
         for (style, most) in [(Style::Focused, 1.01), (Style::Smooth, 1.05)] {
-            let c = Camera::new(&z, &hidden(), style, CANVAS, 20 * SECOND);
+            let c = Camera::new(&z, &hidden(), style, Room::plain(CANVAS), 20 * SECOND);
             let v = c.at(click.t);
             assert!(v.width < 960.0 * most, "{style:?} {v:?}");
             assert!((v.x + v.width / 2.0 - 700.0).abs() < 25.0, "{style:?} {v:?}");
@@ -161,7 +195,7 @@ mod tests {
         // Corners, and moving straight from one to another.
         let z = [zoom(10, 30, 0.0, 0.0), zoom(30, 50, 1920.0, 1080.0), zoom(50, 52, 1920.0, 0.0), zoom(90, 120, 960.0, 540.0)];
         for style in [Style::Focused, Style::Smooth] {
-            for v in frames(&Camera::new(&z, &hidden(), style, CANVAS, 15 * SECOND), 15) {
+            for v in frames(&Camera::new(&z, &hidden(), style, Room::plain(CANVAS), 15 * SECOND), 15) {
                 assert!(v.x >= 0.0 && v.y >= 0.0 && v.x + v.width <= 1920.01 && v.y + v.height <= 1080.01, "{v:?}");
                 assert!(v.width >= 959.9 && (v.width / v.height - 16.0 / 9.0).abs() < 0.001, "{v:?}");
             }
@@ -172,7 +206,7 @@ mod tests {
     fn z6_movement_is_even() {
         // No jerks: the speed changes little from one frame to the next.
         let z = [zoom(10, 30, 0.0, 0.0), zoom(30, 50, 1920.0, 1080.0)];
-        let f = frames(&Camera::new(&z, &hidden(), Style::Focused, CANVAS, 8 * SECOND), 8);
+        let f = frames(&Camera::new(&z, &hidden(), Style::Focused, Room::plain(CANVAS), 8 * SECOND), 8);
         let most = f.windows(3).map(|w| (w[0].x - 2.0 * w[1].x + w[2].x).abs()).fold(0.0, f32::max);
         assert!(most < 45.0, "{most}");
     }
@@ -186,7 +220,7 @@ mod tests {
     #[test]
     fn z2_a_zoom_that_stays_never_moves_with_the_mouse() {
         let view = |stay: bool| {
-            let c = Camera::new(&[Zoom { stay, ..zoom(10, 90, 700.0, 500.0) }], &restless(10), Style::Focused, CANVAS, 10 * SECOND);
+            let c = Camera::new(&[Zoom { stay, ..zoom(10, 90, 700.0, 500.0) }], &restless(10), Style::Focused, Room::plain(CANVAS), 10 * SECOND);
             (180..530).map(|i| c.at(i * SECOND / 60)).collect::<Vec<_>>()
         };
         let still = view(true);
@@ -200,7 +234,7 @@ mod tests {
         // Its ends lie between two steps, and then right at a picture.
         for (start, end) in [(1_001_000_000, 2_003_333_333), (SECOND, 2 * SECOND)] {
             let z = Zoom { start, end, at_once: true, stay: true, ..zoom(0, 0, 700.0, 500.0) };
-            let c = Camera::new(&[z], &hidden(), Style::Smooth, CANVAS, 4 * SECOND);
+            let c = Camera::new(&[z], &hidden(), Style::Smooth, Room::plain(CANVAS), 4 * SECOND);
             for fps in [24, 30, 60, 1000] {
                 for i in 0..4 * fps {
                     let t = i * SECOND / fps;
@@ -211,7 +245,7 @@ mod tests {
         }
         // Straight to the next one, and gliding from there to a usual one.
         let z = [zoom(10, 20, 700.0, 500.0), Zoom { at_once: true, ..zoom(20, 30, 1400.0, 800.0) }, zoom(30, 50, 700.0, 500.0)];
-        let c = Camera::new(&z, &hidden(), Style::Focused, CANVAS, 6 * SECOND);
+        let c = Camera::new(&z, &hidden(), Style::Focused, Room::plain(CANVAS), 6 * SECOND);
         assert!((c.at(2 * SECOND - 1).x - 220.0).abs() < 1.0 && c.at(2 * SECOND).x == 920.0);
         assert!(c.at(3 * SECOND).x > 919.0 && (600.0..919.0).contains(&c.at(3 * SECOND + SECOND / 10).x));
     }
@@ -220,12 +254,38 @@ mod tests {
     fn z4_at_once_it_is_already_with_the_pointer() {
         let z = Zoom { at_once: true, ..zoom(10, 40, 0.0, 0.0) };
         let p = restless(6);
-        let c = Camera::new(&[z], &p, Style::Focused, CANVAS, 6 * SECOND);
+        let c = Camera::new(&[z], &p, Style::Focused, Room::plain(CANVAS), 6 * SECOND);
         for i in 60..200 {
             let (t, v) = (i * SECOND / 60, c.at(i * SECOND / 60));
             let (x, _) = p.at(t).unwrap();
             assert!(v.x <= x && x <= v.x + v.width, "{t}: {x} {v:?}");
         }
+    }
+
+    #[test]
+    fn l3_past_the_canvas_it_always_follows_the_pointer() {
+        // An upright part of a wide picture: 1080 of 3413 across.
+        let wide = Reach { from: 0, all: View { x: -1166.5, y: 0.0, width: 3413.0, height: 1920.0 }, shown: (1080.0, 1920.0) };
+        let across = |i: i64| 540.0 + 1700.0 * (i as f32 / 90.0).sin();
+        let places = (0..600).map(|i| Place { t: i * SECOND / 60, x: across(i + 60), y: 300.0 }).collect();
+        let p = Pointer::new(&[Stretch { places, end: 10 * SECOND, speed: 1.0 }], &[], Manner::default(), 10 * SECOND);
+        let zooms = [Zoom { level: 1.5, stay: true, ..zoom(30, 50, 1500.0, 300.0) }];
+        let c = Camera::new(&zooms, &p, Style::Focused, Room::new(wide, []), 10 * SECOND);
+        for (i, v) in frames(&c, 10).into_iter().enumerate() {
+            assert!(v.x >= -1166.6 && v.x + v.width <= 2246.6 && v.y >= 0.0 && v.y + v.height <= 1920.01, "{i}: {v:?}");
+            let (x, _) = p.at(i as i64 * SECOND / 60).unwrap();
+            // It needs a moment to catch up, and the zoom stays where it is.
+            if !(170..390).contains(&i) {
+                assert!(v.width == 1080.0 && v.y == 0.0 && v.x <= x + 1.0 && x <= v.x + v.width + 1.0, "{i}: {x} {v:?}");
+            }
+        }
+        // Right from the start, without gliding there.
+        assert!((c.at(0).x - c.at(SECOND / 60).x).abs() < 40.0 && c.at(0).x > 400.0, "{:?}", c.at(0));
+        assert!((c.at(48 * SECOND / 10).x - 1140.0).abs() < 0.5, "{:?}", c.at(48 * SECOND / 10));
+        // Without a pointer, the middle shows. And later there may be less to see.
+        let two = Room::new(wide, [Reach { from: 5 * SECOND, all: View { x: 0.0, y: 0.0, width: 1080.0, height: 1920.0 }, ..wide }]);
+        assert_eq!(Camera::new(&[], &hidden(), Style::Smooth, two.clone(), 10 * SECOND).at(3 * SECOND), View { x: 0.0, y: 0.0, width: 1080.0, height: 1920.0 });
+        assert_eq!(Camera::new(&[], &p, Style::Smooth, two, 10 * SECOND).at(6 * SECOND), View { x: 0.0, y: 0.0, width: 1080.0, height: 1920.0 });
     }
 
     #[test]
@@ -235,7 +295,7 @@ mod tests {
             Pointer::new(&[Stretch { places, end: 10 * SECOND, speed: 1.0 }], &[], Manner::default(), 10 * SECOND)
         };
         let z = [zoom(10, 90, 960.0, 540.0)];
-        let x = |to| Camera::new(&z, &path(to), Style::Focused, CANVAS, 10 * SECOND).at(8 * SECOND).x;
+        let x = |to| Camera::new(&z, &path(to), Style::Focused, Room::plain(CANVAS), 10 * SECOND).at(8 * SECOND).x;
         assert!((x(200.0) - 480.0).abs() < 0.5);
         // The pointer ends up at the edge of the middle part of the view.
         assert!((x(500.0) - 740.0).abs() < 1.0, "{}", x(500.0));

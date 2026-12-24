@@ -3,7 +3,7 @@
 
 use crate::film::{Film, Ready};
 use crate::notes::{AllReady, Notes};
-use crate::{Area, CursorImage, FilmOf, Format, LARGEST, MOST_LIGHTS, MOST_RINGS, Plan, Scene, check, taps};
+use crate::{Area, CursorImage, FilmOf, Format, LARGEST, MOST_LIGHTS, MOST_RINGS, NoteImage, Plan, Scene, check, taps};
 use anyhow::{Context, bail, ensure};
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -71,6 +71,9 @@ pub struct Gpu {
     /// Sent to the card when first used.
     pointers: Vec<Option<wgpu::TextureView>>,
     nothing: wgpu::TextureView,
+    /// L1. The picture behind the recording. Kept with it, so that no other one
+    /// can get the same address.
+    wall: Option<(Arc<NoteImage>, wgpu::TextureView)>,
     target: wgpu::Texture,
     /// The finished frame in the video's format.
     packed: Option<wgpu::Texture>,
@@ -209,7 +212,7 @@ impl Gpu {
         let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[entry(0, uniform), picture(1), picture(2), picture(3), picture(4)],
+            entries: &[entry(0, uniform), picture(1), picture(2), picture(3), picture(4), picture(5)],
         });
         let scene = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
         let colors = device.create_shader_module(wgpu::include_wgsl!("colors.wgsl"));
@@ -241,6 +244,7 @@ impl Gpu {
             pointers: cursors.iter().map(|_| None).collect(),
             cursors,
             nothing,
+            wall: None,
             target: texture(&device, (width, height), Rgba8Unorm, OUTPUT),
             layout,
             frame,
@@ -339,6 +343,17 @@ impl Gpu {
             copies = c.copies(plan.zoom);
             trail = [c.trail.0, c.trail.1, c.alpha, 0.0];
         }
+        match &s.wall {
+            None => self.wall = None,
+            Some(w) if self.wall.as_ref().is_some_and(|(old, _)| Arc::ptr_eq(old, w)) => {}
+            Some(w) => {
+                let small = w.at_most(self.device.limits().max_texture_dimension_2d);
+                let i = small.as_ref().unwrap_or(w);
+                let t = texture(&self.device, (i.width, i.height), Rgba8Unorm, INPUT);
+                send(&self.queue, &t, (i.width, i.height), &i.rgba);
+                self.wall = Some((w.clone(), t.create_view(&Default::default())));
+            }
+        }
         let mut rings = [[[0.0; 4]; 2]; MOST_RINGS];
         for (to, r) in rings.iter_mut().zip(&s.rings) {
             *to = [[r.x, r.y, r.radius, r.width], [r.color[0], r.color[1], r.color[2], r.alpha]];
@@ -357,7 +372,7 @@ impl Gpu {
             picture: area(plan.picture),
             view: area(s.view),
             cursor,
-            corners: [s.corner, plan.picture_corner, plan.zoom, 0.0],
+            corners: [s.corner, plan.picture_corner, plan.zoom, f32::from(u8::from(s.wall.is_some()))],
             shadow: [s.shadow.strength, s.shadow.blur.max(0.01), s.shadow.down, 0.0],
             counts: [plan.columns.count as i32, plan.rows.count as i32, s.rings.len().min(MOST_RINGS) as i32, copies],
             trail,
@@ -435,6 +450,7 @@ impl Gpu {
                 bind(2, &views[1]),
                 bind(3, &views[2]),
                 bind(4, pointer),
+                bind(5, self.wall.as_ref().map_or(&self.nothing, |w| &w.1)),
             ],
         })
     }

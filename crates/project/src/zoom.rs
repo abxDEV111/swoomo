@@ -8,7 +8,8 @@ pub struct ZoomPart {
     /// In recording time, so that cuts do not move it to another moment.
     pub start: i64,
     pub end: i64,
-    /// 2.0 shows half of the width and half of the height.
+    /// 2.0 shows half of the width and half of the height, if the video has the
+    /// shape of the recording. Otherwise see `enlarges`.
     pub level: f32,
     /// Where the camera looks: parts of the recorded picture, from 0.0 to 1.0.
     /// They count before any crop, so another crop or frame does not move it.
@@ -38,6 +39,18 @@ impl ZoomPart {
     pub const LEAST: i64 = 100_000_000;
     /// A new one.
     pub const LENGTH: i64 = 2_000_000_000;
+
+    /// L3. How many times larger a zoom of this level makes the picture. `closer`
+    /// is 1.0, or less if the video only shows a part of the recording. Then
+    /// everything is large already, and the same zoom has less to do.
+    pub fn enlarges(level: f32, closer: f32) -> f32 {
+        1.0 + (level - 1.0) * closer
+    }
+
+    /// The other way round.
+    pub fn level_for(times: f32, closer: f32) -> f32 {
+        1.0 + (times - 1.0) / closer
+    }
 
     /// False when nothing useful is left of it.
     pub(crate) fn repair(&mut self) -> bool {

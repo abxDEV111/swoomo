@@ -22,9 +22,9 @@
 //!
 //! The bar can open the editor, so its files have `.bar` before that.
 
-use eframe::egui::accesskit::Role;
-use eframe::egui::{Context, FullOutput, Plugin, Rect, Shape, Ui, Vec2, ViewportId, pos2};
-use std::collections::HashMap;
+use eframe::egui::accesskit::{NodeId, Role};
+use eframe::egui::{Context, FullOutput, LayerId, Plugin, Rect, Shape, Ui, Vec2, ViewportId, pos2};
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -43,6 +43,8 @@ struct Places {
     windows: Vec<Window>,
     /// The one that is being drawn.
     now: usize,
+    /// What a dialog or a menu covers in it, also if it is only a corner.
+    covered: HashSet<NodeId>,
     /// What the files have now.
     last: [String; 4],
 }
@@ -155,6 +157,14 @@ impl Plugin for Places {
             at
         });
         self.windows[self.now].corner = corner;
+        // Afterwards, egui would only answer for the main window.
+        let all: Vec<_> = ui.ctx().viewport(|v| v.this_pass.widgets.layers().flat_map(|(l, all)| all.iter().map(|w| (w.id.accesskit_id(), *l, w.rect))).collect());
+        let hidden = |l: LayerId, r: Rect| {
+            // The corners themselves are round.
+            let r = r.shrink(4.0);
+            [r.left_top(), r.right_top(), r.center(), r.left_bottom(), r.right_bottom()].iter().any(|p| ui.ctx().layer_id_at(*p) != Some(l))
+        };
+        self.covered = all.into_iter().filter(|(_, l, r)| hidden(*l, *r)).map(|a| a.0).collect();
     }
 
     fn output_hook(&mut self, ctx: &Context, out: &mut FullOutput) {
@@ -162,7 +172,6 @@ impl Plugin for Places {
         let k = f64::from(out.pixels_per_point);
         let main = window.id == ViewportId::ROOT;
         let free = if main { ctx.interactive_rects_last_pass() } else { vec![] };
-        let layers: HashMap<_, _> = ctx.viewport(|v| v.prev_pass.widgets.layers().flat_map(|(l, all)| all.iter().map(|w| (w.id.accesskit_id(), *l))).collect());
         let mut own = String::new();
         let mut controls = vec![];
         window.lines.clear();
@@ -180,8 +189,7 @@ impl Plugin for Places {
             // large as a part of the picture.
             let button = matches!(n.role(), Role::Button | Role::Link | Role::TextInput | Role::CheckBox | Role::RadioButton | Role::ComboBox | Role::SpinButton);
             let low = whole.height() < 60.0;
-            let in_front = layers.get(id).is_none_or(|l| [whole.left_center(), whole.center(), whole.right_center()].iter().all(|p| ctx.layer_id_at(*p) == Some(*l)));
-            if button && low && in_front && (found.is_some_and(|f| f.area() > whole.area() * 0.9) || !main) {
+            if button && low && !self.covered.contains(id) && (found.is_some_and(|f| f.area() > whole.area() * 0.9) || !main) {
                 controls.push((whole, name.to_owned()));
             }
             let _ = match found {
@@ -248,7 +256,7 @@ pub fn watch_bar(ctx: &Context) {
 
 fn start(ctx: &Context, end: &str) {
     if let Some(file) = std::env::var_os("SWOOMO_PLACES") {
-        ctx.add_plugin(Places { file: with(Path::new(&file), end), windows: vec![], now: 0, last: Default::default() });
+        ctx.add_plugin(Places { file: with(Path::new(&file), end), windows: vec![], now: 0, covered: HashSet::new(), last: Default::default() });
     }
 }
 

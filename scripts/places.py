@@ -9,7 +9,8 @@ places.py FILE spot NAME [first|last]   where to click it, and 0. If it is
 places.py FILE state NAME [first|last]  on, off or -, and ready or grey
 places.py FILE count PATTERN            how many controls have such a name
 places.py FILE second S LENGTH          where a second of the video stands
-places.py FILE picture X Y              a place in the picture, from 0 to 1
+places.py FILE picture X Y [SHAPE]      a place in the picture, from 0 to 1. Without
+                                        its width by height, it is 16 to 9
 places.py FILE full NAME [FILE...]      yes if a click reaches all of a control
                                         in one of these files
 places.py FILE cut WIDTH HEIGHT [FILE]  controls that no click reaches as a
@@ -100,13 +101,14 @@ elif what == "second":
     left, right = min(c.x for c in s), max(c.x + c.w for c in s)
     print(round(left + float(args[0]) / float(args[1]) * (right - left)))
 elif what == "picture":
-    # 16 to 9, in the middle of what is left beside the settings.
+    # In the middle of what is left beside the settings.
+    shape = float(args[2]) if len(args) > 2 else 16 / 9
     begin, _, top, bottom, scale = parts()
     w, h = begin / scale, (bottom - top) / scale
     small = max(c.x + c.w for c in all) / scale < 1040
     edge = 10 if small else 16
-    width = min(w - 2 * edge, (h - 2 * edge) * 16 / 9)
-    height = width * 9 / 16
+    width = min(w - 2 * edge, (h - 2 * edge) * shape)
+    height = width / shape
     x, y = float(args[0]) - 0.5, float(args[1]) - 0.5
     print(round((w / 2 + x * width) * scale), round((top / scale + h / 2 + y * height) * scale))
 elif what == "full":

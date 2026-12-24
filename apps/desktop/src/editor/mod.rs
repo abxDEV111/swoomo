@@ -1,6 +1,7 @@
 //! The editor: one window for one recording, in a process of its own.
 
 mod background;
+mod behind;
 mod buttons;
 mod camera;
 mod chosen;
@@ -10,13 +11,16 @@ mod history;
 mod item;
 mod keys;
 mod little;
+mod looks;
 mod note;
 mod own;
 mod panel;
 mod play;
 mod preview;
 mod rail;
+mod sizes;
 mod thing;
+mod thumbs;
 mod timeline;
 mod title;
 mod tools;
@@ -24,8 +28,9 @@ mod zoom;
 
 use crate::engine::{Shared, lock};
 use crate::icons::Icon;
-use crate::settings::{self, Settings};
+use crate::settings::{self, NewLook, Settings};
 use crate::settings_window::{self, Page, SettingsWindow};
+use crate::shelf::Shelf;
 use crate::theme::{self, button, colors, dim, icon_button, pulled, sheet, title};
 use crate::words::{self, editor as w, why};
 use background::Background;
@@ -37,7 +42,9 @@ use history::History;
 use item::{Items, New};
 pub use keys::key_table;
 use little::Little;
-use panel::{Ask, Panel};
+use looks::{Memory, Sending};
+use own::{Got, Purpose};
+use panel::{Ask, Panel, Video};
 use play::Transport;
 use preview::{Preview, Screen, Want};
 use rail::{Go, Group};
@@ -45,7 +52,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use swoomo_export::{Held, Movie, title_whole};
-use swoomo_project::{CameraLook, ClickEffect, Clip, Crop, Cuts, Edit, Effect, Frame, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Title, Track as Sound, View, ZoomPart};
+use swoomo_project::{CameraLook, ClickEffect, Clip, Crop, Cuts, Edit, Effect, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Title, Track as Sound, View, Wall, ZoomPart};
 use swoomo_render::Area;
 use timeline::{Act, Given, Lane, Timeline, Track};
 use zoom::Zooms;
@@ -59,8 +66,8 @@ const BARS: Vec2 = vec2(16.0, 90.0);
 const TOP: f32 = 48.0;
 const TOOLS: f32 = 46.0;
 /// How wide the settings can be, and their usual width in a small window and
-/// in a large one.
-const PANEL: std::ops::RangeInclusive<f32> = 260.0..=480.0;
+/// in a large one. In the narrowest, all words still fit in all languages.
+const PANEL: std::ops::RangeInclusive<f32> = 284.0..=480.0;
 const PANEL_USUAL: [f32; 2] = [284.0, 300.0];
 /// The picture never gets smaller than this, whatever is pulled.
 const PICTURE: Vec2 = vec2(320.0, 170.0);
@@ -110,8 +117,9 @@ impl Open {
     }
 }
 
-/// What decides the automatic zooms.
-type Around = (Option<Crop>, Option<Frame>);
+/// What decides the automatic zooms: the crop, the margin and the edge. L3: in
+/// every shape of the video, they are the same.
+type Around = (Option<Crop>, Option<(f32, f32)>);
 
 pub struct Editor {
     project: Project,
@@ -144,8 +152,14 @@ pub struct Editor {
     held: Option<Held>,
     /// E19. While the mouse draws.
     pen: Option<note::Pen>,
-    /// E19. While someone looks for a picture.
+    /// E19, L1, L13. While someone looks for a picture or a look.
     own: own::Own,
+    /// L13. While a look is saved as a file.
+    sending: Sending,
+    /// L13. Asks before this look is deleted.
+    look_gone: Option<String>,
+    /// R20.
+    memory: Memory,
     export: Export,
     /// Size to draw in, and since when the window has wanted another one.
     size: Option<(u32, u32)>,
@@ -214,11 +228,12 @@ impl Stats {
 
 /// The settings as the preview needs them. Markers, locks and sounds change no
 /// picture, and to crop or to choose the spot of a zoom, one has to see
-/// everything.
+/// everything. L3: also what a video of another shape leaves out.
 fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
     let hidden = |r: Row| Row { hidden: r.hidden, locked: false };
     let rows = Rows { zoom: hidden(e.rows.zoom), camera: hidden(e.rows.camera), items: hidden(e.rows.items), notes: hidden(e.rows.notes), ..Rows::default() };
-    let e = Edit { rows, markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
+    let shape = e.shape.filter(|_| !(cropping || aiming && e.fill));
+    let e = Edit { rows, shape, markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
     if !cropping {
         return e;
     }
@@ -262,6 +277,7 @@ impl Editor {
         let card = cc.wgpu_render_state.as_ref().map(|g| (g.device.clone(), g.queue.clone()));
         let preview = Preview::start(project.clone(), card, cc.egui_ctx.clone());
         let now = Instant::now();
+        let memory = Memory::start(Shelf::open(), &project.pictures(), &edit);
         Ok(Self {
             look: Arc::new(shown(&edit, false, false)),
             history: History::new(edit.clone()),
@@ -283,6 +299,9 @@ impl Editor {
             held: None,
             pen: None,
             own: own::Own::default(),
+            sending: Sending::default(),
+            look_gone: None,
+            memory,
             export: Export::default(),
             size: None,
             resized: None,
@@ -303,12 +322,21 @@ impl Editor {
         self.project.dir().file_stem().unwrap_or_default().to_string_lossy().into_owned()
     }
 
+    /// The spot in the middle of what shows, and how much larger it is than all
+    /// of the recording would be. For new things in the picture.
+    fn looks_at(&self) -> Option<((f32, f32), f32)> {
+        let (o, (spot, level)) = (self.open.as_ref()?, self.looks_at?);
+        Some((spot, level / o.movie.closer(&self.edit)))
+    }
+
     fn save(&mut self) {
-        if self.changed.take().is_some()
-            && let Err(e) = self.project.save_edit(&self.edit)
-        {
+        if self.changed.take().is_none() {
+            return;
+        }
+        if let Err(e) = self.project.save_edit(&self.edit) {
             self.message = Some(Message::error((w().not_saved)(&why(&e))));
         }
+        self.memory.follow(&self.edit);
     }
 
     fn open_settings(&mut self) {
@@ -359,15 +387,16 @@ impl Editor {
     /// Z3. All zooms as they are now.
     fn zooms(&mut self) -> Zooms {
         let Some(o) = &self.open else { return Zooms::default() };
+        let closer = o.movie.closer(&self.edit);
         if let Some(z) = &self.edit.zooms {
-            return Zooms::new(z.clone(), self.edit.auto_zoom, &o.cuts);
+            return Zooms { closer, ..Zooms::new(z.clone(), self.edit.auto_zoom, &o.cuts) };
         }
         let e = &self.edit;
-        let around = (e.crop, e.frame.clone());
+        let around = (e.crop, e.frame.as_ref().map(|f| (f.padding, f.inset)));
         if self.auto.as_ref().is_none_or(|a| a.0 != around) {
             self.auto = Some((around, o.movie.zooms(e)));
         }
-        Zooms::new(self.auto.as_ref().map_or(vec![], |a| a.1.clone()), e.auto_zoom, &o.cuts)
+        Zooms { closer, ..Zooms::new(self.auto.as_ref().map_or(vec![], |a| a.1.clone()), e.auto_zoom, &o.cuts) }
     }
 
     /// Z3. From here on, all zooms are as someone left them. If one starts at
@@ -435,7 +464,7 @@ impl Editor {
             self.pen = None;
             return false;
         }
-        let on = note::On { place, held: self.held.as_ref(), canvas: movie.canvas(self.edit.crop) };
+        let on = note::On { place, held: self.held.as_ref(), canvas: movie.canvas(&self.edit) };
         let chosen = self.drawing();
         if let Some(pen) = &mut self.pen {
             // Something else was chosen meanwhile.
@@ -491,7 +520,7 @@ impl Editor {
         let Some(o) = self.open.as_ref().filter(|o| !o.transport.playing() && !self.edit.rows.video.locked) else { return false };
         // The picture may be one from before the last change.
         let Some(was) = o.cuts.clips().get(i).and_then(|c| c.title.clone()) else { return false };
-        let on = note::On { place, held: None, canvas: movie.canvas(self.edit.crop) };
+        let on = note::On { place, held: None, canvas: movie.canvas(&self.edit) };
         let (mut new, mut cuts, mut write) = (was.clone(), (*o.cuts).clone(), false);
         if self.timeline.chosen.only() == Some(Thing::Clip(i)) {
             write = note::over(ui, &on, &mut new.text, drawn);
@@ -573,7 +602,7 @@ impl Editor {
             // E18. Looking for all fonts takes a moment.
             let notes = movie.notes().clone();
             std::thread::spawn(move || notes.prepare());
-            Open { transport, panel: Panel::new(ui.ctx(), &movie, &self.edit), cuts, movie: movie.clone(), background, copy, little: None }
+            Open { transport, panel: Panel::new(ui.ctx(), &movie, &self.edit, self.project.pictures()), cuts, movie: movie.clone(), background, copy, little: None }
         });
         // Switched on or off in the settings.
         if o.copy != copy {
@@ -600,7 +629,9 @@ impl Editor {
         }
         let t = t.min(o.cuts.length() - 1);
         let asked = if self.cropping.is_some() { o.cuts.run_under(t) } else { t };
-        self.preview.ask(Want { edit: self.look.clone(), size: self.size.unwrap_or(pixels), t: asked, playing: o.transport.playing() });
+        // L3. The frame of a zoom then has the shape of the video.
+        let through = self.edit.shape.filter(|_| self.aiming.is_some() && self.look.shape.is_none());
+        self.preview.ask(Want { edit: self.look.clone(), through, size: self.size.unwrap_or(pixels), t: asked, playing: o.transport.playing() });
         let (mut small, mut ground, mut held, mut notes, mut title) = (None, None, None, vec![], None);
         if let Some(d) = self.preview.picture() {
             (small, ground, held, self.looks_at) = (d.small, d.ground, d.held, Some(d.looks_at));
@@ -789,6 +820,7 @@ impl Editor {
     fn side(&mut self, ui: &mut Ui) {
         let (zooms, items, written) = (self.zooms(), self.items(), self.written());
         let (part, keys) = (self.part_shown, !self.covered(ui.ctx()));
+        let new_look = lock(&self.settings).new_look.clone();
         let Some(o) = &mut self.open else { return };
         if let Some(c) = &mut self.cropping {
             if let Some(done) = c.controls(ui, o.movie.shape(None), keys) {
@@ -799,10 +831,15 @@ impl Editor {
             }
             return;
         }
-        let (width, height) = o.movie.canvas(self.edit.crop);
+        let (width, height) = o.movie.canvas(&self.edit);
         let upright = width < height;
         if self.timeline.chosen.is_empty() {
-            return o.panel.group(ui, self.group, &mut self.edit, &o.cuts, part, upright);
+            let (w, h) = o.movie.shape(self.edit.crop);
+            let video = Video { cuts: &o.cuts, part, upright, own: w / h, new_look: &new_look };
+            if let Some(ask) = o.panel.group(ui, self.group, &mut self.edit, &video) {
+                self.answer(ui.ctx(), ask);
+            }
+            return;
         }
         let (mut cuts, parts) = ((*o.cuts).clone(), self.edit.camera.parts.len());
         let about = thing::About { zooms: &zooms, items: &items, written: &written, note: note::About { notes: o.movie.notes(), held: self.held.as_ref(), drawing: self.pen.is_some() }, upright, shape: o.movie.shape(None) };
@@ -817,14 +854,35 @@ impl Editor {
                 self.show_title(i);
             }
         }
+        if let Some(ask) = ask {
+            self.answer(ui.ctx(), ask);
+        }
+    }
+
+    /// Does what a button in the settings asks for.
+    fn answer(&mut self, ctx: &egui::Context, ask: Ask) {
         match ask {
-            Some(Ask::Back) => self.timeline.chosen.clear(),
-            Some(Ask::Delete) => self.delete_chosen(),
-            Some(Ask::Cut(t)) => self.cut_there(&[t]),
-            Some(Ask::CutAtMarkers) => self.cut_at_markers(),
-            Some(Ask::Draw(on)) => self.draw(on),
-            Some(Ask::Zoom(i, new)) => self.change_zoom(i, new),
-            None => {}
+            Ask::Back => self.timeline.chosen.clear(),
+            Ask::Delete => self.delete_chosen(),
+            Ask::Cut(t) => self.cut_there(&[t]),
+            Ask::CutAtMarkers => self.cut_at_markers(),
+            Ask::Draw(on) => self.draw(on),
+            Ask::Zoom(i, new) => self.change_zoom(i, new),
+            Ask::ChooseBehind | Ask::OpenLook => {
+                let what = if matches!(ask, Ask::OpenLook) { Purpose::Look } else { Purpose::Behind };
+                if let Some(o) = &self.open {
+                    self.own.choose(what, &o.movie, ctx);
+                }
+            }
+            Ask::SendLook(name) => self.sending.start(&Shelf::open(), name, ctx),
+            Ask::DeleteLook(name) => self.look_gone = Some(name),
+            Ask::NewLook(l) => {
+                let done = lock(&self.settings).change(|s| s.new_look = l);
+                if let Err(e) = done {
+                    self.message = Some(Message::error((w().settings_not_saved)(&why(&e))));
+                }
+            }
+            Ask::Failed(why) => self.message = Some(Message::error((w().look_failed)(&why))),
         }
     }
 
@@ -862,24 +920,94 @@ impl Editor {
         }
     }
 
-    /// E19. A picture that was chosen, or dropped on the window.
+    /// E19, L1, L13. A picture or a look that was chosen, or dropped on the
+    /// window.
     fn follow_own(&mut self, ctx: &egui::Context) {
         let Some(o) = &self.open else { return };
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
         if let Some(path) = dropped.filter(|_| self.cropping.is_none() && !self.export.is_open()) {
-            o.transport.pause();
-            self.own.take(&o.movie, ctx, path);
+            // Where one chooses a background, it is meant as one.
+            let behind = self.timeline.chosen.is_empty() && self.group == Group::Background && self.edit.frame.is_some() && o.panel.behind.wants_picture();
+            let what = Purpose::of(&path).unwrap_or(if behind { Purpose::Behind } else { Purpose::Note });
+            if what == Purpose::Note {
+                o.transport.pause();
+            }
+            self.own.take(what, &o.movie, ctx, path);
         }
         match self.own.follow(&o.movie, ctx) {
-            Some(Ok(a)) => {
+            Some(Ok(Got::Picture(Purpose::Behind, a))) => self.edit.frame.get_or_insert_default().wall = Some(Wall::Own(a.file)),
+            Some(Ok(Got::Picture(_, a))) => {
                 let now = o.transport.now();
                 self.add_note(NoteKind::Picture, now, Some(a));
-                // The rest of this picture has looked for changes already.
-                self.changed = Some(Instant::now());
-                ctx.request_repaint();
             }
-            Some(Err(why)) => self.message = Some(Message::error((w().picture_failed)(&why))),
+            Some(Ok(Got::Look(name))) => self.wear(&name),
+            Some(Err((what, why))) => {
+                self.message = Some(Message::error(if what == Purpose::Look { (w().look_failed)(&why) } else { (w().picture_failed)(&why) }));
+                return;
+            }
+            None => return,
+        }
+        // The rest of this picture has looked for changes already.
+        self.changed = Some(Instant::now());
+        ctx.request_repaint();
+    }
+
+    /// L13. Gives the video a look that has just come from a file, and shows where
+    /// it is now.
+    fn wear(&mut self, name: &str) {
+        let Some(o) = &mut self.open else { return };
+        self.group = Group::Looks;
+        self.timeline.chosen.clear();
+        o.panel.looks.changed(&o.panel.behind.shelf);
+        if let Err(e) = o.panel.looks.wear(name, &mut self.edit, &o.panel.behind) {
+            self.message = Some(Message::error((w().look_failed)(&why(&e))));
+        }
+    }
+
+    /// L13. Asks before a look is deleted, and says where one was saved.
+    fn follow_looks(&mut self, ctx: &egui::Context) {
+        match self.sending.follow() {
+            Some(Ok(to)) => self.message = Some(Message::note((w().look_saved_as)(&settings_window::place_name(&to)))),
+            Some(Err(why)) => self.message = Some(Message::error((w().look_failed)(&why))),
             None => {}
+        }
+        let Some(name) = self.look_gone.clone() else { return };
+        let m = egui::Modal::new(egui::Id::unique("delete look")).frame(sheet(ctx)).show(ctx, |ui| {
+            ui.set_width(340.0);
+            title(ui, &name);
+            ui.label(dim(w().delete_look_sure));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let gone = ui.add(egui::Button::new(RichText::new(w().delete).color(colors().red)).min_size(vec2(0.0, 32.0))).clicked();
+                if gone || button(ui, w().keep).clicked() {
+                    self.look_gone = None;
+                }
+                gone
+            }).inner
+        });
+        if m.inner {
+            self.delete_look(&name);
+        }
+        if m.should_close() {
+            self.look_gone = None;
+        }
+    }
+
+    fn delete_look(&mut self, name: &str) {
+        let shelf = Shelf::open();
+        let mut done = shelf.delete(name);
+        // R20. New recordings would have the usual look now, and nobody chose that.
+        if done.is_ok() {
+            let mut s = lock(&self.settings);
+            if s.new_look == NewLook::Named(name.into()) {
+                done = s.change(|s| s.new_look = NewLook::Last);
+            }
+        }
+        if let Some(o) = &mut self.open {
+            o.panel.looks.changed(&shelf);
+        }
+        if let Err(e) = done {
+            self.message = Some(Message::error((w().look_failed)(&why(&e))));
         }
     }
 
@@ -1061,6 +1189,7 @@ impl eframe::App for Editor {
             }
         }
         self.follow_own(&ctx);
+        self.follow_looks(&ctx);
         if self.deleting {
             self.delete(&ctx);
         }
@@ -1074,6 +1203,7 @@ impl eframe::App for Editor {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.save();
+        self.memory.finish();
     }
 }
 

@@ -9,7 +9,7 @@ struct Frame {
     picture: vec4f,
     view: vec4f,
     cursor: vec4f,        // x and y of the image's corner, scale, 1 to draw it
-    corners: vec4f,       // card, picture, zoom, unused
+    corners: vec4f,       // card, picture, zoom, 1 to draw the wall
     shadow: vec4f,        // strength, blur, down, unused
     counts: vec4i,        // weights per column and row, rings, copies of the pointer
     trail: vec4f,         // x and y of the pointer's way, its alpha, unused
@@ -23,6 +23,7 @@ struct Frame {
 @group(0) @binding(2) var columns: texture_2d<f32>;
 @group(0) @binding(3) var rows: texture_2d<f32>;
 @group(0) @binding(4) var pointer: texture_2d<f32>;
+@group(0) @binding(5) var wall: texture_2d<f32>;
 
 @vertex fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
@@ -88,12 +89,26 @@ fn copy_at(q: vec2f, size: vec2i) -> vec4f {
                mix(dot_of(i + vec2i(0, 1), size), dot_of(i + vec2i(1, 1), size), part.x), part.y);
 }
 
+// The picture behind the recording, at a part of the canvas from 0 to 1.
+fn wall_at(part: vec2f) -> vec3f {
+    let last = vec2i(textureDimensions(wall)) - 1;
+    let q = clamp(part * vec2f(last + 1) - 0.5, vec2f(0.0), vec2f(last));
+    let i = vec2i(q);
+    let j = min(i + 1, last);
+    let between = q - vec2f(i);
+    return mix(mix(textureLoad(wall, i, 0).rgb, textureLoad(wall, vec2i(j.x, i.y), 0).rgb, between.x),
+               mix(textureLoad(wall, vec2i(i.x, j.y), 0).rgb, textureLoad(wall, j, 0).rgb, between.x), between.y);
+}
+
 // Everything below texts and shapes.
 fn ground(at: vec4f) -> vec3f {
     let zoom = f.corners.z;
     let p = f.view.xy + at.xy / zoom;
     let canvas = f.view.zw * zoom;
     var c = mix(f.first_color.rgb, f.last_color.rgb, clamp(dot(p / canvas, vec2f(0.5)), 0.0, 1.0));
+    if f.corners.w > 0.0 {
+        c = wall_at(p / canvas);
+    }
 
     if f.shadow.x > 0.0 {
         let d = edge(p - vec2f(0.0, f.shadow.z), f.card, f.corners.x);

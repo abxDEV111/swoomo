@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard};
-use swoomo_notes::{Drawn, Painter, Scale, add_picture};
+use swoomo_notes::{Drawn, Painter, Scale, add_picture, clear, keep};
 use swoomo_project::{Note, NoteKind, TextStyle};
 
 const UNIT: (f32, f32) = (1920.0, 1080.0);
@@ -153,7 +153,8 @@ fn e19_own_pictures_are_copied_and_stay_sharp() {
     lines.save(&from).unwrap();
     let a = add_picture(&from, &folder).unwrap();
     assert_eq!((a.file.as_str(), a.shape), ("1.png", 2.0));
-    assert_eq!(add_picture(&from, &folder).unwrap().file, "2.png");
+    // L1. The same one again is no second file.
+    assert_eq!(add_picture(&from, &folder).unwrap().file, "1.png");
     std::fs::remove_file(&from).unwrap();
 
     let mut p = Painter::new(folder.clone());
@@ -169,4 +170,33 @@ fn e19_own_pictures_are_copied_and_stay_sharp() {
     assert!(add_picture(Path::new("/nowhere.png"), &folder).is_err());
     assert_eq!(p.draw(&Note { file: "9.png".into(), ..n }, &ONE, None), None);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn l1_the_name_of_a_picture_never_comes_back_for_another_one() {
+    let folder = std::env::temp_dir().join(format!("swoomo-names-{}", std::process::id()));
+    let used = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+    let there = |n: &str| folder.join(n).exists();
+    // At the same moment, each still gets its own one.
+    let mut all: Vec<String> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..8u8).map(|i| s.spawn({ let f = &folder; move || keep(&[i], f).unwrap() })).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    all.sort();
+    assert_eq!(all, ["1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png"]);
+    let first = std::fs::read(folder.join("1.png")).unwrap();
+    assert_eq!(keep(&first, &folder).unwrap(), "1.png");
+    // Someone may be about to use the new ones.
+    clear(&folder, &used(&[]));
+    assert!(all.iter().all(|n| there(n)));
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+    for n in &all {
+        std::fs::File::options().write(true).open(folder.join(n)).unwrap().set_modified(old).unwrap();
+    }
+    std::fs::write(folder.join("mine.txt"), "").unwrap();
+    clear(&folder, &used(&["2.png"]));
+    let left: Vec<&str> = all.iter().map(String::as_str).filter(|n| there(n)).collect();
+    assert_eq!((left, there("mine.txt")), (vec!["2.png", "8.png"], true));
+    assert_eq!(keep(&first, &folder).unwrap(), "9.png");
+    std::fs::remove_dir_all(&folder).unwrap();
 }

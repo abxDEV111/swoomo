@@ -25,6 +25,9 @@ const REST: Duration = Duration::from_millis(120);
 #[derive(Clone, PartialEq)]
 pub struct Want {
     pub edit: Arc<Edit>,
+    /// L3. The video has this shape, but the whole recording has to show, so that
+    /// someone can choose what a zoom looks at.
+    pub through: Option<(u32, u32)>,
     pub size: (u32, u32),
     pub t: i64,
     pub playing: bool,
@@ -175,6 +178,7 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
     let mut player = movie.player();
     let mut done: Option<Want> = None;
     let mut look: Option<Look> = None;
+    let mut through: Option<Look> = None;
     let mut drawer: Option<Drawer> = None;
     let mut number = 0;
     // Whether the drawer still needs the current picture.
@@ -212,9 +216,11 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
         };
         // The look before, until its pointers are compared.
         let mut old = None;
-        if look.is_none() || done.as_ref().is_none_or(|d| d.edit != want.edit) {
+        if look.is_none() || done.as_ref().is_none_or(|d| d.edit != want.edit || d.through != want.through) {
             let l = Look::new(movie, &want.edit)?;
             old = look.replace(l);
+            let shaped = want.through.map(|s| Edit { shape: Some(s), ..(*want.edit).clone() });
+            through = shaped.map(|e| Look::new(movie, &e)).transpose()?;
         }
         let look = look.as_ref().expect("made above");
         if lock(&failure).is_some() && card.take().is_some() {
@@ -278,6 +284,7 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
         };
         let small = look.small_box(want.t).map(|a| egui::Rect::from_min_size(egui::pos2(a.x, a.y), egui::vec2(a.width, a.height)));
         let ground = look.zooms().is_empty().then(|| look.ground(want.t)).flatten();
+        let ground = ground.and_then(|g| through.as_ref().map_or(Some(g), |l| l.reach(want.t).map(|r| g.through(r))));
         let (held, notes) = (look.held(want.t), if want.edit.notes.is_empty() { vec![] } else { look.notes(want.t) });
         (fresh, film_fresh) = (false, film_fresh && film.is_none());
         number += 1;

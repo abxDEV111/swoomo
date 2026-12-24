@@ -52,6 +52,9 @@ pub type Rgb = [f32; 3];
 pub struct Scene {
     /// From the top left corner to the bottom right one.
     pub background: [Rgb; 2],
+    /// L1. An opaque picture over these colours. It fills the canvas, and is
+    /// sharpest in the output's size.
+    pub wall: Option<Arc<NoteImage>>,
     /// The framed recording, with its inset.
     pub card: Area,
     pub corner: f32,
@@ -121,6 +124,19 @@ pub struct NoteImage {
 }
 
 impl NoteImage {
+    fn is_whole(&self) -> bool {
+        self.width > 0 && self.height > 0 && self.rgba.len() == self.width as usize * self.height as usize * 4
+    }
+
+    /// None if it is small enough for a card that takes this many pixels.
+    fn at_most(&self, most: u32) -> Option<Self> {
+        let mut small = None;
+        while let Some(i) = Some(small.as_ref().unwrap_or(self)).filter(|i| i.width.max(i.height) > most) {
+            small = Some(i.half());
+        }
+        small
+    }
+
     /// Half as large, for cards that cannot take more.
     fn half(&self) -> Self {
         let (width, height) = (self.width.div_ceil(2), self.height.div_ceil(2));
@@ -306,12 +322,13 @@ fn check(scene: &Scene, recording: &Frame, cursors: usize) -> anyhow::Result<()>
     ensure!(width <= LARGEST && height <= LARGEST, "the recording is too large");
     ensure!(scene.cursor.is_none_or(|c| c.image < cursors && c.scale > 0.0 && c.trail.0.is_finite() && c.trail.1.is_finite()), "unknown cursor image");
     let fine = |l: &Light| l.area.is_valid() && [l.corner, l.soft, l.part, l.edge.0, l.edge.1].iter().all(|v| v.is_finite());
+    ensure!(scene.wall.as_ref().is_none_or(|w| w.is_whole()), "the background has no picture");
     ensure!(scene.dim.is_finite() && scene.lights.iter().all(fine), "a highlight has no place");
     for n in &scene.notes {
         let i = &n.image;
         let clip = n.clip.is_none_or(|(a, corner)| a.is_valid() && corner.is_finite());
         ensure!(n.area.is_valid() && n.alpha.is_finite() && clip, "a text or a shape has no place");
-        ensure!(i.width > 0 && i.height > 0 && i.rgba.len() == i.width as usize * i.height as usize * 4, "a text or a shape has no picture");
+        ensure!(i.is_whole(), "a text or a shape has no picture");
     }
     if let Some(c) = &scene.camera {
         let inside = c.source.x >= 0.0 && c.source.y >= 0.0 && c.source.x + c.source.width <= 1.001 && c.source.y + c.source.height <= 1.001;

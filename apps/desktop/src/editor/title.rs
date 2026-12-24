@@ -45,7 +45,7 @@ pub fn settings(ui: &mut Ui, panel: &mut Panel, t: &mut Title, notes: &Notes) {
         t.length = (f64::from(long) * 1000.0).round() as i64 * 1_000_000;
     }
     heading(ui, w().background);
-    backgrounds(ui, &mut t.background);
+    backgrounds(ui, &mut t.background, true);
     stay_readable(t, &was);
     note::colour(ui, &mut t.text);
     note::ways(ui, &mut t.text);

@@ -5,7 +5,8 @@
 use crate::desktop::{self, Check, Level};
 use crate::engine::{Shared, lock, on_x11};
 use crate::icons::{Icon, icon};
-use crate::settings::{Language, Settings, Theme};
+use crate::settings::{Language, NewLook, Settings, Theme};
+use crate::shelf::Shelf;
 use crate::shortcuts::{self, Keys, Way, gnome};
 use crate::theme::{button, choice, colors, dim, entry, focus_ring, heading, icon_button, labelled, medium, mix, named, opener, primary, segments, sheet, small_button, strong, title, toggle};
 use crate::words::{self, bar, numbers, settings as w, why};
@@ -247,6 +248,10 @@ impl SettingsWindow {
         if zooms != now.auto_zoom {
             self.change(settings, |s| s.auto_zoom = zooms);
         }
+        ui.add_space(6.0);
+        if let Some(l) = row(ui, w().new_look, w().new_look_about, |ui| new_look(ui, &now.new_look)) {
+            self.change(settings, |s| s.new_look = l);
+        }
     }
 
     /// Takes the answer of the desktop's own window.
@@ -456,6 +461,25 @@ fn language(ui: &mut Ui, now: Language) -> Option<Language> {
         });
         menu.and_then(|m| m.inner).filter(|l| *l != now)
     })
+}
+
+/// R20. The list to choose the look of new recordings from. Also in the editor.
+pub fn new_look(ui: &mut Ui, now: &NewLook) -> Option<NewLook> {
+    let shelf = Shelf::open();
+    let name = |l: &NewLook| match l {
+        NewLook::Last => w().look_last.to_owned(),
+        NewLook::Named(n) if shelf.has(n) => n.clone(),
+        NewLook::Named(_) | NewLook::Usual => w().look_usual.to_owned(),
+    };
+    let text = name(now);
+    let b = opener(ui, &text, &(bar().chosen)(w().new_look, &text));
+    let menu = Popup::menu(&b).gap(6.0).show(|ui| {
+        ui.set_width(236.0);
+        ui.spacing_mut().item_spacing.y = 1.0;
+        let all = [NewLook::Last, NewLook::Usual].into_iter().chain(shelf.all().into_iter().map(|l| NewLook::Named(l.0)));
+        ScrollArea::vertical().max_height(260.0).show(ui, |ui| all.filter(|l| choice(ui, &name(l), l == now).clicked()).last()).inner
+    });
+    menu.and_then(|m| m.inner).filter(|l| l != now)
 }
 
 /// U2. Three small pictures of a window to choose from.

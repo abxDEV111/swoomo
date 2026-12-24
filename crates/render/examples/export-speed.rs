@@ -59,6 +59,7 @@ fn scene(n: usize, texts: &[Drawn]) -> Scene {
     }).collect();
     Scene {
         background: [[0.36, 0.25, 0.83], [0.93, 0.42, 0.45]],
+        wall: None,
         card: Area::new(96.0, 54.0, 1728.0, 972.0),
         corner: 16.0,
         inset: 0.0,

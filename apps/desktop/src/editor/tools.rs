@@ -234,7 +234,7 @@ impl Editor {
         o.transport.pause();
         let New { time, there, later } = item::new_place(kind, now, &o.cuts);
         self.pen = None;
-        self.edit.items.push(Item { start: time.start, end: time.end, kind, ..item::in_view(self.looks_at.unwrap_or(((0.5, 0.5), 1.0))) });
+        self.edit.items.push(Item { start: time.start, end: time.end, kind, ..item::in_view(self.looks_at().unwrap_or(((0.5, 0.5), 1.0))) });
         self.timeline.chosen.clear();
         self.timeline.chosen.set(Thing::Item(self.edit.items.len() - 1));
         if later {
@@ -248,16 +248,17 @@ impl Editor {
         if self.locked(Lane::Notes) {
             return;
         }
+        let looks_at = self.looks_at();
         let Some(o) = &mut self.open else { return };
         if self.edit.rows.notes.hidden {
             self.message = Some(Message::note((w().is_hidden)(Lane::Notes.name())));
         }
         o.transport.pause();
         let New { time, there, later } = item::new_place(Kind::Highlight, now, &o.cuts);
-        let (shape, canvas) = (o.movie.shape(None), o.movie.canvas(self.edit.crop));
-        let (looks_at, level) = self.looks_at.unwrap_or(((0.5, 0.5), 1.0));
+        let (shape, canvas) = (o.movie.shape(None), o.movie.canvas(&self.edit));
+        let (looks_at, level) = looks_at.unwrap_or(((0.5, 0.5), 1.0));
         // The recorded picture is there again after a title card.
-        let level = self.held.map(|h| h.level).or(o.cuts.card_at(now).map(|_| level));
+        let level = self.held.map(|h| h.level / o.movie.closer(&self.edit)).or(o.cuts.card_at(now).map(|_| level));
         let mut n = note::new(kind, level, looks_at, shape, canvas, &self.edit.notes);
         (n.start, n.end) = (time.start, time.end);
         if let Some(own) = own {
@@ -327,7 +328,7 @@ impl Editor {
         // It stays with what shows right now, if it is there.
         if new.stay && !was.stay
             && let Some((spot, level)) = self.looks_at
-            && level > was.level * 0.98
+            && level > zooms.times(&was) * 0.98
             && zooms.at(o.transport.now()) == Some(i)
         {
             (new.x, new.y) = spot;
@@ -442,7 +443,7 @@ impl Editor {
 
     /// Whether something is in front of the editor, or takes the keys itself.
     pub(super) fn covered(&self, ctx: &egui::Context) -> bool {
-        self.export.is_open() || self.own.is_open() || self.deleting || self.help || self.settings_window.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
+        self.export.is_open() || self.own.is_open() || self.deleting || self.look_gone.is_some() || self.help || self.settings_window.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
     }
 
     /// On a busy computer several keys can come at once. They count one by one,

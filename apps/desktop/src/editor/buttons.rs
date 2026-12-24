@@ -1,7 +1,8 @@
 //! U1, U4. The row at the top of the window, and the row of tools above the
 //! timeline. In a small window, what has no room is in a menu.
 
-use super::{Editor, Message, item, note};
+use super::{Editor, Message, item, note, sizes};
+use super::own::Purpose;
 use super::timeline::{Lane, clock};
 use super::tools::{PICTURE, SECOND};
 use crate::icons::{Icon, icon};
@@ -189,6 +190,13 @@ impl Editor {
         });
     }
 
+    /// L3. The size of the video.
+    fn size_button(&mut self, ui: &mut Ui) {
+        let own = self.open.as_ref().map(|o| o.movie.shape(self.edit.crop));
+        let ready = own.is_some() && self.cropping.is_none();
+        ui.add_enabled_ui(ready, |ui| sizes::button(ui, &mut self.edit, own.map_or(16.0 / 9.0, |(w, h)| w / h)));
+    }
+
     fn undo_buttons(&mut self, ui: &mut Ui) {
         // While it crops, nothing else changes.
         let still = self.cropping.is_some();
@@ -224,17 +232,21 @@ impl Editor {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     /// Undo and redo.
                     const TWO: f32 = 2.0 * 32.0 + 8.0;
+                    let size = sizes::width(ui, &self.edit) + 8.0;
                     let copying = self.open.as_ref().and_then(|o| o.background.progress());
                     if tiny {
                         let room = if copying.is_some() { SMALL_BAR + 8.0 } else { 0.0 };
-                        name(ui, &text, ui.available_width() - TWO - 16.0 - room, false);
+                        name(ui, &text, ui.available_width() - TWO - size - 16.0 - room, false);
                         if let Some(done) = copying {
                             progress(ui, done, false);
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(4.0);
-                            let (r, _) = ui.allocate_exact_size(vec2(TWO, 32.0), Sense::hover());
-                            ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)), |ui| self.undo_buttons(ui));
+                            let (r, _) = ui.allocate_exact_size(vec2(size + TWO, 32.0), Sense::hover());
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)), |ui| {
+                                self.size_button(ui);
+                                self.undo_buttons(ui);
+                            });
                         });
                         return;
                     }
@@ -242,13 +254,14 @@ impl Editor {
                     let wide = |t: &str| ui.painter().layout_no_wrap(t.into(), egui::FontId::proportional(12.0), colors().dim).size().x;
                     let state = (45.0 + wide(w().saved).max(wide(w().saving))).max(130.0);
                     let copy = if copying.is_some() { progress_width(ui.painter()) + 32.0 } else { 0.0 };
-                    let b = name(ui, &text, (ui.available_width() - TWO - state - copy).min(420.0), true);
+                    let b = name(ui, &text, (ui.available_width() - TWO - size - state - copy).min(420.0), true);
                     Popup::menu(&b).gap(6.0).show(|ui| {
                         ui.set_min_width(220.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         self.about_recording(ui);
                     });
                     divider(ui);
+                    self.size_button(ui);
                     self.undo_buttons(ui);
                     ui.label(dim(if self.changed.is_some() { w().saving } else { w().saved }));
                     if let Some(done) = copying {
@@ -305,7 +318,7 @@ impl Editor {
                 && let Some(o) = &self.open
             {
                 o.transport.pause();
-                self.own.choose(&o.movie, ui.ctx());
+                self.own.choose(Purpose::Note, &o.movie, ui.ctx());
             }
             if entry(ui, Icon::Pen, w().free_drawing, if self.pen.is_some() { colors().on_lit } else { colors().text }).clicked() {
                 self.timeline.chosen.clear();

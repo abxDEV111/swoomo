@@ -12,7 +12,7 @@ if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms items notes shapes titles several design settings fast; do jobs+=(x11-$part gnome-$part); done
+    for part in tools camera zooms items notes shapes titles several design settings looks fast; do jobs+=(x11-$part gnome-$part); done
     jobs+=(x11-screen x11-small x11-notebook x11-middle x11-tall x11-large)
   fi
   for j in "${jobs[@]}"; do
@@ -117,10 +117,11 @@ N = e.get("notes", [])
 put = lambda n: tuple(round(N[n][k], 3) for k in ("x", "y", "width", "height"))
 when = lambda n: (round(N[n]["start"] / 1e9, 1), round(N[n]["end"] / 1e9, 1))
 T = [i["title"] for i in e["clips"] if i.get("title")]
+F = e.get("frame") or {}
 long = [round(i["length"] / 1e9, 1) for i in T]
 try:
     print(eval(sys.argv[2]))
-except IndexError:
+except (IndexError, KeyError):
     print("not there")
 P
 }
@@ -159,7 +160,7 @@ tint() {
     od -An -tu1 -N1 | awk '{ print ($1 < 60 ? "dark" : $1 > 190 ? "light" : $1) }'
 }
 other=$([ $theme = dark ] && echo light || echo dark)
-if [ $part = settings ]; then
+if [ $part = settings ] || [ $part = looks ]; then
   # The program of the desktop that knows its theme and chooses folders.
   portal() { target/release/test-portal "$@"; }
   mkdir -p "$home/My videos" "$home/Videos/Swoomo"
@@ -736,7 +737,7 @@ page() { # its name, what is on it
   for name in "${@:2}"; do [ "$(places full "$name" "$home"/at-*)" = yes ] || missing+="$name, "; done
   is "all of $1 can be reached" "$missing" ""
 }
-page General Light Dark "Like the system" Change "Automatic zooms in new recordings"
+page General Light Dark "Like the system" Change "Automatic zooms in new recordings" "Look of new recordings: Like the last video"
 page Recording Off "3 s" "5 s" "10 s"
 page Shortcuts Ctrl+Alt+R Ctrl+Alt+P
 page Storage "Open folder" "Delete copies"
@@ -762,7 +763,99 @@ kill $bar; wait $bar 2>/dev/null || true; bar=
 target/release/swoomo stop >>"$home/log" 2>&1 || true; sleep 1
 is "and it has ended" "$(recording)" 0
 
+elif [ $part = looks ]; then
+# L3. The list of sizes.
+sizes() { press "Video size"; sleep .3; }
+sizes; shot 120-sizes
+is "the list has every size" "$(count '(Original|21:9|2:1|16:9|3:2|4:3|5:4|1:1|4:5|3:4|2:3|9:16|Twitter: (Tweet, 16:9|Cover, 3:1)|YouTube: (Banner|Thumbnail|Video), 16:9|Instagram: (Post, 1:1|Portrait, 4:5|Story, 9:16))$')" 20
+press "9:16"; saved "a size can be chosen" 'e["shape"], e["fill"]' "([9, 16], True)"
+sleep .5; shot 121-upright; is "and the list closes" "$(count '21:9$')" 0
+target/release/swoomo export --size 720 "$p" "$home/upright.mp4" >>"$home/log" 2>&1
+shape_of() { ffprobe -v error -select_streams v -show_entries stream=width,height -of csv=p=0 "$1"; }
+is "the video has that size" "$(shape_of "$home/upright.mp4")" 720,1280
+# Z2. To choose the spot of a zoom, one has to see all of the recording.
+press "Zoom 2 from"; press "Stay at a spot"; sleep .5; shot 122-aim
+click $(places picture .35 .35)
+saved "the spot of a zoom can be anywhere in the recording" '0.27 < Z[1]["x"] < 0.4, 0.27 < Z[1]["y"] < 0.4' "(True, True)"
+key ctrl+z ctrl+z Escape; saved "undo leaves the size" 'z, e["shape"]' "(None, [9, 16])"
+sizes; press "Show everything"; saved "all of the recording can show" 'e["fill"]' False; key Escape; sleep .4; shot 123-everything
+# The end of the list may be below.
+sizes; at $(spot 21:9); x click --repeat 15 --delay 10 5 sleep .3; press "Instagram: Portrait, 4:5"; saved "by where the video goes" 'e["shape"]' "[4, 5]"
+sizes; key Escape; is "Escape closes the list" "$(count '21:9$')" 0
+crop; sleep .3; is "no other size while cropping" "$(places state "Video size" | cut -d' ' -f2)" grey; key Escape
+often 9 ctrl+z; saved "undo" 'e["shape"], e["fill"]' "(None, True)"
+
+# L1. Behind the recording.
+press "Background: settings"; press Wallpapers; press "Wallpaper 9"
+saved "a wallpaper of ours" 'F["wall"], F["background"] != [[72, 61, 199], [226, 109, 146]]' "({'drawn': 'ridges'}, True)"; shot 124-wallpaper
+by Blur 20 0; saved "it can be blurred" '0.1 < F["blur"] < 0.9' True; shot 125-blurred
+starred() { python3 -c "import json; print([f['wall'] for f in json.load(open('$home/.config/swoomo/favourites.json'))])"; }
+press "Add to favourites"; is "it is a favourite" "$(starred)" "[{'drawn': 'ridges'}]"
+press Random; saved "another one by chance" 'list(F["wall"]) == ["drawn"] and F["wall"]["drawn"] != "ridges"' True
+press Colours; press "Background 3"; saved "two colours again" 'F["wall"], F["background"]' "(None, [[20, 120, 190], [110, 215, 205]])"
+press "Top left colour"; sleep .2; shot 126-colour; key Escape
+press "Favourite 1"; saved "back to the favourite" 'F["wall"]' "{'drawn': 'ridges'}"
+press "Remove from favourites"; is "it is none any more" "$(starred), $(count 'Favourite 1$')" "[], 0"
+ffmpeg -v error -y -f lavfi -i testsrc=size=640x360 -frames:v 1 "$home/beach.png"
+press "Own picture"; press "Choose a picture"; sleep 1.4; saved "nothing was chosen" 'F["wall"]' "{'drawn': 'ridges'}"
+portal folder "$home/beach.png"; press "Choose a picture"; sleep 1.8
+saved "a picture of one's own" 'F["wall"], len(N)' "({'own': '1.png'}, 0)"; shot 127-own
+is "it is in the recording's folder" "$(ls "$p/pictures")" 1.png
+press "Add to favourites"; is "its favourite has a picture too" "$(starred), $(ls "$home/.config/swoomo/pictures")" "[{'own': '1.png'}], 1.png"
+
+# L13. Looks with a name.
+write() { printf %s "$1" | xclip -display "$DISPLAY" -selection clipboard -in >/dev/null 2>&1; key ctrl+a ctrl+v; sleep .3; }
+looks=$home/.config/swoomo/looks
+press "Looks: settings"; sleep .3; is "none yet" "$(count 'None yet'), $(places state Save | cut -d' ' -f2)" "1, grey"
+press "Name of the look"; write "Für c"; is "keys go into the name, and cut nothing" "$(get 'len(c)')" 0; press Save; sleep .4
+is "a look is kept" "$(ls "$looks"), $(places state 'Use the look “Für c”' | cut -d' ' -f1)" "Für c.swoomo-look, on"; shot 128-looks
+press "Cursor: settings"; press "Dark cursor"; sizes; press "1:1"; press "Background: settings"; press Colours; press "Background 9"
+saved "then it looks different" 'e["cursor_style"], e["shape"], F["wall"]' "('dark', [1, 1], None)"
+press "Looks: settings"; is "which one can see" "$(places state 'Use the look “Für c”' | cut -d' ' -f1)" off
+press "Use the look “Für c”"; saved "and like before again" 'e["cursor_style"], e["shape"], F["wall"]' "('pop', None, {'own': '1.png'})"
+key ctrl+z; saved "in one step" 'e["cursor_style"], e["shape"], F["wall"]' "('dark', [1, 1], None)"
+press "Name of the look"; write "Für c"; press Replace; sleep .3
+is "it can be replaced" "$(ls "$looks" | wc -l), $(python3 -c "import json; print(json.load(open('$looks/Für c.swoomo-look'))['look']['cursor_style'])")" "1, dark"
+portal folder "$home"; press "Für c: more"; press "Save as a file"; sleep 1.6
+is "it can be saved as a file" "$(ls "$home" | grep look), $(count 'Saved as')" "Für c.swoomo-look, 1"; shot 129-file
+press "Für c: more"; press "Delete look"; sleep .3; press Keep; is "nothing is deleted without asking" "$(ls "$looks" | wc -l)" 1
+press "Für c: more"; press "Delete look"; sleep .3; shot 130-delete; press Delete; sleep .3
+is "and then it is gone" "$(ls "$looks" | wc -l), $(count 'Für c: more')" "0, 0"
+press "Clicks: settings"; press Rings; press "Looks: settings"
+portal folder "$home/Für c.swoomo-look"; press "Open a file"; sleep 1.8
+is "someone else's file can be opened" "$(ls "$looks"), $(places state 'Use the look “Für c”' | cut -d' ' -f1)" "Für c.swoomo-look, on"
+saved "and the video looks like that" 'e["click"]["kind"], e["shape"]' "('ripple', [1, 1])"
+press "Name of the look"; write "Zwei"; press Save; sleep .4; shot 132-two
+is "two looks stand below each other" "$(($(area 'Use the look “Zwei”' | cut -d' ' -f2) - $(area 'Use the look “Für c”' | cut -d' ' -f2) >= $(area 'Use the look “Zwei”' | cut -d' ' -f4)))" 1
+press "Zwei: more"; press "Delete look"; sleep .3; press Delete; sleep .3
+echo nonsense >"$home/bad.swoomo-look"; portal folder "$home/bad.swoomo-look"; press "Open a file"; sleep 1.6; shot 131-bad
+is "any other file does no harm" "$(count 'That did not work: .*this is not a look from Swoomo'), $(ls "$looks" | wc -l)" "1, 1"; press "Close this message"
+
+# R20. A new recording looks like the last video, or as the settings say.
+is "like the last video, as long as nobody changes it" "$(setting new_look)" None
+record() { # prints how the new recording looks
+  local new
+  rm -rf "$home/Videos/Swoomo"; mkdir -p "$home/Videos/Swoomo"
+  SWOOMO_PLACES=$home/other target/release/swoomo-app --fake --record >>"$home/log" 2>&1 & bar=$!
+  sleep 3; target/release/swoomo stop >>"$home/log" 2>&1 || true
+  for _ in $(seq 30); do new=$(ls -d "$home"/Videos/Swoomo/*.swoomo/project.json 2>/dev/null | tail -1); [ -z "$new" ] || break; sleep .1; done
+  sleep .5; kill $bar 2>/dev/null; wait $bar 2>/dev/null || true; bar=
+  pkill -f -- "--edit $home/Videos" || true
+  [ -n "$new" ] || { echo usual; return; }
+  python3 -c "import json; e = json.load(open('$new')); print(e['shape'], e['frame']['wall'], e['cursor_style'], len(e['clips']))"
+}
+press "Background: settings"; press "Own picture"; press "Favourite 1"; saved "its own picture again" 'F["wall"]' "{'own': '1.png'}"; sleep .5
+is "a new recording looks like it" "$(record), $(ls "$home"/Videos/Swoomo/*.swoomo/pictures)" "[1, 1] {'own': '1.png'} dark 0, 1.png"
+press "Looks: settings"; press "Look of new recordings: "; press "The usual one"; is "or as usual" "$(setting new_look), $(record)" "usual, usual"
+press "Look of new recordings: "; press "Für c"; is "or like a look" "$(setting new_look), $(record)" "{'named': 'Für c'}, [1, 1] None dark 0"
+press "Für c: more"; press "Delete look"; sleep .3; press Delete; is "which is not deleted for them only" "$(setting new_look)" last
+kill -0 $app && is "it still runs after all this" yes yes
+
 elif [ $part = fast ]; then
+# L3. In a small window, the progress of the copy stands before this button.
+rm -rf "$home/.cache/swoomo"; kill $app; wait $app 2>/dev/null || true; open; press "Video size"
+for _ in $(seq 60); do [ "$(count "Preparing fast editing")" != 0 ] || break; sleep .1; done; sleep .3
+is "the list of sizes stays open while the copy gets ready" "$(count '21:9$')" 1; key Escape
 # E21. The small copy makes itself, in pieces of two seconds.
 cache=$home/.cache/swoomo
 pieces() { find "$cache" -name '*.mkv' 2>/dev/null | wc -l; }
@@ -771,7 +864,7 @@ complete() { local i; for i in $(seq 60); do ! grep -q '^small copy' "$home/log"
 # Closed in the middle of the work, as if the computer had lost its power.
 kill -9 $app; wait $app 2>/dev/null || true
 rm -rf "$cache"; SWOOMO_STATS=1 target/release/swoomo-app --edit "$p" >>"$home/log" 2>&1 & app=$!
-for _ in $(seq 100); do [ "$(pieces)" -lt 2 ] || break; sleep .02; done
+for _ in $(seq 400); do [ "$(pieces)" -lt 2 ] || break; sleep .02; done
 kill -9 $app; wait $app 2>/dev/null || true
 is "it was closed in the middle" "$(python3 -c "print(0 < $(pieces) < 6)")" True
 export SWOOMO_STATS=1; open
@@ -860,7 +953,7 @@ seen() { # a name for it
 }
 for size in $sizes; do
   W=${size%x*} H=${size#*x}; size $W $H
-  for g in Background Cursor Clicks Zoom Camera; do press "$g: settings"; seen "all of $g can be reached"; done
+  for g in Background Cursor Clicks Zoom Camera Looks; do press "$g: settings"; seen "all of $g can be reached"; done
   shot "60-$size"
   press "Zoom 2 from"; press "Stay at a spot"; seen "all of a zoom"; key Escape ctrl+z
   key shift+z Home; sleep .4; key h; seen "all of a highlight"; key b; seen "all of a blur"; press Cover; seen "all of a cover"; shot "64-$size-items"; key Escape ctrl+z ctrl+z ctrl+z ctrl+z

@@ -7,7 +7,7 @@ mod own;
 mod shapes;
 mod text;
 
-pub use own::{Added, add_picture};
+pub use own::{Added, add_picture, behind, behind_of, clean, clear, keep};
 
 use cosmic_text::fontdb::{Database, Source};
 use cosmic_text::{FontSystem, PlatformFallback, SwashCache, fontdb};

@@ -13,13 +13,21 @@ use swoomo_project::{Cuts, ZoomPart};
 const ROOM: i64 = 300_000_000;
 
 /// All zooms, and those that are left after the cuts.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Zooms {
     pub all: Vec<ZoomPart>,
     /// Their number in `all`, and from when to when they show in the video.
     pub shown: Vec<(usize, Range<i64>)>,
     /// Z1. The automatic ones are switched on.
     pub auto: bool,
+    /// L3. For `ZoomPart::enlarges`.
+    pub closer: f32,
+}
+
+impl Default for Zooms {
+    fn default() -> Self {
+        Self { all: vec![], shown: vec![], auto: false, closer: 1.0 }
+    }
 }
 
 /// Moves both ends to moments of the video.
@@ -32,7 +40,12 @@ impl Zooms {
         let on: Vec<usize> = (0..all.len()).filter(|i| auto || !all[*i].auto).collect();
         let zooms: Vec<ZoomPart> = on.iter().map(|i| all[*i]).collect();
         let shown = in_video(&zooms, cuts).into_iter().map(|(n, r)| (on[n], r)).collect();
-        Self { all, shown, auto }
+        Self { all, shown, auto, closer: 1.0 }
+    }
+
+    /// How many times larger this one makes the picture in this video.
+    pub fn times(&self, z: &ZoomPart) -> f32 {
+        ZoomPart::enlarges(z.level, self.closer)
     }
 
     /// Where number `i` shows.
@@ -128,10 +141,15 @@ pub fn arrives(place: &Range<i64>, cuts: &Cuts) -> i64 {
     cuts.wait(run.start + LEAD.min((run.end - run.start) / 2))
 }
 
-/// The settings of one zoom.
-pub fn settings(ui: &mut Ui, z: &mut ZoomPart) {
+/// The settings of one zoom. `closer` is that of `Zooms`.
+pub fn settings(ui: &mut Ui, z: &mut ZoomPart, closer: f32) {
     let before = *z;
-    slider(ui, w().size, &mut z.level, ZoomPart::LEVELS, TIMES, None);
+    let [least, now, most] = [*ZoomPart::LEVELS.start(), z.level, *ZoomPart::LEVELS.end()].map(|l| ZoomPart::enlarges(l, closer));
+    let mut times = now;
+    slider(ui, w().size, &mut times, least..=most, TIMES, None);
+    if times != now {
+        z.level = ZoomPart::level_for(times, closer).clamp(*ZoomPart::LEVELS.start(), *ZoomPart::LEVELS.end());
+    }
     segments(ui, &mut z.stay, &[(false, w().follow_mouse), (true, w().stay)]);
     if z.stay {
         ui.label(dim(w().stay_hint));

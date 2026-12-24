@@ -3,6 +3,7 @@
 use crate::engine::{Do, Done, Handle, Shared, Stage, View, lock, on_x11};
 use crate::words::bar as w;
 use anyhow::Context;
+use ashpd::desktop::file_chooser::{FileChooserProxy, FileFilter, SelectedFiles};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -57,14 +58,38 @@ pub fn choose_file(title: &str, accept: &str, kinds: (&str, &[&str])) -> Option<
     choose(None, title, accept, Some(kinds))
 }
 
-fn choose(start: Option<&Path>, title: &str, accept: &str, files: Option<(&str, &[&str])>) -> Option<Option<PathBuf>> {
-    use ashpd::desktop::file_chooser::{FileChooserProxy, FileFilter, SelectedFiles};
+/// L13. The same for the place and the name of a new file. `name` is one to
+/// begin with. The desktop asks before it replaces another file.
+pub fn save_file(start: Option<&Path>, title: &str, accept: &str, name: &str, kinds: (&str, &[&str])) -> Option<Option<PathBuf>> {
+    on_bus(async |bus, parent| {
+        let ask = SelectedFiles::save_file().connection(Some(bus)).identifier(parent).title(title).accept_label(accept).modal(true).current_name(name).filter(filter(kinds));
+        Some(ask.current_folder::<&Path>(start).ok()?.send().await.and_then(|r| r.response()))
+    })
+}
+
+fn filter((name, ends): (&str, &[&str])) -> FileFilter {
+    // Capital letters are other names to it.
+    ends.iter().fold(FileFilter::new(name), |f, e| f.glob(&format!("*.{e}")).glob(&format!("*.{}", e.to_uppercase())))
+}
+
+/// Asks with the desktop's own window. None if there is none.
+fn on_bus(ask: impl AsyncFnOnce(zbus::Connection, Option<ashpd::WindowIdentifier>) -> Option<Result<SelectedFiles, ashpd::Error>>) -> Option<Option<PathBuf>> {
     let parent = active_window().map(|w| ashpd::WindowIdentifier::from_xid(w.into()));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     runtime.block_on(async {
         // The library would keep a connection of its own, which stops working
         // once this runtime ends.
         let bus = zbus::Connection::session().await.ok()?;
+        match ask(bus, parent).await? {
+            Ok(chosen) => Some(chosen.uris().first().and_then(|u| path_of(u.as_str()))),
+            Err(ashpd::Error::Response(_)) => Some(None),
+            Err(_) => None,
+        }
+    })
+}
+
+fn choose(start: Option<&Path>, title: &str, accept: &str, files: Option<(&str, &[&str])>) -> Option<Option<PathBuf>> {
+    on_bus(async |bus, parent| {
         // Older ones can only open files.
         let version = FileChooserProxy::with_connection(bus.clone()).await.ok()?.version();
         if files.is_none() && version < 3 {
@@ -72,15 +97,10 @@ fn choose(start: Option<&Path>, title: &str, accept: &str, files: Option<(&str, 
         }
         let ask = SelectedFiles::open_file().connection(Some(bus)).identifier(parent).title(title).accept_label(accept).modal(true).multiple(false).directory(files.is_none());
         let ask = match files {
-            // Capital letters are other names to it.
-            Some((name, ends)) => ask.filter(ends.iter().fold(FileFilter::new(name), |f, e| f.glob(&format!("*.{e}")).glob(&format!("*.{}", e.to_uppercase())))),
+            Some(kinds) => ask.filter(filter(kinds)),
             None => ask,
         };
-        match ask.current_folder::<&Path>(start).ok()?.send().await.and_then(|r| r.response()) {
-            Ok(chosen) => Some(chosen.uris().first().and_then(|u| path_of(u.as_str()))),
-            Err(ashpd::Error::Response(_)) => Some(None),
-            Err(_) => None,
-        }
+        Some(ask.current_folder::<&Path>(start).ok()?.send().await.and_then(|r| r.response()))
     })
 }
 

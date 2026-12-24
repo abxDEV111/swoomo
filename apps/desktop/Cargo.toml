@@ -37,4 +37,5 @@ x11rb = "0.14"
 zbus = "6"
 
 [dev-dependencies]
+png = "0.18"
 tempfile = "3"

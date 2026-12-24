@@ -31,6 +31,10 @@ words! { Settings {
     cancel: "Cancel",
     auto_zoom: "Automatic zooms in new recordings",
     auto_zoom_about: "Off: you start without zooms and add your own.",
+    new_look: "Look of new recordings",
+    new_look_about: "What a new recording looks like before you change anything.",
+    look_last: "Like the last video",
+    look_usual: "The usual one",
 
     // Recording
     countdown: "Countdown",

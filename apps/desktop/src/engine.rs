@@ -5,6 +5,7 @@
 use crate::desktop::{Notifier, this_app};
 use crate::settings::{self, Settings, Source};
 use crate::settings_window::place_name;
+use crate::shelf::Shelf;
 use crate::shortcuts::{Shortcuts, Taken, Way};
 use crate::tray::Tray;
 use crate::words::{self, bar as w, numbers, reason, why};
@@ -721,14 +722,23 @@ impl Engine {
         }
     }
 
-    /// Z1. A new recording without automatic zooms, if the user wants none.
+    /// Z1, R20. How a new recording looks at first: with automatic zooms or
+    /// without, and with the look that the settings say.
     fn prepare(&self, project: &Path) {
-        if lock(&self.me.settings).auto_zoom || project.join("project.json").exists() {
+        if project.join("project.json").exists() {
             return;
         }
-        let saved = Project::open(project).and_then(|p| p.save_edit(&Edit { auto_zoom: false, ..Edit::default() }));
+        let (auto_zoom, look) = { let s = lock(&self.me.settings); (s.auto_zoom, s.new_look.clone()) };
+        let saved = Project::open(project).and_then(|p| {
+            let mut edit = Edit { auto_zoom, ..Edit::default() };
+            // The zooms are still right when a look cannot be read.
+            if let Err(e) = Shelf::open().dress(&look, &mut edit, &p.pictures()) {
+                eprintln!("the recording has the usual look: {e:#}");
+            }
+            if edit == Edit::default() { Ok(()) } else { p.save_edit(&edit) }
+        });
         if let Err(e) = saved {
-            eprintln!("the automatic zooms stay on: {e:#}");
+            eprintln!("the recording looks as usual: {e:#}");
         }
     }
 

@@ -24,7 +24,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "target/languages"
-# What, its size, its colours. The tall ones show all settings without scrolling.
+# What, its size, its colours. The tall ones show all settings without scrolling, and
+# the first of them has the narrowest panel for them, where long words fit worst.
 PARTS = [
     "editor-1024x600-light",
     "editor-1024x600-dark",
@@ -44,7 +45,7 @@ CANCEL = ["Cancel", "Abbrechen", "Annuler", "Annulla", "Отмена", "取消"]
 KEEP = ["Keep", "Behalten", "Garder", "Conserva", "Оставить", "保留"]
 PAGES = ["General", "Recording", "Editor", "Shortcuts", "Storage", "About"]
 # Names are the same everywhere, and so is what a person has written.
-SAME = r"Swoomo|Recording \d|English|Deutsch|Français|Italiano|Ctrl|Shift|Esc$|Inter|/|x264|FFmpeg|egui|wgpu|MIT|BSD|GPL|OFL|OpenH264|cosmic-text|libjpeg|Made-up camera|Your (text|title)"
+SAME = r"Swoomo|Recording \d|English|Deutsch|Français|Italiano|Ctrl|Shift|Esc$|Inter|/|x264|FFmpeg|egui|wgpu|MIT|BSD|GPL|OFL|OpenH264|cosmic-text|libjpeg|Made-up camera|Your (text|title)|(Twitter|YouTube|Instagram)$"
 
 
 class Walk:
@@ -183,7 +184,8 @@ class Editor(Walk):
     def __init__(self, part):
         super().__init__(part, EXPORT, "")
         self.id = None
-        self.set(setup_seen=True)
+        # Narrower than possible, so it is as narrow as possible.
+        self.set(setup_seen=True, panel_width=1 if self.height > 1000 and self.width < 1100 else None)
         make = ["record", "--fake", "--system", "--camera", "--seconds", "8", "--name", "Recording 1", "--folder", self.home]
         subprocess.run([ROOT / "target/release/swoomo", *make], check=True)
         self.start("--edit", self.home / "Recording 1.swoomo")
@@ -246,11 +248,44 @@ class Editor(Walk):
 
     def walk(self):
         self.show("start")
-        for group in ("Cursor", "Clicks", "Zoom", "Camera", "Background"):
+        for group in ("Cursor", "Clicks", "Zoom", "Camera", "Looks", "Background"):
             self.press(f"{group}: settings")
             if group == "Clicks":
                 self.press("Ripple")
             self.show(group.lower())
+        for page in ("Wallpapers", "Own picture"):
+            self.press(page)
+            self.show(page)
+        self.press("Wallpapers")
+        self.press("Wallpaper 5")
+        self.press("Add to favourites")
+        self.show("favourite")
+        self.press("Video size")
+        self.show("sizes")
+        self.press("9:16")
+        self.press("Video size")
+        self.show("sizes-for-another-shape")
+        self.press("Show everything")
+        self.show("sizes-to-show-everything")
+        self.key("Escape")
+        self.press("Looks: settings")
+        self.press("Name of the look")
+        self.x("type", "--delay", 60, "Swoomo")
+        self.press("Save")
+        self.show("a-look")
+        self.press("Name of the look")
+        self.x("type", "--delay", 60, "Swoomo")
+        self.show("replace-a-look")
+        self.press("Swoomo: more")
+        self.show("menu-of-a-look")
+        self.press("Delete look")
+        self.show("delete-a-look")
+        self.press("Keep")
+        self.press("Look of new recordings: ")
+        self.show("looks-of-new-recordings")
+        self.key("Escape")
+        self.undo(4)
+        self.press("Background: settings")
         self.press("Zoom 2 from")
         self.show("one-zoom")
         self.press("Stay at a spot")

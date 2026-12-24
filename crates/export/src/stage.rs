@@ -67,6 +67,13 @@ pub fn fit(size: (f32, f32), room: Area) -> Area {
     Area::new(room.x + (room.width - width) / 2.0, room.y + (room.height - height) / 2.0, width, height)
 }
 
+/// As small as possible around `room`, with the same middle.
+pub fn cover(size: (f32, f32), room: Area) -> Area {
+    let k = (room.width / size.0).max(room.height / size.1);
+    let (width, height) = (size.0 * k, size.1 * k);
+    Area::new(room.x + (room.width - width) / 2.0, room.y + (room.height - height) / 2.0, width, height)
+}
+
 /// L6. The small box. The editor uses it too, to let the mouse move it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SmallBox {
@@ -116,6 +123,8 @@ pub struct Framing {
     pub padding: f32,
     pub corner: f32,
     pub shadow: Shadow,
+    /// L3. The screen fills whatever place it has, and its edges are cut.
+    pub fill: bool,
 }
 
 pub struct Stage {
@@ -145,6 +154,18 @@ impl Stage {
     pub fn is_small(&self, t: i64) -> bool {
         let i = self.number(t);
         self.parts[i].view == View::Small && self.parts.get(i + 1).is_none_or(|n| !n.soft || t <= n.start - MOVE)
+    }
+
+    /// L3. The place of the screen while it stands beside the camera. In order,
+    /// and each from this moment on. None: it has its usual place.
+    pub fn beside(&self, card: Area) -> Vec<(i64, Option<Area>)> {
+        let whole = Area::new(0.0, 0.0, self.framing.canvas.0, self.framing.canvas.1);
+        let begins = |i: usize| {
+            let p = &self.parts[i];
+            // It is already there when the change ends.
+            i.checked_sub(1).filter(|_| p.soft).map_or(p.start, |b| p.start - MOVE.min(p.start - self.parts[b].start))
+        };
+        self.parts.iter().enumerate().map(|(i, p)| (begins(i), (p.view == View::Split).then(|| self.split(p, card, whole).0))).collect()
     }
 
     /// Everything at a moment of the video. `card` is the screen's usual place,
@@ -191,6 +212,7 @@ impl Stage {
     fn split(&self, part: &CameraPart, card: Area, whole: Area) -> (Area, Area) {
         let room = whole.shrink(self.framing.padding);
         // A wide frame would leave no room for the screen beside the camera.
+        let fit = |size, room| if self.framing.fill { room } else { fit(size, room) };
         let gap = (self.framing.padding * 0.5).min(room.width.max(room.height) * 0.1);
         if whole.width >= whole.height {
             let column = room.width * part.share;
@@ -257,7 +279,7 @@ mod tests {
     const CARD: Area = Area { x: 60.0, y: 33.75, width: 1800.0, height: 1012.5 };
 
     fn framing() -> Framing {
-        Framing { canvas: (1920.0, 1080.0), padding: 60.0, corner: 14.0, shadow: Shadow { strength: 0.5, blur: 40.0, down: 14.0 } }
+        Framing { canvas: (1920.0, 1080.0), padding: 60.0, corner: 14.0, shadow: Shadow { strength: 0.5, blur: 40.0, down: 14.0 }, fill: false }
     }
 
     fn look(views: &[(i64, View)]) -> CameraLook {
@@ -350,7 +372,7 @@ mod tests {
                 for (shape, size, x, y, share) in [(BoxShape::Wide, 0.7, 1.2, -0.2, 0.6), (BoxShape::Circle, 0.12, 0.0, 1.0, 0.15), (BoxShape::Square, 0.7, 0.5, 0.3, 0.28)] {
                     for view in [View::Small, View::Full, View::Split, View::Screen] {
                         let l = CameraLook { parts: vec![CameraPart { shape, size, x, y, share, first: x < 0.5, ..CameraPart::new(0, view) }], ..CameraLook::default() };
-                        let f = Framing { canvas, padding, ..framing() };
+                        let f = Framing { canvas, padding, fill: x > 1.0, ..framing() };
                         let s = Stage::new(f, &l, 4.0 / 3.0, std::slice::from_ref(&(0..S)), &Cuts::new(&[], S));
                         let card = Area::new(0.0, 0.0, canvas.0, canvas.1).shrink(padding);
                         for level in [1.0, 1.7, 5.0] {

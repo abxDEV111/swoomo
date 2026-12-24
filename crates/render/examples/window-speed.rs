@@ -21,6 +21,7 @@ fn main() -> anyhow::Result<()> {
         let (vw, vh) = (w as f32 / view, h as f32 / view);
         let s = Scene {
             background: [[0.3, 0.2, 0.8], [0.9, 0.4, 0.5]],
+            wall: None,
             card: Area::new(71.0, 40.0, 1138.0, 640.0),
             corner: 9.0,
             inset: 0.0,

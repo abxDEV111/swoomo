@@ -3049,7 +3049,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-cli"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "lexopt",
@@ -3089,13 +3089,14 @@ dependencies = [
 
 [[package]]
 name = "swoomo-desktop"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "ashpd",
  "eframe",
  "futures-util",
  "libc",
+ "png",
  "rustix 1.1.7",
  "serde",
  "serde_json",
@@ -3141,7 +3142,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-input"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "input",

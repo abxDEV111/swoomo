@@ -2,7 +2,7 @@
 
 use crate::film::FilmPlan;
 use crate::taps::Taps;
-use crate::{Area, CameraAt, CursorImage, FilmOf, Format, LARGEST, MOST_LIGHTS, MOST_RINGS, Plan, Scene, check};
+use crate::{Area, CameraAt, CursorImage, FilmOf, Format, LARGEST, MOST_LIGHTS, MOST_RINGS, NoteImage, Plan, Scene, check};
 use anyhow::Context;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -205,6 +205,20 @@ fn mix(a: [f32; 3], b: [f32; 3], part: f32) -> [f32; 3] {
     std::array::from_fn(|i| a[i] * (1.0 - part) + b[i] * part)
 }
 
+/// L1. The picture behind the recording, at a part of the canvas.
+fn wall_at(w: &NoteImage, x: f32, y: f32) -> [f32; 3] {
+    let axis = |part: f32, size: u32| {
+        let q = (part * size as f32 - 0.5).clamp(0.0, (size - 1) as f32);
+        (q as usize, (q as usize + 1).min(size as usize - 1), q.fract())
+    };
+    let ((l, r, across), (t, b, down)) = (axis(x, w.width), axis(y, w.height));
+    let at = |x: usize, y: usize| {
+        let p = &w.rgba[(y * w.width as usize + x) * 4..][..3];
+        [f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[2]) / 255.0]
+    };
+    mix(mix(at(l, t), at(r, t), across), mix(at(l, b), at(r, b), across), down)
+}
+
 impl Painter<'_> {
     fn row(&self, y: usize, out: &mut [u8], [lines, film]: &mut [Lines; 2]) {
         let (s, zoom) = (self.s, self.plan.zoom);
@@ -243,7 +257,10 @@ impl Painter<'_> {
             }
             let cx = at(x);
             let t = ((cx / canvas.0 + cy / canvas.1) * 0.5).clamp(0.0, 1.0);
-            let mut c = mix(s.background[0], s.background[1], t);
+            let mut c = match &s.wall {
+                Some(w) => wall_at(w, cx / canvas.0, cy / canvas.1),
+                None => mix(s.background[0], s.background[1], t),
+            };
             if s.shadow.strength > 0.0 {
                 let d = edge(cx, cy - s.shadow.down, &s.card, s.corner);
                 let v = (0.5 - d / (2.0 * s.shadow.blur)).clamp(0.0, 1.0);

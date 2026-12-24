@@ -3,10 +3,12 @@
 use crate::{Painter, shapes};
 use anyhow::{Context, ensure};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType};
-use std::io::Cursor;
+use std::collections::HashSet;
+use std::io::{BufRead, Cursor, Seek};
 use std::path::Path;
-use std::sync::Arc;
-use swoomo_project::{Note, write_atomic};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+use swoomo_project::{Color, Note, write_atomic};
 use tiny_skia::{FillRule, FilterQuality, IntSize, Paint, Pattern, Pixmap, PremultipliedColorU8, SpreadMode, Transform};
 
 /// Larger ones get smaller when they are added.
@@ -22,7 +24,11 @@ pub struct Added {
 }
 
 fn read(path: &Path) -> anyhow::Result<DynamicImage> {
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+    decode(ImageReader::open(path)?)
+}
+
+fn decode<R: BufRead + Seek>(reader: ImageReader<R>) -> anyhow::Result<DynamicImage> {
+    let mut reader = reader.with_guessed_format()?;
     let mut limits = Limits::default();
     // Someone else's file must not fill the memory.
     (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(20_000), Some(20_000), Some(800 << 20));
@@ -38,17 +44,96 @@ fn read(path: &Path) -> anyhow::Result<DynamicImage> {
 /// Copies a picture into the folder of the project, as a PNG. Nothing else that
 /// is in the file comes along, such as the place where a photo was taken.
 pub fn add_picture(from: &Path, folder: &Path) -> anyhow::Result<Added> {
-    let mut image = read(from).with_context(|| format!("cannot read {}", from.display()))?;
+    let (png, shape) = write(read(from).with_context(|| format!("cannot read {}", from.display()))?)?;
+    Ok(Added { file: keep(&png, folder)?, shape })
+}
+
+/// L13. The same for a picture that came inside of another file.
+pub fn clean(picture: &[u8]) -> anyhow::Result<Vec<u8>> {
+    write(decode(ImageReader::new(Cursor::new(picture)))?).map(|p| p.0)
+}
+
+/// As a PNG that is not too large, and the picture's shape.
+fn write(mut image: DynamicImage) -> anyhow::Result<(Vec<u8>, f32)> {
     ensure!(image.width() > 0 && image.height() > 0, "the picture is empty");
     if image.width().max(image.height()) > MOST {
         image = image.resize(MOST, MOST, FilterType::CatmullRom);
     }
     let mut png = vec![];
     DynamicImage::ImageRgba8(image.to_rgba8()).write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)?;
-    std::fs::create_dir_all(folder).with_context(|| format!("cannot create {}", folder.display()))?;
-    let file = (1..).map(|n| format!("{n}.png")).find(|n| !folder.join(n).exists()).context("no free name")?;
-    write_atomic(&folder.join(&file), &png)?;
-    Ok(Added { file, shape: image.width() as f32 / image.height() as f32 })
+    Ok((png, image.width() as f32 / image.height() as f32))
+}
+
+/// Two pictures at the same moment must not get the same name.
+static ONE_BY_ONE: Mutex<()> = Mutex::new(());
+
+/// The pictures in this folder, with the numbers that are their names.
+fn numbered(folder: &Path) -> std::io::Result<Vec<(u32, String)>> {
+    let names = std::fs::read_dir(folder)?.flatten().filter_map(|e| e.file_name().into_string().ok());
+    Ok(names.filter_map(|n| Some((n.strip_suffix(".png")?.parse().ok()?, n))).collect())
+}
+
+/// Puts a finished PNG into the folder, and gives its name there. The same
+/// picture twice is only one file.
+pub fn keep(png: &[u8], folder: &Path) -> anyhow::Result<String> {
+    let _one = ONE_BY_ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let there = || format!("cannot create {}", folder.display());
+    std::fs::create_dir_all(folder).with_context(there)?;
+    let all = numbered(folder).with_context(there)?;
+    let long = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() == png.len() as u64);
+    let same = |(_, file): &&(u32, String)| long(&folder.join(file)) && std::fs::read(folder.join(file)).is_ok_and(|b| b == png);
+    if let Some((_, file)) = all.iter().find(same) {
+        return Ok(file.clone());
+    }
+    // Never a name from before, also not of one that is gone. Open windows
+    // remember pictures by their names.
+    let file = format!("{}.png", all.iter().map(|a| a.0).max().unwrap_or(0).wrapping_add(1));
+    write_atomic(&folder.join(&file), png)?;
+    Ok(file)
+}
+
+/// Deletes the pictures that are not used any more. The last one stays, or
+/// `keep` would give its name to another one. New ones stay too, because someone
+/// may be about to use them.
+pub fn clear(folder: &Path, used: &HashSet<String>) {
+    const NEW: Duration = Duration::from_secs(60);
+    let _one = ONE_BY_ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = numbered(folder).unwrap_or_default();
+    all.sort_unstable();
+    all.pop();
+    for path in all.iter().filter(|(_, file)| !used.contains(file)).map(|(_, file)| folder.join(file)) {
+        let old = path.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > NEW));
+        if old {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// L1. A picture that fills this size, cut at two sides if its shape is another
+/// one. Every pixel is opaque: below clear ones are these two colours, from the
+/// top left corner to the bottom right one.
+pub fn behind(path: &Path, size: (u32, u32), colors: (Color, Color)) -> anyhow::Result<Vec<u8>> {
+    fill(read(path)?, size, colors)
+}
+
+/// The same for a picture that is inside of another file.
+pub fn behind_of(picture: &[u8], size: (u32, u32), colors: (Color, Color)) -> anyhow::Result<Vec<u8>> {
+    fill(decode(ImageReader::new(Cursor::new(picture)))?, size, colors)
+}
+
+fn fill(image: DynamicImage, (width, height): (u32, u32), colors: (Color, Color)) -> anyhow::Result<Vec<u8>> {
+    ensure!(image.width() > 0 && image.height() > 0, "the picture is empty");
+    let mut image = image.resize_to_fill(width, height, FilterType::CatmullRom).into_rgba8();
+    for (x, y, p) in image.enumerate_pixels_mut().filter(|(.., p)| p[3] < 255) {
+        let k = ((x as f32 + 0.5) / width as f32 + (y as f32 + 0.5) / height as f32) / 2.0;
+        let clear = 1.0 - f32::from(p[3]) / 255.0;
+        for c in 0..3 {
+            let below = f32::from(colors.0[c]) * (1.0 - k) + f32::from(colors.1[c]) * k;
+            p[c] = (f32::from(p[c]) * (1.0 - clear) + below * clear + 0.5) as u8;
+        }
+        p[3] = 255;
+    }
+    Ok(image.into_raw())
 }
 
 /// The picture, and smaller ones: each half as large as the one before. Scaling
