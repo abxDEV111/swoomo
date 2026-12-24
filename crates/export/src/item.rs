@@ -18,8 +18,13 @@ const EDGE: (f32, f32) = (2.5, 0.92);
 
 /// From when to when it shows in the video. None if all of it was cut out.
 pub fn item_in_video(i: &Item, cuts: &Cuts) -> Option<Range<i64>> {
-    let left = cuts.clips().iter().any(|c| c.start.max(i.start) < c.end.min(i.end));
-    let place = cuts.nearest(i.start)..cuts.nearest(i.end);
+    in_video_between(i.start, i.end, cuts)
+}
+
+/// The same for anything with a start and an end in recording time.
+pub fn in_video_between(start: i64, end: i64, cuts: &Cuts) -> Option<Range<i64>> {
+    let left = cuts.clips().iter().any(|c| c.start.max(start) < c.end.min(end));
+    let place = cuts.nearest(start)..cuts.nearest(end);
     (left && !place.is_empty()).then_some(place)
 }
 

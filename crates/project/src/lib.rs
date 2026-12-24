@@ -8,6 +8,7 @@
 //!   media/               one file per track and section
 //!   cursors/<id>.png     each cursor image once
 //!   cursors/shapes.json  what they mean, such as "text" (`Shape`)
+//!   pictures/            own pictures that the video shows (`Note`)
 //! ```
 //!
 //! Times are `CLOCK_MONOTONIC` nanoseconds, passed in by the caller.
@@ -17,6 +18,7 @@ mod cuts;
 mod edit;
 mod events;
 mod item;
+mod note;
 mod recording;
 mod rows;
 mod zoom;
@@ -26,6 +28,7 @@ pub use cuts::{Clip, Cuts, LEAST, SPEEDS};
 pub use edit::{ClickEffect, Color, Crop, Edit, Effect, Frame, Marker};
 pub use events::{Event, EventReader, EventWriter, Track};
 pub use item::{Comes, Form, Item, Kind};
+pub use note::{Motion, Note, NoteKind, TextStyle};
 pub use recording::*;
 pub use rows::{Row, Rows};
 pub use zoom::ZoomPart;
@@ -89,6 +92,11 @@ impl Project {
 
     pub fn cursor_image(&self, id: u32) -> PathBuf {
         self.dir.join("cursors").join(format!("{id}.png"))
+    }
+
+    /// E19. Where the user's own pictures lie. `Note::file` is a name in it.
+    pub fn pictures(&self) -> PathBuf {
+        self.dir.join("pictures")
     }
 
     /// Shapes of the cursor images, as far as they are known.

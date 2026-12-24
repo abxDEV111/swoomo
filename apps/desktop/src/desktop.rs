@@ -43,7 +43,17 @@ pub fn open(path: &Path) -> anyhow::Result<()> {
 /// that. `None` if this desktop has no such window, and `Some(None)` if the user
 /// chose nothing.
 pub fn choose_folder(start: &Path, title: &str, accept: &str) -> Option<Option<PathBuf>> {
-    use ashpd::desktop::file_chooser::{FileChooserProxy, SelectedFiles};
+    choose(Some(start), title, accept, None)
+}
+
+/// E19. The same for a file. `kinds` is a name for the files to show, and the
+/// ends of their names.
+pub fn choose_file(title: &str, accept: &str, kinds: (&str, &[&str])) -> Option<Option<PathBuf>> {
+    choose(None, title, accept, Some(kinds))
+}
+
+fn choose(start: Option<&Path>, title: &str, accept: &str, files: Option<(&str, &[&str])>) -> Option<Option<PathBuf>> {
+    use ashpd::desktop::file_chooser::{FileChooserProxy, FileFilter, SelectedFiles};
     let parent = active_window().map(|w| ashpd::WindowIdentifier::from_xid(w.into()));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     runtime.block_on(async {
@@ -51,11 +61,17 @@ pub fn choose_folder(start: &Path, title: &str, accept: &str) -> Option<Option<P
         // once this runtime ends.
         let bus = zbus::Connection::session().await.ok()?;
         // Older ones can only open files.
-        if FileChooserProxy::with_connection(bus.clone()).await.ok()?.version() < 3 {
+        let version = FileChooserProxy::with_connection(bus.clone()).await.ok()?.version();
+        if files.is_none() && version < 3 {
             return None;
         }
-        let ask = SelectedFiles::open_file().connection(Some(bus)).identifier(parent).title(title).accept_label(accept).modal(true).multiple(false).directory(true);
-        match ask.current_folder(start).ok()?.send().await.and_then(|r| r.response()) {
+        let ask = SelectedFiles::open_file().connection(Some(bus)).identifier(parent).title(title).accept_label(accept).modal(true).multiple(false).directory(files.is_none());
+        let ask = match files {
+            // Capital letters are other names to it.
+            Some((name, ends)) => ask.filter(ends.iter().fold(FileFilter::new(name), |f, e| f.glob(&format!("*.{e}")).glob(&format!("*.{}", e.to_uppercase())))),
+            None => ask,
+        };
+        match ask.current_folder::<&Path>(start).ok()?.send().await.and_then(|r| r.response()) {
             Ok(chosen) => Some(chosen.uris().first().and_then(|u| path_of(u.as_str()))),
             Err(ashpd::Error::Response(_)) => Some(None),
             Err(_) => None,

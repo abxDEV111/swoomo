@@ -7,9 +7,8 @@ use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontData, FontFam
 use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use swoomo_export::INTER;
 
-/// Inter, by The Inter Project Authors. SIL Open Font License 1.1.
-const INTER: &[u8] = include_bytes!("../assets/Inter.ttf");
 
 /// All colours, once for dark and once for light.
 pub struct Colors {
@@ -42,6 +41,7 @@ pub struct Colors {
     pub yellow: Color32,
     /// The rows of the timeline.
     pub zoom: Color32,
+    pub notes: Color32,
     pub items: Color32,
     pub camera: Color32,
     pub microphone: Color32,
@@ -86,6 +86,7 @@ const DARK: Colors = Colors {
     green: rgb(0x58c882),
     yellow: rgb(0xf0be50),
     zoom: rgb(0xff7a45),
+    notes: rgb(0xa78bfa),
     items: rgb(0xf2c04c),
     camera: rgb(0x5fa8f5),
     microphone: rgb(0x5ccf92),
@@ -116,6 +117,7 @@ const LIGHT: Colors = Colors {
     green: rgb(0x157347),
     yellow: rgb(0x8a5a00),
     zoom: rgb(0xed5f27),
+    notes: rgb(0x7c5cf0),
     items: rgb(0xc08508),
     camera: rgb(0x2f7fe0),
     microphone: rgb(0x1fa262),
@@ -330,18 +332,22 @@ pub fn small_button(ui: &mut Ui, i: Icon, text: &str, size: f32, inner: f32) -> 
     r.on_hover_text(text)
 }
 
+/// What a tool with its name needs beside the name.
+pub const TOOL_SPARE: f32 = 42.0;
+
 /// A button with an icon and, if there is room, its name. `on` keeps it lit.
-pub fn tool(ui: &mut Ui, i: Icon, name: &str, hint: &str, on: bool, wide: bool) -> Response {
+pub fn tool(ui: &mut Ui, i: Icon, name: &str, hint: &str, on: bool, wide: Option<f32>) -> Response {
     let color = if on { colors().on_lit } else { colors().text };
     let text = ui.painter().layout_no_wrap(name.into(), medium(12.5), color);
-    let width = if wide { text.size().x + 42.0 } else { 34.0 };
+    let width = wide.map_or(34.0, |spare| text.size().x + spare);
     let (rect, r) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
     if on || r.hovered() {
         ui.painter().rect_filled(rect, 9.0, if on { colors().lit } else { colors().hover });
     }
-    icon(ui.painter(), i, rect.left_center() + vec2(17.0, 0.0), 18.0, color);
-    if wide {
-        ui.painter().galley(rect.left_center() + vec2(33.0, -text.size().y / 2.0), text, color);
+    let closer = wide.map_or(0.0, |spare| (TOOL_SPARE - spare) / 2.0);
+    icon(ui.painter(), i, rect.left_center() + vec2(17.0 - closer * 0.75, 0.0), 18.0, color);
+    if wide.is_some() {
+        ui.painter().galley(rect.left_center() + vec2(33.0 - closer * 1.25, -text.size().y / 2.0), text, color);
     }
     named(&r, name, on.then_some(true));
     focus_ring(ui, &r, 9);
@@ -426,6 +432,12 @@ pub fn choice(ui: &mut Ui, text: &str, on: bool) -> Response {
 
 /// Choices side by side, of which one is on.
 pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) {
+    segments_called(ui, now, all, |name| name.into());
+}
+
+/// The same, if two rows have the same names: `full` makes the ones for screen
+/// readers.
+pub fn segments_called<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)], full: impl Fn(&str) -> String) {
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     ui.painter().rect(rect, 9.0, colors().field, Stroke::new(1.0, colors().line), StrokeKind::Inside);
     let width = (rect.width() - 6.0) / all.len() as f32;
@@ -445,7 +457,7 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]
             p.rect_filled(part, 7.0, colors().pick);
         }
         p.galley_with_override_text_color(part.center() - text.size() / 2.0, text, if on || r.hovered() { colors().text } else { colors().dim });
-        named(&r, name, Some(on));
+        named(&r, &full(name), Some(on));
         focus_ring(ui, &r, 7);
         if r.clicked() {
             *now = *value;
@@ -598,7 +610,8 @@ pub fn number(ui: &mut Ui, size: Vec2, value: &mut f32, range: RangeInclusive<f3
     s.visuals.widgets.hovered.bg_stroke.color = colors().dim;
     let speed = (range.end() - range.start()) / 200.0;
     let shown = |v: f64, _: RangeInclusive<usize>| mixed.map_or_else(|| unit.say(v as f32), Into::into);
-    ui.add(egui::DragValue::new(value).range(range).speed(speed).min_size(size).update_while_editing(false).custom_formatter(shown).custom_parser(move |t| unit.read(t)))
+    // Only what someone enters is held inside the range. Showing it changes nothing.
+    ui.add(egui::DragValue::new(value).range(range).clamp_existing_to_range(false).speed(speed).min_size(size).update_while_editing(false).custom_formatter(shown).custom_parser(move |t| unit.read(t)))
 }
 
 /// Text whose digits are all equally wide, so that a running time stands still.
@@ -719,7 +732,7 @@ mod tests {
             texts.push(("on accent".into(), c.on_accent, c.accent));
             texts.extend([(c.lit, "lit"), (mix(c.ground, c.accent, 0.11), "lit ground")].map(|g| (format!("on {}", g.1), c.on_lit, g.0)));
             texts.push(("text on a clip".into(), c.text, c.clip));
-            for (n, row) in [("zoom", c.zoom), ("items", c.items), ("camera", c.camera), ("microphone", c.microphone), ("sound", c.sound)] {
+            for (n, row) in [("zoom", c.zoom), ("notes", c.notes), ("items", c.items), ("camera", c.camera), ("microphone", c.microphone), ("sound", c.sound)] {
                 texts.push((format!("text on {n}"), c.text, c.bar(row).0));
                 // An icon is no text: 3 is enough for it.
                 assert!(contrast(row, c.panel) >= 3.0, "{name}: the icon of {n} has {:.2}", contrast(row, c.panel));

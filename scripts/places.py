@@ -39,7 +39,7 @@ def read(file):
 def find(name, which="first"):
     for good in (lambda n: n == name, lambda n: n.startswith(name)):
         found = [c for c in all if good(c.name)]
-        found = [c for c in found if c.kind != "Label"] or found
+        found = [c for c in found if c.kind not in ("Label", "TextRun")] or found
         if found:
             found.sort(key=lambda c: c.x + c.y + (c.w + c.h) / 2)
             return found[-1 if which == "last" else 0]

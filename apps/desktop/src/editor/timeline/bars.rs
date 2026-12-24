@@ -3,6 +3,7 @@
 use super::super::camera;
 use super::super::chosen::Thing;
 use super::super::item;
+use super::super::note;
 use super::{Act, BAR, GAP, Lane, Now, Timeline, Track, clock, grips, id, snap, spans, times};
 use crate::icons::{Icon, icon};
 use crate::theme::{colors, medium, mix, named, pulled};
@@ -203,36 +204,39 @@ impl Timeline {
         act
     }
 
-    /// E9, E10. Highlights and masks. Two at the same time stand in two lines.
-    pub(super) fn items(&mut self, ui: &Ui, row: Rect, n: &Now) -> Option<Act> {
+    /// E9, E10, E18, E19. Highlights and masks, or texts and shapes. Two at the
+    /// same time stand in two lines.
+    pub(super) fn stack(&mut self, ui: &Ui, lane: Lane, row: Rect, n: &Now) -> Option<Act> {
         let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
         let whole = g.cuts.length();
-        let locked = g.locked(Lane::Items);
+        let locked = g.locked(lane);
+        let notes = lane == Lane::Notes;
+        let thing = if notes { Thing::Note } else { Thing::Item };
         let near = |t: i64| n.near(t, [g.now, whole].into_iter());
         let mut act = None;
         let mut busy = false;
-        for (i, place, line) in &g.items.shown {
+        for (i, place, line) in &(if notes { g.written } else { g.items }).shown {
             let top = row.top() + *line as f32 * (BAR + GAP);
             let b = Rect::from_x_y_ranges(s.x(place.start) + 0.5..=s.x(place.end) - 0.5, top..=top + BAR);
             if !b.intersects(ui.clip_rect()) {
                 continue;
             }
-            let (sign, name) = item::look(g.kinds[*i].kind);
-            let chosen = self.chosen.has(Thing::Item(*i));
+            let (sign, name) = if notes { note::look(&g.notes[*i]) } else { let l = item::look(g.kinds[*i].kind); (l.0, l.1.to_owned()) };
+            let chosen = self.chosen.has(thing(*i));
             let mut lit = chosen;
             if !self.scissors {
-                let r = ui.interact(b, id(("item", i)), if locked { Sense::hover() } else { Sense::click_and_drag() });
-                named(&r, &(w().item_say)(name, i + 1, &clock(place.start)), Some(chosen));
+                let r = ui.interact(b, id((lane, i)), if locked { Sense::hover() } else { Sense::click_and_drag() });
+                named(&r, &(w().item_say)(&name, i + 1, &clock(place.start)), Some(chosen));
                 lit |= !locked && (r.hovered() || r.dragged() || r.has_focus());
-                if r.clicked() && self.choose(ui, g, Thing::Item(*i)) {
+                if r.clicked() && self.choose(ui, g, thing(*i)) {
                     act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
                 }
                 let mut to = None;
                 if r.drag_started() {
-                    self.held_item = Some(place.clone());
+                    self.held_item = Some((lane, place.clone()));
                 }
                 busy |= r.dragged();
-                if let (Some(at), Some(was)) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held_item) {
+                if let (Some(at), Some((_, was))) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held_item) {
                     let (long, t) = (was.end - was.start, s.t(at.x));
                     // Either end can snap, the nearer one wins.
                     let by = [near(t).map(|v| v - t), near(t + long).map(|v| v - t - long)].into_iter().flatten().min_by_key(|v| v.abs()).unwrap_or(0);
@@ -249,15 +253,15 @@ impl Timeline {
                     if !grip.intersects(ui.clip_rect()) {
                         continue;
                     }
-                    let r = ui.interact(grip, id(("item end", i, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
-                    let name = if start { (w().item_start)(i + 1) } else { (w().item_end)(i + 1) };
+                    let r = ui.interact(grip, id((lane, i, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                    let name = match (notes, start) { (true, true) => w().note_start, (true, false) => w().note_end, (false, true) => w().item_start, (false, false) => w().item_end }(i + 1);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
                     lit |= r.hovered() || r.dragged();
                     if r.drag_started() {
-                        self.held_item = Some(place.clone());
+                        self.held_item = Some((lane, place.clone()));
                     }
                     busy |= r.dragged();
-                    if let (Some(at), Some(was)) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held_item) {
+                    if let (Some(at), Some((_, was))) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held_item) {
                         let t = s.t(at.x);
                         let t = near(t).unwrap_or(t);
                         let least = Item::LEAST.min(was.end - was.start);
@@ -265,17 +269,17 @@ impl Timeline {
                     }
                 }
                 if let Some(to) = to {
-                    self.chosen.set(Thing::Item(*i));
-                    act = Some(Act::Item(*i, to));
+                    self.chosen.set(thing(*i));
+                    act = Some(if notes { Act::Note(*i, to) } else { Act::Item(*i, to) });
                 }
             }
-            let ink = bar(p, b, c.items, State { chosen, lit, faint: g.rows.items.hidden });
+            let ink = bar(p, b, lane.color(), State { chosen, lit, faint: lane.of(&g.rows).hidden });
             if lit {
                 grips(p, b, 12.0, c.ink);
             }
-            label(p, b.intersect(ui.clip_rect()), if lit { 12.0 } else { 9.0 }, name, ink, |at, c| icon(p, sign, at, 14.0, c), 14.0);
+            label(p, b.intersect(ui.clip_rect()), if lit { 12.0 } else { 9.0 }, &name, ink, |at, c| icon(p, sign, at, 14.0, c), 14.0);
         }
-        if !busy {
+        if !busy && self.held_item.as_ref().is_some_and(|h| h.0 == lane) {
             self.held_item = None;
         }
         act

@@ -1,7 +1,7 @@
 //! What the tools do, and the keys for all of them. The buttons are in
 //! `buttons.rs`.
 
-use super::{Editor, Message, item};
+use super::{Editor, Message, item, note};
 use super::buttons::CLOSER;
 use super::camera::views;
 use super::chosen::{Chosen, Thing};
@@ -12,7 +12,8 @@ use crate::words::editor as w;
 use eframe::egui::{self, Event, Key, Modifiers, Popup};
 use std::mem::discriminant;
 use swoomo_motion::LEAD;
-use swoomo_project::{Cuts, Item, Kind, Marker, Row, ZoomPart};
+use swoomo_export::Added;
+use swoomo_project::{Cuts, Item, Kind, Marker, NoteKind, Row, ZoomPart};
 
 /// One picture, and one second.
 pub(super) const PICTURE: i64 = 16_666_667;
@@ -148,7 +149,7 @@ impl Editor {
         }
         let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
         let parts = if o.movie.has_camera() { &self.edit.camera.parts[..] } else { &[] };
-        let row = in_row(like, &o.cuts, &zooms, &self.items(), &self.edit.markers, parts);
+        let row = in_row(like, &o.cuts, &zooms, [&self.written(), &self.items()], &self.edit.markers, parts);
         self.timeline.chosen.clear();
         self.timeline.chosen.add(row.into_iter().map(|r| r.0));
     }
@@ -215,6 +216,7 @@ impl Editor {
         o.transport.pause();
         let place = item::new_place(kind, now.min(o.cuts.length()), o.cuts.length());
         let (start, end) = (o.cuts.recording(place.start), o.cuts.recording_end(place.end));
+        self.pen = None;
         self.edit.items.push(Item { start, end, kind, ..item::in_view(self.looks_at.unwrap_or(((0.5, 0.5), 1.0))) });
         self.timeline.leave();
         self.timeline.chosen.set(Thing::Item(self.edit.items.len() - 1));
@@ -222,6 +224,62 @@ impl Editor {
         if now < there {
             self.jump(there);
         }
+    }
+
+    /// E18, E19. Adds a text or a shape in the middle of what shows. `own` is a
+    /// picture that is in the project already.
+    pub(super) fn add_note(&mut self, kind: NoteKind, now: i64, own: Option<Added>) {
+        if self.locked(Lane::Notes) {
+            return;
+        }
+        let Some(o) = &mut self.open else { return };
+        if self.edit.rows.notes.hidden {
+            self.message = Some(Message::note((w().is_hidden)(Lane::Notes.name())));
+        }
+        o.transport.pause();
+        let place = item::new_place(Kind::Highlight, now.min(o.cuts.length()), o.cuts.length());
+        let (shape, canvas) = (o.movie.shape(None), o.movie.canvas(self.edit.crop));
+        let looks_at = self.looks_at.map_or((0.5, 0.5), |l| l.0);
+        let mut n = note::new(kind, self.held.as_ref(), looks_at, shape, canvas, &self.edit.notes);
+        (n.start, n.end) = (o.cuts.recording(place.start), o.cuts.recording_end(place.end));
+        if let Some(own) = own {
+            let field = if n.moves { shape } else { canvas };
+            let wide = n.height * own.shape * field.1 / field.0;
+            // A very wide one gets less high instead.
+            let by = (0.5 / wide).min(1.0);
+            (n.width, n.height, n.file, n.corners) = (wide * by, n.height * by, own.file, 0.0);
+        }
+        self.edit.notes.push(n);
+        o.panel.writing = kind == NoteKind::Text;
+        self.pen = None;
+        self.timeline.leave();
+        self.timeline.chosen.set(Thing::Note(self.edit.notes.len() - 1));
+        let there = item::arrives(Kind::Highlight, &place);
+        if now < there {
+            self.jump(there);
+        }
+    }
+
+    /// E19. From now on, the mouse draws on the picture, or not any more.
+    pub(super) fn draw(&mut self, on: bool) {
+        self.pen = None;
+        if !on || self.locked(Lane::Notes) {
+            return;
+        }
+        if self.edit.rows.notes.hidden {
+            self.message = Some(Message::note((w().is_hidden)(Lane::Notes.name())));
+        }
+        if let Some(o) = &self.open {
+            o.transport.pause();
+        }
+        self.timeline.scissors = false;
+        self.pen = Some(note::Pen::default());
+    }
+
+    /// The drawing that gets the next line of the pen, if there is one yet.
+    pub(super) fn drawing(&self) -> Option<usize> {
+        let Some(Thing::Note(i)) = self.timeline.chosen.only() else { return None };
+        self.edit.notes.get(i).filter(|n| n.kind == NoteKind::Drawing).map(|_| i)
     }
 
     /// Z3. A zoom gets other settings.
@@ -285,12 +343,13 @@ impl Editor {
         let Some(o) = &self.open else { return };
         o.transport.pause();
         self.timeline.leave();
+        self.pen = None;
         self.cropping = Some(Cropping::new(self.edit.crop));
     }
 
     /// Undo and redo.
     pub(super) fn step(&mut self, back: bool) {
-        let kinds = [Thing::Clip(0), Thing::Marker(0), Thing::Zoom(0), Thing::Part(0), Thing::Item(0)];
+        let kinds = [Thing::Clip(0), Thing::Marker(0), Thing::Zoom(0), Thing::Part(0), Thing::Item(0), Thing::Note(0)];
         let before = kinds.map(|k| self.many(k));
         if if back { self.history.undo(&mut self.edit) } else { self.history.redo(&mut self.edit) } {
             if let Some(cuts) = self.open.as_ref().map(|o| o.movie.cuts(&self.edit)) {
@@ -311,16 +370,17 @@ impl Editor {
             Thing::Zoom(_) => self.zooms().all.len(),
             Thing::Part(_) => self.edit.camera.parts.len(),
             Thing::Item(_) => self.edit.items.len(),
+            Thing::Note(_) => self.edit.notes.len(),
         }
     }
 
     /// Goes to the cut or marker before or after the white line.
     fn next_edge(&mut self, back: bool) {
-        let (zooms, items, Some(o)) = (self.zooms(), self.items(), &self.open) else { return };
+        let (zooms, items, written, Some(o)) = (self.zooms(), self.items(), self.written(), &self.open) else { return };
         let (now, c) = (o.transport.now(), &o.cuts);
         let all = (0..c.clips().len()).map(|i| c.place(i).end).chain([0]).chain(self.edit.markers.iter().filter_map(|m| c.video(m.t)));
         let parts = self.edit.camera.parts.iter().filter(|_| o.movie.has_camera()).filter_map(|v| c.video(v.start));
-        let all = all.chain(parts).chain(zooms.shown.iter().map(|z| z.1.start)).chain(items.shown.iter().map(|i| i.1.start));
+        let all = all.chain(parts).chain(zooms.shown.iter().map(|z| z.1.start)).chain(items.shown.iter().chain(&written.shown).map(|i| i.1.start));
         let to = if back { all.filter(|t| *t < now - 1_000_000).max() } else { all.filter(|t| *t > now + 1_000_000).min() };
         if let Some(t) = to {
             self.jump(t);
@@ -329,7 +389,7 @@ impl Editor {
 
     /// Whether something is in front of the editor, or takes the keys itself.
     pub(super) fn covered(&self, ctx: &egui::Context) -> bool {
-        self.export.is_open() || self.deleting || self.help || self.settings_window.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
+        self.export.is_open() || self.own.is_open() || self.deleting || self.help || self.settings_window.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
     }
 
     /// On a busy computer several keys can come at once. They count one by one,
@@ -428,6 +488,11 @@ impl Editor {
         if pressed(Key::Z) {
             self.add_zoom(now, LEAD);
         }
+        if pressed(Key::T) {
+            self.add_note(NoteKind::Text, now, None);
+            // The next letter belongs into the text already.
+            return;
+        }
         for (key, kind) in [(Key::H, Kind::Highlight), (Key::B, Kind::Blur)] {
             if pressed(key) {
                 self.add_item(kind, now);
@@ -446,7 +511,8 @@ impl Editor {
                 self.other_speed(faster);
             }
         }
-        if pressed(Key::Escape) {
+        // In a text field, it only ends the typing.
+        if pressed(Key::Escape) && !self.typing && self.pen.take().is_none() {
             self.timeline.leave();
         }
     }

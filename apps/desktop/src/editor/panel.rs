@@ -36,7 +36,7 @@ const BACKGROUNDS: [Pair; 12] = [
 const CURSORS: [CursorStyle; 6] = [CursorStyle::Pop, CursorStyle::Comic, CursorStyle::Classic, CursorStyle::Dark, CursorStyle::Light, CursorStyle::Recorded];
 
 /// For click effects and covers. The first one is this app's own.
-const COLORS: [Color; 7] = [[255, 122, 69], [255, 205, 60], [70, 200, 120], [70, 140, 255], [235, 80, 150], [255, 255, 255], [20, 22, 28]];
+pub(super) const COLORS: [Color; 7] = [[255, 122, 69], [255, 205, 60], [70, 200, 120], [70, 140, 255], [235, 80, 150], [255, 255, 255], [20, 22, 28]];
 
 /// The height of the line at the top.
 const HEAD: f32 = 46.0;
@@ -51,6 +51,8 @@ pub enum Ask {
     /// Cut at this moment of the recording.
     Cut(i64),
     CutAtMarkers,
+    /// E19. Start or stop drawing with the mouse.
+    Draw(bool),
     /// Z3. This zoom gets these settings.
     Zoom(usize, ZoomPart),
 }
@@ -62,6 +64,10 @@ pub struct Panel {
     rest: f32,
     /// The marker whose name gets the keyboard.
     pub(super) naming: Option<usize>,
+    /// E18. The words of the chosen text get the keyboard, all of them chosen.
+    pub(super) writing: bool,
+    /// What was typed to find a font.
+    pub(super) wanted_font: String,
     /// Whether clicks could be recorded.
     clicks: bool,
     swatches: Vec<TextureHandle>,
@@ -130,7 +136,7 @@ pub(super) fn body<R>(ui: &mut Ui, what: impl Hash + Debug, add: impl FnOnce(&mu
 }
 
 /// Places for `count` things, `row` of them side by side.
-fn tiles(ui: &mut Ui, count: usize, row: usize, height: f32, mut each: impl FnMut(&mut Ui, usize, Rect, Response)) {
+pub(super) fn tiles(ui: &mut Ui, count: usize, row: usize, height: f32, mut each: impl FnMut(&mut Ui, usize, Rect, Response)) {
     const GAP: f32 = 7.0;
     let width = (ui.available_width() - GAP * (row - 1) as f32) / row as f32;
     let lines = count.div_ceil(row);
@@ -185,7 +191,7 @@ impl Panel {
             let all = [Shape::Arrow, Shape::Text, Shape::Hand].into_iter();
             all.filter_map(|s| draw(s, *style, FINE * 0.85, 0)).map(|d| texture(d.width, d.height, &d.rgba, FINE)).collect()
         });
-        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, clicks: movie.has_clicks(), swatches: swatches.collect(), pointers: pointers.collect() }
+        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, writing: false, wanted_font: String::new(), clicks: movie.has_clicks(), swatches: swatches.collect(), pointers: pointers.collect() }
     }
 
     /// The next picture puts the keyboard into this marker's name.
@@ -328,12 +334,12 @@ impl Panel {
 }
 
 /// Colours to choose from. `name` is what each one is called.
-pub(super) fn swatches(ui: &mut Ui, color: &mut Color, name: fn(usize) -> String) {
+pub(super) fn swatches(ui: &mut Ui, color: &mut Color, all: &[Color; 7], name: fn(usize) -> String) {
     // The last one is for any other colour.
-    tiles(ui, COLORS.len() + 1, COLORS.len() + 1, 27.0, |ui, i, r, b| {
+    tiles(ui, all.len() + 1, all.len() + 1, 27.0, |ui, i, r, b| {
         let now = *color;
-        let (own, this) = (i == COLORS.len(), COLORS.get(i).copied().unwrap_or(now));
-        let on = this == now && (!own || !COLORS.contains(&now));
+        let (own, this) = (i == all.len(), all.get(i).copied().unwrap_or(now));
+        let on = this == now && (!own || !all.contains(&now));
         let ground = if own && !on { colors().raised } else { Color32::from_rgb(this[0], this[1], this[2]) };
         ui.painter().circle(r.center(), 10.0, ground, Stroke::new(1.0, Color32::from_rgba_unmultiplied(127, 130, 150, 100)));
         if own && !on {
@@ -364,7 +370,7 @@ pub(super) fn swatches(ui: &mut Ui, color: &mut Color, name: fn(usize) -> String
 fn clicks(ui: &mut Ui, edit: &mut Edit) {
     segments(ui, &mut edit.click.kind, &[(Effect::None, w().off), (Effect::Circle, w().circle), (Effect::Ripple, w().ripple), (Effect::Rings, w().rings)]);
     if edit.click.kind != Effect::None {
-        swatches(ui, &mut edit.click.color, w().click_colour);
+        swatches(ui, &mut edit.click.color, &COLORS, w().click_colour);
         slider(ui, w().size, &mut edit.click.size, 0.5..=2.5, TIMES, None);
     }
     ui.add_enabled_ui(edit.cursor_style != CursorStyle::Recorded, |ui| switch(ui, &mut edit.click_dip, w().click_dip));

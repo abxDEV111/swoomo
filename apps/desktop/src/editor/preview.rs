@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use swoomo_export::{Ground, Held, Look, Movie, Shot, Small};
 use swoomo_project::{Edit, Project};
-use swoomo_render::{Cpu, Format, Gpu, Scene};
+use swoomo_render::{Area, Cpu, Format, Gpu, Scene};
 
 /// The processor draws smaller pictures, to keep up.
 const CPU_WIDTH: u32 = 960;
@@ -53,6 +53,8 @@ pub struct Drawn {
     pub ground: Option<Ground>,
     /// E9, E10. For choosing the places of highlights and masks.
     pub held: Option<Held>,
+    /// E18, E19. Where the texts and shapes stand that are there now.
+    pub notes: Vec<(usize, Area)>,
     /// Z2. The middle of what shows, and how close the zoom is.
     pub looks_at: ((f32, f32), f32),
 }
@@ -273,13 +275,13 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
         };
         let small = look.small_box(want.t).map(|a| egui::Rect::from_min_size(egui::pos2(a.x, a.y), egui::vec2(a.width, a.height)));
         let ground = look.zooms().is_empty().then(|| look.ground(want.t)).flatten();
-        let held = if want.edit.items.is_empty() { None } else { look.held(want.t) };
+        let (held, notes) = (look.held(want.t), if want.edit.notes.is_empty() { vec![] } else { look.notes(want.t) });
         (fresh, film_fresh) = (false, film_fresh && film.is_none());
         number += 1;
         if let (Some(j), Some(asked)) = (&mut jump, asked) {
             j.shown(want.t, asked, from_copy, there);
         }
-        lock(&shared.0).picture = Some(Drawn { number, t: want.t, picture, small, ground, held, looks_at: look.looks_at(want.t) });
+        lock(&shared.0).picture = Some(Drawn { number, t: want.t, picture, small, ground, held, notes, looks_at: look.looks_at(want.t) });
         ctx.request_repaint();
     }
 }

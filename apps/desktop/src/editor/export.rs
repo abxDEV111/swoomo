@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_export::{Estimate, Movie, Quality, Settings, estimate, export};
+use swoomo_export::{Estimate, Missing, Movie, Quality, Settings, estimate, export};
 use swoomo_project::{Edit, Project};
 
 struct Running {
@@ -43,6 +43,8 @@ pub struct Export {
     guess: Option<Guess>,
     /// Samples begin once the choices have been left alone for a moment.
     changed: Option<Instant>,
+    /// E18. What this computer does not have for the texts and pictures.
+    missing: Vec<Missing>,
 }
 
 impl Drop for Export {
@@ -72,8 +74,9 @@ pub fn time_text(seconds: f64) -> String {
 }
 
 impl Export {
-    pub fn open(&mut self) {
+    pub fn open(&mut self, movie: &Movie, edit: &Edit) {
         if matches!(self.stage, Stage::Closed) {
+            self.missing = movie.notes().missing(edit);
             self.stage = Stage::Choosing;
             self.changed = Some(Instant::now());
         }
@@ -150,6 +153,8 @@ impl Export {
         let room = ctx.content_rect().height() - 80.0;
         let modal = egui::Modal::new(egui::Id::unique("export")).frame(sheet(ctx)).show(ctx, |ui| {
             ui.set_width(400.0);
+            // A dialog keeps the height it had, and would never grow again.
+            ui.set_max_height(room);
             ui.spacing_mut().item_spacing.y = 10.0;
             ScrollArea::vertical().max_height(room).show(ui, |ui| match &self.stage {
                 Stage::Closed => {}
@@ -220,6 +225,14 @@ impl Export {
                 icon(ui.painter(), Icon::EyeOff, r.center(), 16.0, colors().yellow);
                 ui.add(egui::Label::new(RichText::new(say(&crate::words::list(hidden, w().and))).size(12.0).color(colors().yellow)).wrap());
             });
+        }
+        for m in &self.missing {
+            let text = match m {
+                Missing::Font(name) => (w().export_font)(name),
+                Missing::Letters(words) => (w().export_letters)(&words.chars().take(40).collect::<String>()),
+                Missing::Picture(_) => w().export_picture.into(),
+            };
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colors().yellow)).wrap());
         }
         if edit.rows.items.hidden && edit.items.iter().any(|i| i.kind.hides()) {
             ui.label(RichText::new(w().uncovered).size(12.0).color(colors().red));

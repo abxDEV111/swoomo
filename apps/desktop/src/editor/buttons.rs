@@ -1,17 +1,17 @@
 //! U1, U4. The row at the top of the window, and the row of tools above the
 //! timeline. In a small window, what has no room is in a menu.
 
-use super::{Editor, Message, item};
+use super::{Editor, Message, item, note};
 use super::timeline::{Lane, clock};
 use super::tools::{PICTURE, SECOND};
 use crate::icons::{Icon, icon};
 use crate::logo;
-use crate::theme::{button, colors, cut_off, digits, dim, divider, entry, focus_ring, icon_button, medium, named, primary, rail, repeats, small_button, strong, tool};
+use crate::theme::{TOOL_SPARE, button, colors, cut_off, digits, dim, divider, entry, focus_ring, icon_button, medium, named, primary, rail, repeats, small_button, strong, tool};
 use crate::words::editor as w;
 use eframe::egui::{self, Align, Layout, Popup, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use std::time::Duration;
 use swoomo_motion::LEAD;
-use swoomo_project::Kind;
+use swoomo_project::{Kind, NoteKind};
 
 /// Between two buttons.
 const GAP: f32 = 2.0;
@@ -28,6 +28,8 @@ enum Tool {
     Scissors,
     Delete,
     Zoom,
+    Text,
+    Shapes,
     Highlight,
     Blur,
     Marker,
@@ -35,7 +37,7 @@ enum Tool {
 }
 
 /// In groups, with a line between them. The last ones go into the menu first.
-const TOOLS: [(Tool, u8); 8] = [(Tool::Cut, 0), (Tool::Scissors, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Highlight, 1), (Tool::Blur, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
+const TOOLS: [(Tool, u8); 10] = [(Tool::Cut, 0), (Tool::Scissors, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Text, 1), (Tool::Shapes, 1), (Tool::Highlight, 1), (Tool::Blur, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
 
 impl Tool {
     fn look(self) -> (Icon, &'static str) {
@@ -44,6 +46,8 @@ impl Tool {
             Self::Scissors => (Icon::Scissors, w().scissors),
             Self::Delete => (Icon::Bin, w().delete),
             Self::Zoom => (Icon::Zoom, w().zoom),
+            Self::Text => (Icon::Text, w().text),
+            Self::Shapes => (Icon::Shapes, w().shapes),
             Self::Highlight => item::look(Kind::Highlight),
             Self::Blur => item::look(Kind::Blur),
             Self::Marker => (Icon::Flag, w().marker),
@@ -202,11 +206,11 @@ impl Editor {
             }
             logo::show(ui, 24.0, None);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled_ui(self.open.is_some() && self.cropping.is_none(), |ui| primary(ui, w().export)).inner.clicked() {
-                    if let Some(o) = &self.open {
-                        o.transport.pause();
-                    }
-                    self.export.open();
+                if ui.add_enabled_ui(self.open.is_some() && self.cropping.is_none(), |ui| primary(ui, w().export)).inner.clicked()
+                    && let Some(o) = &self.open
+                {
+                    o.transport.pause();
+                    self.export.open(&o.movie, &self.edit);
                 }
                 if !tiny && button(ui, w().new_recording).clicked() {
                     self.new_recording();
@@ -254,6 +258,8 @@ impl Editor {
             Tool::Scissors => (w().scissors_hint, self.timeline.scissors, ready),
             Tool::Delete => (w().delete_hint, false, ready && self.open.as_ref().is_some_and(|o| self.meant().can_go(&self.edit, &o.cuts))),
             Tool::Zoom => (w().zoom_hint, false, ready),
+            Tool::Text => (w().text_hint, false, ready),
+            Tool::Shapes => (w().shapes_hint, self.pen.is_some(), ready),
             Tool::Highlight => (w().highlight_hint, false, ready),
             Tool::Blur => (w().blur_hint, false, ready),
             Tool::Marker => (w().marker_hint, false, ready),
@@ -267,11 +273,35 @@ impl Editor {
             Tool::Scissors => self.timeline.scissors = !self.timeline.scissors,
             Tool::Delete => self.delete_chosen(),
             Tool::Zoom => self.add_zoom(now, LEAD),
+            Tool::Text => self.add_note(NoteKind::Text, now, None),
+            // It opens its menu.
+            Tool::Shapes => {}
             Tool::Highlight => self.add_item(Kind::Highlight, now),
             Tool::Blur => self.add_item(Kind::Blur, now),
             Tool::Marker => self.marker(true),
             Tool::Crop => self.crop(),
         }
+    }
+
+    /// E19. All shapes, one's own pictures and free drawing.
+    fn shapes(&mut self, ui: &mut Ui, now: i64, ready: bool) {
+        ui.add_enabled_ui(ready, |ui| {
+            for (kind, (i, text)) in note::SHAPES.map(|k| (k, note::kind(k))) {
+                if entry(ui, i, text, colors().text).clicked() {
+                    self.add_note(kind, now, None);
+                }
+            }
+            if entry(ui, Icon::Picture, w().add_picture, colors().text).clicked()
+                && let Some(o) = &self.open
+            {
+                o.transport.pause();
+                self.own.choose(&o.movie, ui.ctx());
+            }
+            if entry(ui, Icon::Pen, w().free_drawing, if self.pen.is_some() { colors().on_lit } else { colors().text }).clicked() {
+                self.timeline.chosen.clear();
+                self.draw(self.pen.is_none());
+            }
+        });
     }
 
     /// The row of tools. `names` is whether the window is wide enough for them.
@@ -295,17 +325,25 @@ impl Editor {
 
             const SLIDER: f32 = 96.0;
             const BUTTONS: f32 = 3.0 * (32.0 + GAP);
-            let long = |t: Tool| ui.painter().layout_no_wrap(t.look().1.into(), medium(12.5), colors().text).size().x + 42.0;
+            let long = |t: Tool| ui.painter().layout_no_wrap(t.look().1.into(), medium(12.5), colors().text).size().x;
             let room = ui.available_width() - BUTTONS - 8.0;
-            let names = names && width_of(TOOLS.len(), long) <= room - SLIDER;
-            let slides = names || width_of(TOOLS.len(), |_| TOOL) <= room - SLIDER;
-            let count = if names || slides { TOOLS.len() } else { that_fit(room) };
+            // A little closer together, before the names have to go.
+            let names = [TOOL_SPARE, TOOL_SPARE - 8.0].into_iter().find(|s| names && width_of(TOOLS.len(), |t| long(t) + s) <= room - SLIDER);
+            let slides = names.is_some() || width_of(TOOLS.len(), |_| TOOL) <= room - SLIDER;
+            let count = if slides { TOOLS.len() } else { that_fit(room) };
             for (i, (t, group)) in TOOLS.iter().enumerate().take(count) {
                 if i > 0 && TOOLS[i - 1].1 != *group {
                     divider(ui);
                 }
                 let ((i, text), (hint, on, ready)) = (t.look(), self.state(*t));
-                if ui.add_enabled_ui(ready, |ui| tool(ui, i, text, hint, on, names)).inner.clicked() {
+                let b = ui.add_enabled_ui(ready, |ui| tool(ui, i, text, hint, on, names)).inner;
+                if *t == Tool::Shapes {
+                    Popup::menu(&b).gap(6.0).show(|ui| {
+                        ui.set_min_width(170.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        self.shapes(ui, now, ready);
+                    });
+                } else if b.clicked() {
                     self.work(*t, now);
                 }
             }
@@ -316,6 +354,11 @@ impl Editor {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (t, _) in &TOOLS[count..] {
                         let ((i, text), (_, on, ready)) = (t.look(), self.state(*t));
+                        // A menu in a menu would only be in the way.
+                        if *t == Tool::Shapes {
+                            self.shapes(ui, now, ready);
+                            continue;
+                        }
                         let color = if on { colors().on_lit } else { colors().text };
                         if ui.add_enabled_ui(ready, |ui| entry(ui, i, text, color)).inner.clicked() {
                             self.work(*t, now);

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use swoomo_media::{Frame, Image, Yuv, bgrx_to_yuv};
-use swoomo_render::{Area, CameraAt, Cpu, CursorAt, CursorImage, Format, Gpu, Light, Ring, Scene, Shadow};
+use swoomo_render::{Area, CameraAt, Cpu, CursorAt, CursorImage, Format, Gpu, Light, NoteAt, NoteImage, Ring, Scene, Shadow};
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -44,6 +44,7 @@ fn scene() -> Scene {
         lights: vec![],
         rings: vec![],
         cursor: Some(at_rest(300.3, 170.8, 1.0)),
+        notes: vec![],
         camera: None,
     }
 }
@@ -62,6 +63,17 @@ fn small() -> CameraAt {
         mirror: false,
         alpha: 1.0,
     }
+}
+
+/// A picture with hard and soft edges, `wide` pixels wide and half as high.
+fn note(wide: u32) -> NoteAt {
+    let rgba = (0..wide * (wide / 2)).flat_map(|i| {
+        let (x, y) = (i % wide, i / wide);
+        let a = if (x / 5 + y / 7) % 3 == 0 { 0 } else if x % 11 == 0 { 120 } else { 255u32 };
+        [a, x * a / wide, if y % 9 == 0 { a } else { 0 }, a].map(|v| v as u8)
+    });
+    let image = Arc::new(NoteImage { width: wide, height: wide / 2, rgba: rgba.collect() });
+    NoteAt { image, area: Area::new(250.0, 140.0, wide as f32, (wide / 2) as f32), alpha: 1.0, above: false, clip: None }
 }
 
 fn film<'a>(s: &Scene, face: &'a Image) -> swoomo_render::FilmOf<'a> {
@@ -142,6 +154,20 @@ fn both_ways_of_drawing_match() {
         ("past the edge", CameraAt { area: Area::new(-40.0, 300.0, 130.0, 130.0), ..small() }),
     ] {
         cases.push((name, Scene { camera: Some(c), view: zoomed(200.0, 80.0, 1.6), ..scene() }));
+    }
+    // E18, E19. In its own size, between pixels, larger, much smaller, fading,
+    // cut off, past the edge, and above the camera.
+    let at = |x, y, by: f32| NoteAt { area: Area::new(x, y, 120.0 * by, 60.0 * by), ..note(120) };
+    let clip = Some((Area::new(270.5, 120.0, 50.0, 300.0), 12.0));
+    for (name, notes) in [
+        ("text", vec![note(120)]),
+        ("text between pixels", vec![at(250.37, 140.81, 1.0)]),
+        ("large and small texts", vec![at(20.2, 11.0, 2.7), at(300.3, 170.0, 0.55), at(100.0, 300.0, 0.13)]),
+        ("texts one over the other", vec![note(120), NoteAt { alpha: 0.4, ..at(270.0, 150.5, 1.3) }, NoteAt { clip, ..at(260.0, 200.5, 0.9) }]),
+        ("texts at the edges", vec![at(-60.0, -20.0, 1.0), NoteAt { above: true, ..at(560.0, 320.0, 1.5) }, at(700.0, 20.0, 1.0)]),
+    ] {
+        let rings = vec![ring(30.0, 60.0, 0.3), ring(24.0, 3.5, 0.9)];
+        cases.push((name, Scene { notes, rings, camera: Some(small()), view: zoomed(20.0, 10.0, 1.2), ..scene() }));
     }
     let mut gpu = match Gpu::new(W, H, Format::Bgrx, cursors()) {
         Ok(g) => g,
@@ -259,6 +285,26 @@ fn e10_the_light_leaves_its_part_as_it_is_and_only_darkens_the_recording() {
 }
 
 #[test]
+fn e18_a_text_at_rest_is_copied_exactly_and_lies_in_the_right_layer() {
+    let grey = Image { data: [100, 100, 100, 0].repeat(800 * 450), width: 800, height: 450 };
+    let solid = |color: [u8; 4], x: f32, above| NoteAt { image: Arc::new(NoteImage { width: 40, height: 40, rgba: color.repeat(1600) }), area: Area::new(x, 150.0, 40.0, 40.0), alpha: 1.0, above, clip: None };
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    // A click lies above the first one and below the second.
+    let ring = Ring { x: 220.0, y: 170.0, radius: 10.0, width: 20.0, color: [1.0; 3], alpha: 1.0 };
+    let s = Scene { cursor: None, rings: vec![ring, Ring { x: 320.0, ..ring }], notes: vec![solid(blue, 300.0, true), solid(red, 200.0, false)], ..scene() };
+    let (plain, out) = (cpu(&Scene { notes: vec![], ..s.clone() }, &grey), cpu(&s, &grey));
+    assert_eq!([at(&out, 200, 150), at(&out, 239, 189), at(&out, 220, 170)], [[255, 0, 0], [255, 0, 0], [255; 3]]);
+    assert_eq!([at(&out, 300, 150), at(&out, 339, 189), at(&out, 320, 170)], [[0, 0, 255]; 3]);
+    for (x, y) in [(199, 160), (240, 160), (220, 149), (220, 190)] {
+        assert_eq!(at(&out, x, y), at(&plain, x, y));
+    }
+    // Scaled down, nothing is lost: half of it is half as bright.
+    let half = NoteAt { image: Arc::new(NoteImage { width: 40, height: 40, rgba: (0..1600).flat_map(|i| if i % 2 == 0 { [255; 4] } else { [0; 4] }).collect() }), area: Area::new(200.0, 150.0, 20.0, 20.0), ..solid(red, 0.0, false) };
+    let out = cpu(&Scene { cursor: None, notes: vec![half], ..scene() }, &grey);
+    assert_eq!(at(&out, 210, 160), [178; 3]);
+}
+
+#[test]
 fn impossible_scenes_are_refused() {
     let r = Frame::Bgrx(recording(800, 450));
     let mut c = Cpu::new(W, H, Format::Bgrx, cursors()).unwrap();
@@ -266,6 +312,8 @@ fn impossible_scenes_are_refused() {
         Scene { view: Area::new(0.0, 0.0, 0.0, 10.0), ..scene() },
         Scene { card: Area::new(f32::NAN, 0.0, 10.0, 10.0), ..scene() },
         Scene { lights: vec![Light { area: Area::new(0.0, f32::NAN, 5.0, 5.0), corner: 0.0, soft: 0.0, part: 1.0, edge: (0.0, 0.0) }], ..scene() },
+        Scene { notes: vec![NoteAt { area: Area::new(0.0, 0.0, f32::NAN, 5.0), ..note(20) }], ..scene() },
+        Scene { notes: vec![NoteAt { image: Arc::new(NoteImage { width: 9, height: 9, rgba: vec![0; 7] }), ..note(20) }], ..scene() },
         Scene { cursor: Some(CursorAt { image: 5, ..at_rest(0.0, 0.0, 1.0) }), ..scene() },
     ];
     for s in bad {
@@ -293,7 +341,7 @@ fn the_window_shows_what_is_exported() {
     let mut g = Gpu::with(device.clone(), queue.clone(), "test".into(), W, H, Format::Bgrx, Arc::default()).unwrap();
     // As when another cursor style is chosen.
     g.set_cursors(cursors());
-    let (frame, s, face) = (Frame::Yuv(to_yuv(&recording(800, 450))), Scene { camera: Some(small()), ..scene() }, recording(320, 180));
+    let (frame, s, face) = (Frame::Yuv(to_yuv(&recording(800, 450))), Scene { camera: Some(small()), notes: vec![note(200), NoteAt { above: true, ..note(100) }], ..scene() }, recording(320, 180));
     let screen = g.screen();
     g.show(&s, &frame, true, Some((&face, true)), &screen.create_view(&Default::default())).unwrap();
     let mut exported = Image { data: vec![], width: W, height: H };

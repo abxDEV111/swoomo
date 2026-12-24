@@ -8,6 +8,7 @@
 mod cpu;
 mod film;
 mod gpu;
+mod notes;
 mod taps;
 
 pub use cpu::Cpu;
@@ -68,7 +69,9 @@ pub struct Scene {
     /// Around clicks, below the pointer. At most `MOST_RINGS` are drawn.
     pub rings: Vec<Ring>,
     pub cursor: Option<CursorAt>,
-    /// L6. Above everything else. Zooms do not move it.
+    /// E18, E19. Texts and shapes, over the recording and below the clicks.
+    pub notes: Vec<NoteAt>,
+    /// L6. Above everything but the notes that say so. Zooms do not move it.
     pub camera: Option<CameraAt>,
 }
 
@@ -92,6 +95,43 @@ impl CameraAt {
     /// How many rows of the whole camera picture can be seen at this size.
     pub fn rows(&self) -> u32 {
         (self.area.height / self.source.height.max(0.01)).ceil() as u32
+    }
+}
+
+/// E18, E19. A finished picture of a text or a shape, and where it goes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteAt {
+    pub image: Arc<NoteImage>,
+    /// Its place in the output, in pixels. Zooms are in it already.
+    pub area: Area,
+    /// 0.0 to 1.0.
+    pub alpha: f32,
+    /// Over everything else, also over the camera.
+    pub above: bool,
+    /// It only shows in here: a place in the output, with round corners.
+    pub clip: Option<(Area, f32)>,
+}
+
+/// Colours are multiplied by alpha.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl NoteImage {
+    /// Half as large, for cards that cannot take more.
+    fn half(&self) -> Self {
+        let (width, height) = (self.width.div_ceil(2), self.height.div_ceil(2));
+        let from = self.rgba.as_chunks::<4>().0;
+        let at = |x: u32, y: u32| from[(y.min(self.height - 1) * self.width + x.min(self.width - 1)) as usize];
+        let mean = |x: u32, y: u32| {
+            let four = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
+            std::array::from_fn::<u8, 4, _>(|c| ((four.iter().map(|p| u16::from(p[c])).sum::<u16>() + 2) / 4) as u8)
+        };
+        let rgba = (0..height).flat_map(|y| (0..width).flat_map(move |x| mean(2 * x, 2 * y))).collect();
+        Self { width, height, rgba }
     }
 }
 
@@ -267,6 +307,12 @@ fn check(scene: &Scene, recording: &Frame, cursors: usize) -> anyhow::Result<()>
     ensure!(scene.cursor.is_none_or(|c| c.image < cursors && c.scale > 0.0 && c.trail.0.is_finite() && c.trail.1.is_finite()), "unknown cursor image");
     let fine = |l: &Light| l.area.is_valid() && [l.corner, l.soft, l.part, l.edge.0, l.edge.1].iter().all(|v| v.is_finite());
     ensure!(scene.dim.is_finite() && scene.lights.iter().all(fine), "a highlight has no place");
+    for n in &scene.notes {
+        let i = &n.image;
+        let clip = n.clip.is_none_or(|(a, corner)| a.is_valid() && corner.is_finite());
+        ensure!(n.area.is_valid() && n.alpha.is_finite() && clip, "a text or a shape has no place");
+        ensure!(i.width > 0 && i.height > 0 && i.rgba.len() == i.width as usize * i.height as usize * 4, "a text or a shape has no picture");
+    }
     if let Some(c) = &scene.camera {
         let inside = c.source.x >= 0.0 && c.source.y >= 0.0 && c.source.x + c.source.width <= 1.001 && c.source.y + c.source.height <= 1.001;
         ensure!(c.area.is_valid() && c.source.is_valid() && inside && c.corner.is_finite() && c.alpha.is_finite(), "the camera has no place");

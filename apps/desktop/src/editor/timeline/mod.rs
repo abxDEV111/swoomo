@@ -21,7 +21,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
 use swoomo_export::Wave;
-use swoomo_project::{CameraPart, Cuts, Item, Marker, Row, Rows, ZoomPart};
+use swoomo_project::{CameraPart, Cuts, Item, Marker, Note, Row, Rows, ZoomPart};
 
 const RULER: f32 = 26.0;
 /// A row with bars, or one line of it.
@@ -46,6 +46,8 @@ pub enum Lane {
     #[default]
     Video,
     Zoom,
+    /// Texts and shapes.
+    Notes,
     /// Highlights and masks.
     Items,
     Camera,
@@ -58,6 +60,7 @@ impl Lane {
         match self {
             Self::Video => w().row_video,
             Self::Zoom => w().row_zoom,
+            Self::Notes => w().row_notes,
             Self::Items => w().row_items,
             Self::Camera => w().row_camera,
             Self::Microphone => w().row_microphone,
@@ -69,6 +72,7 @@ impl Lane {
         match self {
             Self::Video => Icon::Video,
             Self::Zoom => Icon::Zoom,
+            Self::Notes => Icon::Text,
             Self::Items => Icon::Light,
             Self::Camera => Icon::Camera,
             Self::Microphone => Icon::Microphone,
@@ -80,6 +84,7 @@ impl Lane {
         match self {
             Self::Video => colors().text,
             Self::Zoom => colors().zoom,
+            Self::Notes => colors().notes,
             Self::Items => colors().items,
             Self::Camera => colors().camera,
             Self::Microphone => colors().microphone,
@@ -95,6 +100,7 @@ impl Lane {
         match self {
             Self::Video => rows.video,
             Self::Zoom => rows.zoom,
+            Self::Notes => rows.notes,
             Self::Items => rows.items,
             Self::Camera => rows.camera,
             Self::Microphone => rows.microphone,
@@ -106,6 +112,7 @@ impl Lane {
         match self {
             Self::Video => &mut rows.video,
             Self::Zoom => &mut rows.zoom,
+            Self::Notes => &mut rows.notes,
             Self::Items => &mut rows.items,
             Self::Camera => &mut rows.camera,
             Self::Microphone => &mut rows.microphone,
@@ -113,30 +120,34 @@ impl Lane {
         }
     }
 
-    /// `lines` is how many the highlights and masks need.
-    fn height(self, video: f32, lines: usize) -> f32 {
+    fn height(self, video: f32, lines: Lines) -> f32 {
+        let all = |lines: usize| lines.max(1) as f32 * (BAR + GAP) - GAP;
         match self {
             Self::Video => video,
             Self::Zoom | Self::Camera => BAR,
-            Self::Items => lines.max(1) as f32 * (BAR + GAP) - GAP,
+            Self::Notes => all(lines.0),
+            Self::Items => all(lines.1),
             Self::Microphone | Self::Sound => 30.0,
         }
     }
 }
 
+/// How many lines the texts and shapes need, and the highlights and masks.
+pub type Lines = (usize, usize);
+
 /// The rows that there is something for. The zooms always have one, because
 /// zooms can be added there.
-pub fn lanes(items: bool, camera: bool, microphone: bool, sound: bool) -> Vec<Lane> {
-    let all = [(Lane::Video, true), (Lane::Zoom, true), (Lane::Items, items), (Lane::Camera, camera), (Lane::Microphone, microphone), (Lane::Sound, sound)];
+pub fn lanes(notes: bool, items: bool, camera: bool, microphone: bool, sound: bool) -> Vec<Lane> {
+    let all = [(Lane::Video, true), (Lane::Zoom, true), (Lane::Notes, notes), (Lane::Items, items), (Lane::Camera, camera), (Lane::Microphone, microphone), (Lane::Sound, sound)];
     all.into_iter().filter(|l| l.1).map(|l| l.0).collect()
 }
 
-fn rows_height(lanes: &[Lane], video: f32, lines: usize) -> f32 {
+fn rows_height(lanes: &[Lane], video: f32, lines: Lines) -> f32 {
     lanes.iter().map(|l| l.height(video, lines) + GAP).sum()
 }
 
 /// How high the whole timeline is: at least, usually, and at most.
-pub fn heights(lanes: &[Lane], lines: usize, small: bool) -> [f32; 3] {
+pub fn heights(lanes: &[Lane], lines: Lines, small: bool) -> [f32; 3] {
     let own = VIDEO[usize::from(!small)];
     let all = |video: f32| RULER + rows_height(lanes, video, lines) + FOOT;
     [RULER + own + GAP + BAR + FOOT, all(own), all(VIDEO[2])]
@@ -162,6 +173,8 @@ pub enum Act {
     Zooms(Vec<ZoomPart>, Option<usize>),
     /// E9, E10. This highlight or mask shows from when to when in the video.
     Item(usize, Range<i64>),
+    /// E18, E19. The same for a text or a shape.
+    Note(usize, Range<i64>),
     /// U1. The eye or the lock of a row was clicked.
     Row(Lane, Row),
     /// Z1. All automatic zooms away, or back.
@@ -182,6 +195,9 @@ pub struct Given<'a> {
     pub items: &'a Items,
     /// And what they are.
     pub kinds: &'a [Item],
+    /// E18, E19. Where the texts and shapes are, and what they are.
+    pub written: &'a Items,
+    pub notes: &'a [Note],
     /// In recording time.
     pub clicks: &'a [i64],
     pub markers: &'a [Marker],
@@ -203,6 +219,15 @@ pub struct Given<'a> {
 }
 
 impl Given<'_> {
+    fn lines(&self) -> Lines {
+        (self.written.lines, self.items.lines)
+    }
+
+    /// Everything in the row of `like`, see `in_row`.
+    fn row(&self, like: Thing) -> Vec<(Thing, Range<i64>)> {
+        in_row(like, self.cuts, self.zooms, [self.written, self.items], self.markers, self.parts())
+    }
+
     fn parts(&self) -> &[CameraPart] {
         self.camera.as_ref().map_or(&[], |c| c.parts)
     }
@@ -235,17 +260,19 @@ fn spans(parts: &[CameraPart], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
 
 /// E17. Everything in the row of `like` that shows, in order, and from when to
 /// when. `parts` is empty without a camera.
-pub fn in_row(like: Thing, cuts: &Cuts, zooms: &Zooms, items: &Items, markers: &[Marker], parts: &[CameraPart]) -> Vec<(Thing, Range<i64>)> {
+pub fn in_row(like: Thing, cuts: &Cuts, zooms: &Zooms, [notes, items]: [&Items; 2], markers: &[Marker], parts: &[CameraPart]) -> Vec<(Thing, Range<i64>)> {
+    let all = |of: &Items, thing: fn(usize) -> Thing| {
+        let mut all: Vec<_> = of.shown.iter().map(|(i, r, _)| (thing(*i), r.clone())).collect();
+        all.sort_by_key(|i| i.1.start);
+        all
+    };
     match like {
         Thing::Clip(_) => (0..cuts.clips().len()).map(|i| (Thing::Clip(i), cuts.place(i))).collect(),
         Thing::Marker(_) => markers.iter().enumerate().filter_map(|(i, m)| cuts.video(m.t).map(|t| (Thing::Marker(i), t..t))).collect(),
         Thing::Part(_) => spans(parts, cuts).into_iter().map(|(i, r)| (Thing::Part(i), r)).collect(),
         Thing::Zoom(_) => zooms.shown.iter().map(|(i, r)| (Thing::Zoom(*i), r.clone())).collect(),
-        Thing::Item(_) => {
-            let mut all: Vec<_> = items.shown.iter().map(|(i, r, _)| (Thing::Item(*i), r.clone())).collect();
-            all.sort_by_key(|i| i.1.start);
-            all
-        }
+        Thing::Item(_) => all(items, Thing::Item),
+        Thing::Note(_) => all(notes, Thing::Note),
     }
 }
 
@@ -287,8 +314,8 @@ pub struct Timeline {
     band: Option<Band>,
     /// All zooms as they were when one of them was taken.
     held: Option<Zooms>,
-    /// Where a highlight or mask was when it was taken.
-    held_item: Option<Range<i64>>,
+    /// Where something was when it was taken from one of the rows with lines.
+    held_item: Option<(Lane, Range<i64>)>,
     /// Where the white line was in the last picture.
     last: i64,
     /// Since when the mouse has been where a picture shows.
@@ -441,7 +468,7 @@ impl Timeline {
         if keys.command {
             self.chosen.toggle(t);
         } else if keys.shift {
-            let row = in_row(t, g.cuts, g.zooms, g.items, g.markers, g.parts());
+            let row = g.row(t);
             self.chosen.reach(t, &row.into_iter().map(|r| r.0).collect::<Vec<_>>());
         } else {
             self.chosen.set(t);
@@ -459,7 +486,7 @@ impl Timeline {
         let rows = Rect::from_min_max(pos2(all.left(), all.top() + RULER), all.max - vec2(0.0, FOOT));
         // More room than needed makes the video higher, less lets them scroll.
         let least = VIDEO[usize::from(!g.small)];
-        let need = rows_height(g.lanes, least, g.items.lines) - GAP;
+        let need = rows_height(g.lanes, least, g.lines()) - GAP;
         let video = (least + rows.height() - need).clamp(least, VIDEO[2]);
         let over = (need - rows.height()).max(0.0);
 
@@ -470,7 +497,7 @@ impl Timeline {
         self.down = self.down.clamp(0.0, over);
         let mut top = rows.top() - self.down;
         let placed: Vec<(Lane, Rect)> = g.lanes.iter().map(|l| {
-            let r = Rect::from_x_y_ranges(field.x_range(), top..=top + l.height(video, g.items.lines));
+            let r = Rect::from_x_y_ranges(field.x_range(), top..=top + l.height(video, g.lines()));
             top = r.bottom() + GAP;
             (*l, r)
         }).collect();
@@ -519,13 +546,13 @@ impl Timeline {
                 let box_ = Rect::from_two_pos(pos2(n.s.x(b.t), rows.top() - self.down + b.y), at);
                 self.chosen = b.before.clone();
                 let flags = Rect::from_x_y_ranges(field.x_range(), all.top()..=rows.top());
-                for (row, like) in [(flags, Thing::Marker(0)), (row(Lane::Video), Thing::Clip(0)), (row(Lane::Zoom), Thing::Zoom(0)), (row(Lane::Items), Thing::Item(0)), (row(Lane::Camera), Thing::Part(0))] {
+                for (row, like) in [(flags, Thing::Marker(0)), (row(Lane::Video), Thing::Clip(0)), (row(Lane::Zoom), Thing::Zoom(0)), (row(Lane::Notes), Thing::Note(0)), (row(Lane::Items), Thing::Item(0)), (row(Lane::Camera), Thing::Part(0))] {
                     let locked = like.lane().is_some_and(|l| g.locked(l));
                     // A flag stands to the right of its moment.
                     let wide = if row == flags { ruler::FLAG } else { 0.0 };
                     let touched = |r: &Range<i64>| n.s.x(r.start) <= box_.right() && n.s.x(r.end) + wide >= box_.left();
                     if !locked && row.is_positive() && row.y_range().intersects(box_.y_range()) {
-                        self.chosen.add(in_row(like, g.cuts, g.zooms, g.items, g.markers, g.parts()).into_iter().filter(|t| touched(&t.1)).map(|t| t.0));
+                        self.chosen.add(g.row(like).into_iter().filter(|t| touched(&t.1)).map(|t| t.0));
                     }
                 }
                 band = Some(box_.intersect(field));
@@ -545,8 +572,8 @@ impl Timeline {
         }
         act = self.video(body, row(Lane::Video), &n).or(act);
         act = self.zooms(body, row(Lane::Zoom), &n).or(act);
-        if g.lanes.contains(&Lane::Items) {
-            act = self.items(body, row(Lane::Items), &n).or(act);
+        for lane in [Lane::Notes, Lane::Items].into_iter().filter(|l| g.lanes.contains(l)) {
+            act = self.stack(body, lane, row(lane), &n).or(act);
         }
         if let Some(track) = &g.camera {
             act = self.parts(body, row(Lane::Camera), &n, track).or(act);
@@ -715,17 +742,17 @@ mod tests {
 
     #[test]
     fn u1_only_rows_with_something_in_them_show() {
-        assert_eq!(lanes(false, false, false, false), [Lane::Video, Lane::Zoom]);
-        let all = lanes(true, true, true, true);
-        assert_eq!(all, [Lane::Video, Lane::Zoom, Lane::Items, Lane::Camera, Lane::Microphone, Lane::Sound]);
+        assert_eq!(lanes(false, false, false, false, false), [Lane::Video, Lane::Zoom]);
+        let all = lanes(true, true, true, true, true);
+        assert_eq!(all, [Lane::Video, Lane::Zoom, Lane::Notes, Lane::Items, Lane::Camera, Lane::Microphone, Lane::Sound]);
         // Every one of them can be hidden and locked by itself.
         for l in all {
             let mut rows = Rows::default();
             *l.of_mut(&mut rows) = Row { hidden: true, locked: true };
-            let on = [Lane::Video, Lane::Zoom, Lane::Items, Lane::Camera, Lane::Microphone, Lane::Sound].into_iter().filter(|o| o.of(&rows).locked).collect::<Vec<_>>();
+            let on = [Lane::Video, Lane::Zoom, Lane::Notes, Lane::Items, Lane::Camera, Lane::Microphone, Lane::Sound].into_iter().filter(|o| o.of(&rows).locked).collect::<Vec<_>>();
             assert_eq!(on, [l]);
         }
-        let [least, usual, most] = heights(&lanes(true, true, true, true), 1, false);
-        assert!(least < usual && usual < most && usual < 260.0, "{least} {usual} {most}");
+        let [least, usual, most] = heights(&lanes(true, true, true, true, true), (1, 1), false);
+        assert!(least < usual && usual < most && usual < 290.0, "{least} {usual} {most}");
     }
 }

@@ -3,6 +3,7 @@
 mod glance;
 mod item;
 mod movie;
+mod note;
 mod picture;
 mod small;
 mod sound;
@@ -11,8 +12,11 @@ mod stretch;
 mod wave;
 
 pub use glance::{Glance, Little};
-pub use item::{COMES, item_in_video};
+pub use item::{COMES, in_video_between, item_in_video};
 pub use movie::{Ground, Held, Look, Movie, Player, Shot, in_video};
+pub use note::{Missing, Notes};
+/// The font of the texts, and of the window.
+pub use swoomo_notes::{Added, INTER};
 pub use small::{LIMIT, Small, clean, copies_size, delete_copies, forget};
 pub use sound::Mixer;
 pub use stage::SmallBox;
@@ -72,6 +76,7 @@ pub fn export(project: &Project, edit: &Edit, settings: &Settings, out: &Path, m
     ensure!((1..=120).contains(&settings.fps), "this frame rate is not possible");
     let movie = Movie::open(project)?;
     let look = Look::new(&movie, edit)?;
+    note::say_missing(&movie, edit);
     let ffmpeg = ffmpeg()?;
 
     // Everything is prepared beside the result, then moved in place, so a

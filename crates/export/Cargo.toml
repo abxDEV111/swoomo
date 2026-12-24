@@ -14,6 +14,7 @@ swoomo-audio = { path = "../audio" }
 swoomo-cursors = { path = "../cursors" }
 swoomo-media = { path = "../media" }
 swoomo-motion = { path = "../motion" }
+swoomo-notes = { path = "../notes" }
 swoomo-project = { path = "../project" }
 swoomo-render = { path = "../render" }
 

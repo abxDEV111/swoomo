@@ -61,6 +61,21 @@ pub(super) fn fitted(c: Crop, form: f32, least: f32) -> Crop {
     Crop { x: place(c.x, c.width, width), y: place(c.y, c.height, height), width, height }
 }
 
+/// Where the mouse can take an edge or a corner. Half of it lies inside, but in
+/// a small frame there must be room left for the others, and to move it.
+pub(super) fn zone(now: Rect, side: (i8, i8)) -> Rect {
+    let reach = |s: i8, from: f32, to: f32| {
+        let out = 11.0;
+        let inner = 11.0f32.min((to - from) / 4.0);
+        match s {
+            -1 => from - out..=from + inner,
+            1 => to - inner..=to + out,
+            _ => from + inner..=to - inner,
+        }
+    };
+    Rect::from_x_y_ranges(reach(side.0, now.left(), now.right()), reach(side.1, now.top(), now.bottom()))
+}
+
 /// Lets the mouse move a part of the picture at `place`, and pull its edges and
 /// corners. Returns where it is on the screen. `names` are for the whole of it,
 /// if that has one, and for an edge.
@@ -82,18 +97,7 @@ pub(super) fn handles(ui: &mut Ui, place: Rect, c: &mut Crop, form: Option<f32>,
     for side in sides {
         let at = |s: i8, from: f32, to: f32| match s { -1 => from, 1 => to, _ => (from + to) / 2.0 };
         let middle = pos2(at(side.0, now.left(), now.right()), at(side.1, now.top(), now.bottom()));
-        // Half of a handle lies inside, but in a small one there must be room
-        // left to move it.
-        let reach = |s: i8, from: f32, to: f32| {
-            let out = 11.0;
-            let inner = 11.0f32.min((to - from) / 4.0);
-            match s {
-                -1 => from - out..=from + inner,
-                1 => to - inner..=to + out,
-                _ => from + inner..=to - inner,
-            }
-        };
-        let zone = Rect::from_x_y_ranges(reach(side.0, now.left(), now.right()), reach(side.1, now.top(), now.bottom()));
+        let zone = zone(now, side);
         let look = match side {
             (0, _) => CursorIcon::ResizeVertical,
             (_, 0) => CursorIcon::ResizeHorizontal,

@@ -4,7 +4,7 @@
 # graphics card. What counts is what the editor saves in project.json.
 # The simple one has a usual window and dark colours, GNOME the smallest window
 # and light ones. SWAP=1 is the other way round.
-# Needs `cargo build --release --workspace` first. Takes about five minutes.
+# Needs `cargo build --release --workspace` first, and xclip. Takes about five minutes.
 # scripts/test-editor.sh x11-zooms gnome-zooms runs only these parts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,7 +12,7 @@ if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms items several design settings fast; do jobs+=(x11-$part gnome-$part); done
+    for part in tools camera zooms items notes shapes several design settings fast; do jobs+=(x11-$part gnome-$part); done
     jobs+=(x11-screen x11-small x11-notebook x11-middle x11-tall x11-large)
   fi
   for j in "${jobs[@]}"; do
@@ -88,8 +88,11 @@ key() { x key --delay 100 "$@"; sleep .18; }
 often() { x key --delay 25 $(printf "$2 %.0s" $(seq "$1")); sleep .4; }
 # A click while Ctrl or Shift is held.
 with() { x keydown "$1" mousemove --window "$w" $(spot "$2") sleep .1 click 1 sleep .1 keyup "$1" sleep .2; }
-# In the smallest window this tool is in a menu.
-crop() { [ "$(count 'Crop$')" != 0 ] || press "More tools"; press Crop; }
+# In the smallest window some tools are in a menu.
+tool() { [ "$(count "$1\$")" != 0 ] || { press "More tools"; sleep .2; }; press "$1"; }
+crop() { tool Crop; }
+# There, their menu is a part of that menu.
+shapes() { if [ "$(count 'Shapes$')" != 0 ]; then press Shapes; else press "More tools"; fi; }
 # Prints something from project.json, once it is saved. Times are in seconds.
 get() { sleep .35; python3 - "$p" "$1" <<'P'
 import json, sys, os
@@ -106,7 +109,13 @@ I = e.get("items", [])
 box = lambda n: tuple(round(I[n][k], 2) for k in ("x", "y", "width", "height"))
 time = lambda n: (round(I[n]["start"] / 1e9, 1), round(I[n]["end"] / 1e9, 1))
 row = lambda n: e.get("rows", {}).get(n, {})
-print(eval(sys.argv[2]))
+N = e.get("notes", [])
+put = lambda n: tuple(round(N[n][k], 3) for k in ("x", "y", "width", "height"))
+when = lambda n: (round(N[n]["start"] / 1e9, 1), round(N[n]["end"] / 1e9, 1))
+try:
+    print(eval(sys.argv[2]))
+except IndexError:
+    print("not there")
 P
 }
 # The same from the settings of the app.
@@ -293,7 +302,7 @@ row=$(high "$video") second=$(($(s 1 12.02) - $(s 0 12.02))) part="The chosen pa
 z() { s "$1" 12.02; }
 there() { [ "$(count '.*Highlight & blur')" != 0 ] && echo yes || echo no; }
 is "without one there is no row for them" "$(there)" no
-click "$(z 4)" $row; key Escape; press Highlight; sleep .3; shot 90-highlight
+click "$(z 4)" $row; key Escape; tool Highlight; sleep .3; shot 90-highlight
 saved "a highlight is all there at the white line" 'len(I), I[0]["kind"], 3.6 < time(0)[0] < 3.9, round(time(0)[1] - time(0)[0], 1)' "(1, 'highlight', True, 3.0)"
 is "it has a row now, and its settings show" "$(there), $(count 'Dim the rest')" "yes, 1"
 before=$(get 'box(0)'); by "$part" 40 -30
@@ -341,6 +350,124 @@ key ctrl+z; saved "undo brings them back" 'len(I)' 2
 key h; saved "H highlights as well" 'len(I), I[2]["kind"]' "(3, 'highlight')"
 key Home space; sleep 5; key space; kill -0 $app && is "it still runs with them" yes yes
 often 40 ctrl+z; saved "all of it can be undone" 'I, c' "([], [])"
+
+elif [ $part = notes ] || [ $part = shapes ]; then
+# At 4 s, there is hardly any zoom.
+row=$(high "$video") second=$(($(s 1 12.02) - $(s 0 12.02))) frame="The chosen text or shape" corner="Corner of the text or shape"
+z() { s "$1" 12.02; }
+there() { [ "$(count '.*Text & shapes')" != 0 ] && echo yes || echo no; }
+shape() { shapes; sleep .2; press "$1"; }
+# The made-up keyboard loses letters of other languages, so they are pasted. This
+# is the clipboard of the box, not the real one.
+write() { printf %s "$1" | xclip -display "$DISPLAY" -selection clipboard -in >/dev/null 2>&1; key ctrl+a ctrl+v; sleep .3; }
+if [ $part = notes ]; then
+# E18.
+is "without one there is no row for them" "$(there)" no
+click "$(z 4)" $row; key Escape t; sleep .3; x type --delay 40 "Press Publish"; sleep .4; shot 100-text
+saved "T makes a text, and what is typed replaces its words" 'len(N), N[0]["kind"], N[0]["words"], N[0]["moves"], 3.6 < when(0)[0] < 3.9' "(1, 'text', 'Press Publish', True, True)"
+is "it has a row now" "$(there), $(count 'Press Publish 1 from')" "yes, 1"
+key Escape; before=$(get 'put(0)'); by "$frame" 40 -30
+saved "it can be moved in the picture" "put(0)[0] > $before[0], put(0)[1] < $before[1]" "(True, True)"
+before=$(get 'N[0]["size"]'); by "$corner" 60 30 last
+saved "a corner makes the letters larger" "N[0]['size'] > $before * 1.1, N[0]['width']" "(True, 0.0)"
+key ctrl+z; saved "one pull is one step" "N[0]['size'] == $before" True
+before=$(get '[*put(0), N[0]["size"]]'); by "Side of the text or shape" -40 0 last; sleep .3; shot 101-lines
+saved "a side breaks its lines, and the other side stays" "0 < N[0]['width'], put(0)[0] < $before[0], N[0]['size'] == $before[4]" "(True, True, True)"
+press "Do not break the lines"; saved "and it can be one line again" 'N[0]["width"]' 0.0
+press "Accent: style"; saved "a style brings its colour" 'N[0]["style"], N[0]["color"]' "('accent', [255, 122, 69])"
+press "Colour 6"; press "Title: style"; saved "but a chosen colour stays" 'N[0]["style"], N[0]["color"]' "('title', [75, 140, 247])"
+press "Comes in: Typed"; press "Goes out: Slide"; saved "how it comes and goes" 'N[0]["comes"], N[0]["goes"]' "('typed', 'slide')"
+
+# Letters of other languages, and fonts.
+press "What it says"; write "Привет 你好 مرحبا"; sleep .5; shot 102-languages
+saved "other languages can be typed" 'N[0]["words"]' "Привет 你好 مرحبا"
+is "and there are fonts for them" "$(count 'No font on this computer')" 0
+key Escape; press "Font: "; sleep .6; x type --delay 40 "dejavu sans mono"; sleep .3; shot 103-fonts; press "DejaVu Sans Mono"
+saved "a font can be found by its name" 'N[0]["font"]' "DejaVu Sans Mono"
+
+# Its time.
+by "End of text or shape 1" $second 0; saved "an end can be pulled" 'round(when(0)[1] - when(0)[0])' 4
+before=$(get 'when(0)[0]'); by "Привет" -$second 0
+saved "it can be moved in time" "round($before - when(0)[0]), round(when(0)[1] - when(0)[0])" "(1, 4)"
+
+# A click in the picture chooses it, two write in it, and beside everything it plays.
+click "$(z 4)" $row; key Escape; press "In the picture: Привет"; is "a click in the picture chooses it" "$(count 'Delete text')" 1
+is "and does not play" "$(count 'Play')" 1
+x mousemove --window "$w" $(spot "$frame") sleep .4 click --repeat 2 --delay 60 1 sleep .3 type --delay 40 "Done"; saved "a double click writes" 'N[0]["words"]' Done
+press "Moves with the picture in zooms"; saved "it can keep its place in the video" 'N[0]["moves"]' False
+press "Moves with the picture in zooms"; saved "and move again" 'N[0]["moves"]' True
+
+else
+# E19. An arrow at the same time stands below the text.
+click "$(z 4)" $row; key Escape t; sleep .3; x type --delay 40 Hello; sleep .3; key Escape
+click "$(z 4)" $row; key Escape; shape Arrow; sleep .4; shot 104-arrow
+saved "an arrow" 'len(N), N[1]["kind"]' "(2, 'arrow')"
+is "two at the same time stand in two lines" "$(($(area "Arrow 2 from" | cut -d' ' -f2) - $(area "Hello 1 from" | cut -d' ' -f2)))" 30
+before=$(get 'put(1)'); by "End of the line" 30 20
+saved "its end can be pulled, and its start stays" "put(1)[2] > $before[2], abs((put(1)[0] - put(1)[2] / 2) - ($before[0] - $before[2] / 2)) < .004" "(True, True)"
+before=$(get 'N[1]["bend"]'); by "Bend of the line" 0 40; saved "it can be bent" "N[1]['bend'] != $before" True
+by "Thickness" 40 0; saved "and be thicker" 'N[1]["line"] > 8' True
+key Escape; shape Box; before=$(get 'put(2)'); by "$corner" 30 25 last
+saved "the corner of a box, while the other one stays" "put(2)[2] > $before[2], put(2)[3] > $before[3], abs((put(2)[0] - put(2)[2] / 2) - ($before[0] - $before[2] / 2)) < .004" "(True, True, True)"
+by "Colour inside" 40 0; saved "a box can have a colour inside" 'N[2]["fill"] > .2' True; shot 105-box
+key Escape; shape Step; key Escape; shape Step; saved "steps count on" '[n["number"] for n in N if n["kind"] == "number"]' "[1, 2]"
+key x; saved "X deletes the chosen one" 'len(N)' 4
+
+# Free drawing. Each line is one step.
+key Escape; shape "Free drawing"; sleep .3; read -r X Y < <(spot "Free drawing")
+pull $((X - 60)) $((Y + 20)) $((X + 30)) $((Y + 50)); saved "drawing with the mouse" 'len(N), N[4]["kind"], len(N[4]["strokes"])' "(5, 'drawing', 1)"
+pull $((X - 30)) $((Y - 30)) $((X + 60)) $((Y + 10)); saved "a second line belongs to it" 'len(N), len(N[4]["strokes"])' "(5, 2)"; shot 106-drawing
+key ctrl+z; saved "one line is one step" 'len(N[4]["strokes"])' 1
+key Escape; is "Escape ends it" "$(count 'Draw more')" 1
+key Escape
+
+# A picture of one's own. Without a window of the desktop, there is a list here.
+ffmpeg -v error -y -f lavfi -i color=white:64x32 -frames:v 1 "$home/logo.png"; echo no >"$home/broken.png"
+shape "Picture…"; for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(count 'logo.png')" = 0 ] || break; sleep .2; done; shot 107-choose
+press "logo.png"; sleep .6
+saved "a picture is copied into the recording" 'len(N), N[5]["kind"], N[5]["file"], os.path.exists(sys.argv[1] + "/pictures/1.png")' "(6, 'picture', '1.png', True)"
+saved "and keeps its shape" 'abs(N[5]["width"] * 16 / (N[5]["height"] * 9) - 2) < .01' True
+sleep .3; is "it shows in the picture" "$(tint $(spot "$frame"))" light; shot 108-picture
+target/release/test-portal dark >"$home/portal" 2>&1 & sleep .5; target/release/test-portal folder "$home/broken.png"
+key Escape; shape "Picture…"; sleep 1.6; shot 109-broken
+is "the desktop's own window works too, and a broken file is not used" "$(count 'This picture cannot be used'), $(get 'len(N)')" "1, 6"
+press "Close this message" 2>/dev/null || true
+
+# A hidden row, several at once, and all the way back.
+key Escape; if [ $small = 1 ]; then press "Text & shapes: row"; press Hide; key Escape; else press "Hide: Text & shapes"; fi
+saved "their row can be hidden" 'row("notes")["hidden"]' True
+key ctrl+z; press "Arrow 2 from"; with ctrl "Box 3 from"; is "several can be chosen" "$(count '2 texts or shapes')" 1
+key x; saved "and deleted together" 'len(N)' 4
+fi
+key Escape Home space; sleep 5; key space; kill -0 $app && is "it still runs with them" yes yes
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1; is "and can be exported" "$?" 0
+often 60 ctrl+z; saved "all of it can be undone" 'N, c' "([], [])"
+if [ $part = notes ]; then
+# As on another computer: a font, letters and a picture that are not there.
+click "$(z 4)" $row; key Escape t; sleep .3; x type --delay 40 "Hello"; saved "a text once more" 'N[0]["words"]' Hello
+kill $app; wait $app 2>/dev/null || true
+python3 - "$p/project.json" <<'P'
+import json, sys
+e = json.load(open(sys.argv[1]))
+n = e["notes"][0]
+length = n["end"] - n["start"]
+later = lambda i, **k: {**n, "start": n["start"] + i * length, "end": n["end"] + i * length, **k}
+e["notes"] = [{**n, "font": "Font of Nobody"}, later(-1, words="Odd \U0010fffd"), later(1, kind="picture", file="gone.png", words="")]
+json.dump(e, open(sys.argv[1], "w"))
+P
+open; press "Hello 1 from"; sleep .3; shot 110-font
+is "a missing font is named" "$(count 'The font “Font of Nobody” is not on this computer, so Inter')" 1
+is "and the text still shows" "$(count 'In the picture: Hello')" 1
+press "Odd"; sleep .3; is "letters that no font has" "$(count 'No font on this computer has all')" 1
+press "Picture 3 from"; sleep .3; is "a picture that is gone" "$(count 'This picture is not in the recording')" 1
+saved "and looking at one changes nothing" 'N[2]["width"]' 0.0
+press Export; sleep .8; shot 111-export
+is "the export says all three before" "$(count 'The font “Font of Nobody”'), $(count 'No font .*Odd'), $(count 'One of your pictures')" "1, 1, 1"
+is "and its buttons can be seen" "$(places full 'Export MP4')" yes
+press "Export MP4"; sleep .3; press Cancel; sleep .6; is "also after Cancel" "$(places full 'Export MP4')" yes
+key Escape
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out2.mp4" >>"$home/log" 2>&1; is "and it still works" "$?" 0
+fi
 
 elif [ $part = several ]; then
 # E7. The buttons beside Play. Two markers show where they led to.
@@ -661,6 +788,8 @@ for size in $sizes; do
   shot "60-$size"
   press "Zoom 2 from"; press "Stay at a spot"; seen "all of a zoom"; key Escape ctrl+z
   key shift+z Home; sleep .4; key h; seen "all of a highlight"; key b; seen "all of a blur"; press Cover; seen "all of a cover"; shot "64-$size-items"; key Escape ctrl+z ctrl+z ctrl+z ctrl+z
+  key t; sleep .3; key Escape; seen "all of a text"; shot "65-$size-text"; key Escape
+  shapes; press Box; seen "all of a shape"; key Escape ctrl+z ctrl+z
   press "Segment 1 of"; seen "all of a segment"; key c; press "Segment 2 of"; seen "all of one of two segments"; key ctrl+z Escape
   press "Camera part 1"; key c; press "Camera part 2"; seen "all of a camera part"
   press "Screen and camera side by side (3)"; seen "all of a camera beside the screen"; key ctrl+z ctrl+z Escape

@@ -16,6 +16,8 @@ pub enum Thing {
     Zoom(usize),
     /// E9, E10. A highlight or a mask.
     Item(usize),
+    /// E18, E19. A text or a shape.
+    Note(usize),
 }
 
 /// One of the kinds above, such as `Thing::Clip`.
@@ -26,7 +28,7 @@ type Say = fn(usize) -> String;
 impl Thing {
     fn number(self) -> usize {
         match self {
-            Self::Clip(i) | Self::Marker(i) | Self::Part(i) | Self::Zoom(i) | Self::Item(i) => i,
+            Self::Clip(i) | Self::Marker(i) | Self::Part(i) | Self::Zoom(i) | Self::Item(i) | Self::Note(i) => i,
         }
     }
 
@@ -38,6 +40,7 @@ impl Thing {
             Self::Part(_) => Some(Lane::Camera),
             Self::Zoom(_) => Some(Lane::Zoom),
             Self::Item(_) => Some(Lane::Items),
+            Self::Note(_) => Some(Lane::Notes),
         }
     }
 }
@@ -121,7 +124,7 @@ impl Chosen {
         self.0.iter().any(|t| match *t {
             Thing::Clip(_) => cuts.clips().len() > 1,
             Thing::Part(i) => edit.camera.parts.get(i).is_some_and(|p| p.view != View::Screen),
-            Thing::Marker(_) | Thing::Zoom(_) | Thing::Item(_) => true,
+            Thing::Marker(_) | Thing::Zoom(_) | Thing::Item(_) | Thing::Note(_) => true,
         })
     }
 
@@ -147,6 +150,11 @@ impl Chosen {
                 edit.items.remove(i);
             }
         }
+        for i in self.numbers(Thing::Note) {
+            if i < edit.notes.len() {
+                edit.notes.remove(i);
+            }
+        }
         for i in self.numbers(Thing::Part) {
             if let Some(p) = edit.camera.parts.get_mut(i) {
                 p.view = View::Screen;
@@ -161,7 +169,7 @@ impl Chosen {
 
     /// "2 segments and 1 marker".
     pub fn say(&self) -> String {
-        let kinds: [(Kind, Say); 5] = [(Thing::Clip, w().segments), (Thing::Zoom, w().zooms), (Thing::Item, w().items), (Thing::Marker, w().markers), (Thing::Part, w().camera_parts)];
+        let kinds: [(Kind, Say); 6] = [(Thing::Clip, w().segments), (Thing::Zoom, w().zooms), (Thing::Note, w().notes), (Thing::Item, w().items), (Thing::Marker, w().markers), (Thing::Part, w().camera_parts)];
         let all: Vec<String> = kinds.into_iter().map(|(kind, say)| (self.numbers(kind).len(), say)).filter(|(n, _)| *n > 0).map(|(n, say)| say(n)).collect();
         crate::words::list(&all, w().and)
     }

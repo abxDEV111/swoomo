@@ -9,7 +9,7 @@ use swoomo_cursors::{Shape, Style, draw};
 use swoomo_export::{Glance, Look, Mixer, Movie, Quality, Settings, Small, Wave, in_video};
 use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, JpegEncoder, MkvReader, MkvWriter, Packet};
-use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Comes, Crop, Effect, Edit, Event, Form, Item, Kind, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, Track, View, ZoomPart};
+use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Comes, Crop, Effect, Edit, Event, Form, Item, Kind, Motion, Note, NoteKind, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, TextStyle, Track, View, ZoomPart};
 use swoomo_render::{Cpu, Format, Renderer};
 use swoomo_recorder::{DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Options, Recorder, Sound};
 
@@ -708,7 +708,14 @@ fn l5_the_preview_matches_the_export_in_every_view() {
     look.parts[0] = CameraPart { shape: BoxShape::Circle, x: 0.0, ..look.parts[0].clone() };
     look.parts[2] = CameraPart { first: true, share: 0.45, soft: false, ..look.parts[2].clone() };
     look.parts[4] = CameraPart { shape: BoxShape::Wide, size: 0.4, y: 0.5, ..look.parts[4].clone() };
-    let edit = Edit { camera: look, ..Edit::default() };
+    // E18, E19. Texts and shapes too, some below the camera and some above.
+    let text = |words: &str, x: f32, start: i64| Note { words: words.into(), x, y: 0.4, start: start * 1_000_000, end: (start + 2200) * 1_000_000, ..Note::default() };
+    let notes = vec![
+        text("Under everything", 0.4, 300),
+        Note { moves: false, comes: Motion::Typed, style: TextStyle::Accent, color: Note::ACCENT, ..text("Нажмите", 0.8, 1300) },
+        Note { comes: Motion::Slide, goes: Motion::Pop, ..Note { start: 400_000_000, end: 5_000_000_000, ..Note::new(NoteKind::Arrow, 16.0 / 9.0) } },
+    ];
+    let edit = Edit { camera: look, notes, ..Edit::default() };
     let settings = Settings { lines: Some(360), fps: 60, quality: Quality::High };
     let out = dir.path().join("views.mp4");
     swoomo_export::export(&p, &edit, &settings, &out, |_| true).unwrap();
@@ -856,7 +863,7 @@ fn u1_hidden_rows_are_missing_in_the_video() {
     };
     let with = |rows: Rows| Edit { rows, ..all.clone() };
     let locked = Row { hidden: false, locked: true };
-    assert!(same(&all, &with(Rows { video: locked, zoom: locked, items: locked, camera: locked, microphone: hidden, system: hidden })), "a lock changes nothing");
+    assert!(same(&all, &with(Rows { video: locked, zoom: locked, notes: locked, items: locked, camera: locked, microphone: hidden, system: hidden })), "a lock changes nothing");
     let (zoom, film) = (with(Rows { zoom: hidden, ..Rows::default() }), with(Rows { camera: hidden, ..Rows::default() }));
     assert!(same(&zoom, &Edit { zooms: Some(vec![]), ..all.clone() }) && !same(&zoom, &all));
     assert!(same(&film, &Edit { camera: CameraLook::hidden(), ..all.clone() }) && !same(&film, &all));
@@ -1072,6 +1079,98 @@ fn e10_the_light_stands_where_it_was_put() {
     }
     println!("{checked} pictures checked");
     assert!(checked > 800);
+}
+
+/// E18, E19: texts and shapes stay within one pixel of their place in every
+/// zoom, view and crop, at every size of the video. Those that do not move with
+/// the picture never leave their place, and the editor's handles lie on both.
+#[test]
+fn e18_e19_everything_stands_within_one_pixel_of_its_place() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let camera = swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, ..Default::default() });
+    let p = record_with(dir.path(), Fake::default(), None, &[3000], Some(camera));
+    let movie = Movie::open(&p).unwrap();
+    let ms = |v: i64| v * 1_000_000;
+    let shape = movie.shape(None);
+    // The same on all sides, so the middle of what is drawn is its place.
+    let ring = Note { start: ms(200), end: ms(2800), x: 0.43, y: 0.37, comes: Motion::None, goes: Motion::None, ..Note::new(NoteKind::Circle, shape.0 / shape.1) };
+    let boxed = Note { x: 0.6137, y: 0.5519, fill: 0.5, width: 0.05, height: 0.05, kind: NoteKind::Box, ..ring.clone() };
+    let still = Note { moves: false, x: 0.2503, y: 0.71, ..boxed.clone() };
+    let words = Note { words: "Publish".into(), kind: NoteKind::Text, width: 0.0, x: 0.5, y: 0.45, style: TextStyle::Label, color: [255; 3], ..ring.clone() };
+    let notes = vec![ring, boxed, still, words];
+    let zooms = Some(vec![ZoomPart { start: ms(700), end: ms(1500), level: 1.8, x: 0.5, y: 0.4, stay: true, ..ZoomPart::default() }, ZoomPart { start: ms(1700), end: ms(2600), level: 4.0, x: 0.6, y: 0.5, ..ZoomPart::default() }]);
+    let crop = Some(Crop { x: 0.1, y: 0.2, width: 0.7, height: 0.7 });
+    let (mut checked, mut worst, mut closest) = (0, 0f32, 0f32);
+    for (crop, view, lines) in [(None, View::Screen, 1080), (crop, View::Small, 720), (None, View::Split, 1080), (crop, View::Split, 480), (None, View::Small, 2160)] {
+        let edit = Edit { crop, camera: views(&[(0, view)]), zooms: zooms.clone(), notes: notes.clone(), ..Edit::default() };
+        let look = Look::new(&movie, &edit).unwrap();
+        let size = movie.size(&edit, Some(lines));
+        for n in 0..movie.length() * 30 / 1_000_000_000 {
+            let t = n * 1_000_000_000 / 30;
+            let s = look.scene(t, size);
+            if !(ms(200)..ms(2800)).contains(&t) {
+                assert_eq!((s.notes.len(), look.notes(t).len()), (0, 0));
+                continue;
+            }
+            assert_eq!(s.notes.len(), notes.len(), "{view:?} {t}");
+            let held = look.notes(t);
+            for (i, (n, at)) in notes.iter().zip(&s.notes).enumerate() {
+                let (image, a) = (&at.image, at.area);
+                let (mut l, mut t0, mut r, mut b) = (u32::MAX, u32::MAX, 0, 0);
+                for (j, _) in image.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 127) {
+                    let (x, y) = (j as u32 % image.width, j as u32 / image.width);
+                    (l, t0, r, b) = (l.min(x), t0.min(y), r.max(x + 1), b.max(y + 1));
+                }
+                let k = (a.width / image.width as f32, a.height / image.height as f32);
+                let is = (a.x + l as f32 * k.0, a.y + t0 as f32 * k.1, a.x + r as f32 * k.0, a.y + b as f32 * k.1);
+                let want = if n.moves {
+                    // From the recording to the video, without the code that puts it there.
+                    let (picture, z) = (s.card.shrink(s.inset), size.0 as f32 / s.view.width);
+                    let place = |part: f32, whole: f32, from: f32, k: f32, to: f32, view: f32| ((part * whole - from) * k + to - view) * z;
+                    (place(n.x, shape.0, s.source.x, picture.width / s.source.width, picture.x, s.view.x), place(n.y, shape.1, s.source.y, picture.height / s.source.height, picture.y, s.view.y))
+                } else {
+                    (n.x * size.0 as f32, n.y * size.1 as f32)
+                };
+                let off = ((is.0 + is.2) / 2.0 - want.0).abs().max(((is.1 + is.3) / 2.0 - want.1).abs());
+                worst = worst.max(off);
+                closest = closest.max(k.0.max(k.1));
+                assert!(off < 1.0, "{i} {view:?} {lines} {t}: {is:?} instead of {want:?}");
+                // It is sharp in every zoom: never larger than it was drawn.
+                assert!(k.0 <= 1.02 && k.1 <= 1.02, "{i} {view:?} {t}: {k:?}");
+                let h = held.iter().find(|h| h.0 == i).unwrap().1;
+                let (h, w) = ((h.x * size.0 as f32, h.y * size.1 as f32, (h.x + h.width) * size.0 as f32, (h.y + h.height) * size.1 as f32), 1.6 * lines as f32 / 1080.0);
+                assert!((h.0 - is.0).abs() < w.max(1.6) && (h.1 - is.1).abs() < w.max(1.6) && (h.2 - is.2).abs() < w.max(1.6) && (h.3 - is.3).abs() < w.max(1.6), "{i} {view:?} {lines} {t}: {h:?} {is:?}");
+                checked += 1;
+            }
+        }
+    }
+    println!("{checked} places checked, at most {worst:.2} pixels away");
+    assert!(checked > 1000);
+}
+
+/// E18: only the row and the time decide whether something shows, and a missing
+/// font or picture is found before the export.
+#[test]
+fn e18_e19_hidden_cut_and_missing_ones() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let p = record(dir.path(), Fake::default(), None, &[2000]);
+    let movie = Movie::open(&p).unwrap();
+    let ms = |v: i64| v * 1_000_000;
+    let text = Note { start: ms(500), end: ms(1500), words: "Hello".into(), font: "No Such Font".into(), ..Note::default() };
+    let gone = Note { file: "7.png".into(), ..Note::new(NoteKind::Picture, 1.0) };
+    let edit = Edit { notes: vec![text.clone(), gone, Note { words: "a\u{10FFFE}".into(), font: String::new(), ..text }], ..Edit::default() };
+    let missing = movie.notes().missing(&edit);
+    assert_eq!(missing, [swoomo_export::Missing::Font("No Such Font".into()), swoomo_export::Missing::Picture("7.png".into()), swoomo_export::Missing::Letters("a\u{10FFFE}".into())]);
+    let size = movie.size(&edit, None);
+    let count = |edit: &Edit, t: i64| Look::new(&movie, edit).unwrap().scene(ms(t), size).notes.len();
+    assert_eq!([count(&edit, 400), count(&edit, 1000), count(&edit, 1600)], [0, 2, 0]);
+    let hidden = Edit { rows: Rows { notes: Row { hidden: true, locked: false }, ..Rows::default() }, ..edit.clone() };
+    assert_eq!((count(&hidden, 1000), movie.notes().missing(&hidden).len()), (0, 0));
+    // The first second is cut out: it shows earlier, and without its start.
+    let cut = Edit { clips: vec![Clip { start: ms(1000), end: ms(2000), speed: 1.0 }], ..edit };
+    assert_eq!([count(&cut, 250), count(&cut, 600)], [2, 0]);
 }
 
 /// R5: a damaged camera file costs the camera and nothing else.

@@ -2,6 +2,7 @@
 //! moment. The preview and the export both ask here, so they match.
 
 use crate::item::Items;
+use crate::note::{Around, Notes, Shown};
 use crate::picture::{SectionFilm, SectionVideo};
 use crate::small::{Reader, Small};
 use crate::stage::{Framing, Layout, SmallBox, Stage, fit, mix_area};
@@ -47,6 +48,7 @@ pub struct Movie {
     /// From when each cursor image was used.
     images: Vec<(i64, usize)>,
     clicks: Vec<i64>,
+    pub(crate) notes: Arc<Notes>,
 }
 
 impl Movie {
@@ -93,6 +95,7 @@ impl Movie {
             stretches: vec![],
             images: vec![],
             clicks: vec![],
+            notes: Arc::new(Notes::new(project.pictures())),
         };
         for i in 0..this.spans.len() {
             this.source(i, None)?;
@@ -564,6 +567,7 @@ pub struct Look {
     /// In video time, and only those inside the picture.
     clicks: Vec<Click>,
     items: Items,
+    notes: Shown,
 }
 
 /// E9, E10. For choosing places in the picture by hand.
@@ -572,6 +576,8 @@ pub struct Held {
     /// Where the whole recorded picture stands at this moment, also what was
     /// cropped away or lies outside a zoom. In parts of the video's size.
     pub whole: Area,
+    /// How much larger it is than without a zoom.
+    pub level: f32,
     /// The pointer, in parts of the recorded picture.
     pub mouse: Option<(f32, f32)>,
 }
@@ -761,6 +767,7 @@ impl Look {
         Ok(Self {
             canvas,
             items: Items::new(edit, &cuts),
+            notes: Shown::new(edit, &cuts, movie.notes.clone()),
             pointers: Pointers::new(movie, edit, if edit.click_dip { pointer_clicks } else { vec![] }),
             cuts,
             background: frame.map_or([[0.0; 3]; 2], |f| [color(f.background.0), color(f.background.1)]),
@@ -806,7 +813,7 @@ impl Look {
     /// None while something else shows.
     pub fn small_box(&self, t: i64) -> Option<Area> {
         let (stage, size) = (self.stage.as_ref()?, (self.canvas.0 as u32, self.canvas.1 as u32));
-        let a = self.scene(t, size).camera.filter(|_| stage.is_small(t))?.area;
+        let a = self.draw(t, size, |_| ()).0.camera.filter(|_| stage.is_small(t))?.area;
         let (w, h) = (size.0 as f32, size.1 as f32);
         Some(Area::new(a.x / w, a.y / h, a.width / w, a.height / h))
     }
@@ -829,7 +836,7 @@ impl Look {
     /// None while the camera covers the recording.
     pub fn held(&self, t: i64) -> Option<Held> {
         let size = (self.canvas.0.round() as u32, self.canvas.1.round() as u32);
-        let s = self.scene(t, size);
+        let s = self.draw(t, size, |_| ()).0;
         if self.stage.as_ref().is_some_and(|l| l.at(t, self.card(t).2, 1.0).pointer < 0.5) {
             return None;
         }
@@ -838,7 +845,7 @@ impl Look {
         let whole = Area::new((on.x - s.view.x) / s.view.width, (on.y - s.view.y) / s.view.height, on.width / s.view.width, on.height / s.view.height);
         let usual = spread(self.whole[i], source, card.shrink(self.inset));
         let mouse = self.pointer.near(t).map(|(x, y)| ((x - usual.x) / usual.width, (y - usual.y) / usual.height));
-        Some(Held { whole, mouse })
+        Some(Held { whole, level: whole.width * size.0 as f32 / usual.width, mouse })
     }
 
     /// The section at a moment of the video, the part of its picture that shows,
@@ -878,6 +885,19 @@ impl Look {
 
     /// Everything to draw at a moment of the video, for a video of this size.
     pub fn scene(&self, t: i64, size: (u32, u32)) -> Scene {
+        let (scene, notes) = self.draw(t, size, |a| self.notes.scene(t, a));
+        Scene { notes, ..scene }
+    }
+
+    /// E18, E19. Where the texts and shapes stand that are there now: their
+    /// numbers in the settings, and a box in parts of the video's size.
+    pub fn notes(&self, t: i64) -> Vec<(usize, Area)> {
+        let size = (self.canvas.0.round() as u32, self.canvas.1.round() as u32);
+        self.draw(t, size, |a| self.notes.places(t, a)).1
+    }
+
+    /// The scene without texts and shapes, and what `notes` makes for it.
+    fn draw<T>(&self, t: i64, size: (u32, u32), notes: impl FnOnce(&Around) -> T) -> (Scene, T) {
         let recorded = self.cuts.recording(t);
         let k = (size.0 as f32 / self.canvas.0, size.1 as f32 / self.canvas.1);
         let scale = k.0.min(k.1);
@@ -905,6 +925,7 @@ impl Look {
             let line = (l.edge.0 * scale * by, l.edge.1);
             Light { area: grow(Area::new(x, y, l.area.width * by, l.area.height * by)), corner: l.corner * scale * by, soft: l.soft * scale * by, edge: line, ..l }
         }).collect();
+        let recording = source;
         let source = Area::new(source.x + part.x * source.width, source.y + part.y * source.height, part.width * source.width, part.height * source.height);
         let (card, inset, view) = (grow(place), self.inset * scale, grow(view));
         let picture = card.shrink(inset);
@@ -930,7 +951,21 @@ impl Look {
             let short = (LONGEST / way.0.hypot(way.1).max(1.0)).min(1.0);
             Some(CursorAt { image, x, y, scale, alpha, trail: (way.0 * short * k.0 * moved.scale(), way.1 * short * k.1 * moved.scale()) })
         });
-        Scene {
+        let zoom = size.0 as f32 / view.width;
+        let clip = Area::new((picture.x - view.x) * zoom, (picture.y - view.y) * zoom, picture.width * zoom, picture.height * zoom);
+        let notes = notes(&Around {
+            canvas: self.canvas,
+            whole: spread(self.whole[section], recording, usual),
+            k,
+            scale,
+            moved: &|x, y| moved.point(x, y),
+            by: moved.scale(),
+            view,
+            size,
+            seen,
+            clip: (part.width < 1.0).then_some((clip, (self.corner - self.inset).max(0.0) * scale * zoom)),
+        });
+        let scene = Scene {
             background: self.background,
             card,
             corner: self.corner * scale,
@@ -943,8 +978,10 @@ impl Look {
             lights,
             rings: if seen > 0.0 { self.rings(t, k, &moved, seen) } else { vec![] },
             cursor,
+            notes: vec![],
             camera: layout.filter(|l| l.alpha > 0.0).and_then(|l| self.film(&l, scale, &grow)),
-        }
+        };
+        (scene, notes)
     }
 
     fn film(&self, l: &Layout, scale: f32, grow: &dyn Fn(Area) -> Area) -> Option<CameraAt> {

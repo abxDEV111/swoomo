@@ -10,6 +10,8 @@ mod history;
 mod item;
 mod keys;
 mod little;
+mod note;
+mod own;
 mod panel;
 mod play;
 mod preview;
@@ -41,8 +43,8 @@ use rail::{Go, Group};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_export::Movie;
-use swoomo_project::{CameraLook, ClickEffect, Crop, Cuts, Edit, Effect, Frame, Project, Row, Rows, Section, Track as Sound, View, ZoomPart};
+use swoomo_export::{Held, Movie};
+use swoomo_project::{CameraLook, ClickEffect, Crop, Cuts, Edit, Effect, Frame, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Track as Sound, View, ZoomPart};
 use timeline::{Act, Given, Lane, Timeline, Track};
 use zoom::Zooms;
 
@@ -136,6 +138,12 @@ pub struct Editor {
     aiming: Option<usize>,
     /// What the picture on the screen looks at.
     looks_at: Option<((f32, f32), f32)>,
+    /// Where the recorded picture stands in it.
+    held: Option<Held>,
+    /// E19. While the mouse draws.
+    pen: Option<note::Pen>,
+    /// E19. While someone looks for a picture.
+    own: own::Own,
     export: Export,
     /// Size to draw in, and since when the window has wanted another one.
     size: Option<(u32, u32)>,
@@ -144,6 +152,8 @@ pub struct Editor {
     ahead: i64,
     /// The picture on the screen.
     shown: u64,
+    /// A text field had the keyboard before this picture.
+    typing: bool,
     /// The camera part in the settings.
     part_shown: Option<usize>,
     /// Goes on after the timeline is let go.
@@ -205,13 +215,13 @@ impl Stats {
 /// everything.
 fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
     let hidden = |r: Row| Row { hidden: r.hidden, locked: false };
-    let rows = Rows { zoom: hidden(e.rows.zoom), camera: hidden(e.rows.camera), items: hidden(e.rows.items), ..Rows::default() };
+    let rows = Rows { zoom: hidden(e.rows.zoom), camera: hidden(e.rows.camera), items: hidden(e.rows.items), notes: hidden(e.rows.notes), ..Rows::default() };
     let e = Edit { rows, markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
     if !cropping {
         return e;
     }
     let camera = CameraLook::hidden();
-    Edit { crop: None, frame: None, camera, items: vec![], click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
+    Edit { crop: None, frame: None, camera, items: vec![], notes: vec![], click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
 }
 
 /// U1. What stands between two parts of the window. It can be pulled, and shows
@@ -241,10 +251,10 @@ impl Editor {
             Err(e) => (Edit::default(), Some(Message::error((w().broken_settings)(&format!("{e:#}"))))),
         };
         // Until the recording is open. Then nothing jumps.
-        let items = !edit.items.is_empty();
+        let (notes, items) = (!edit.notes.is_empty(), !edit.items.is_empty());
         let lanes = project.load().map_or(vec![], |r| {
             let has = |what: fn(&Section) -> bool| r.sections.iter().any(what);
-            timeline::lanes(items, has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()))
+            timeline::lanes(notes, items, has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()))
         });
         let card = cc.wgpu_render_state.as_ref().map(|g| (g.device.clone(), g.queue.clone()));
         let preview = Preview::start(project.clone(), card, cc.egui_ctx.clone());
@@ -267,11 +277,15 @@ impl Editor {
             auto: None,
             aiming: None,
             looks_at: None,
+            held: None,
+            pen: None,
+            own: own::Own::default(),
             export: Export::default(),
             size: None,
             resized: None,
             ahead: 25_000_000,
             shown: 0,
+            typing: false,
             part_shown: None,
             resume: false,
             changed: None,
@@ -370,17 +384,91 @@ impl Editor {
         self.open.as_ref().map_or_else(Items::default, |o| Items::new(&self.edit.items, &o.cuts))
     }
 
+    /// E18, E19. Where texts and shapes stand in the video.
+    fn written(&self) -> Items {
+        self.open.as_ref().map_or_else(Items::default, |o| Items::of(self.edit.notes.iter().map(|n| (n.start, n.end)), &o.cuts))
+    }
+
     /// U1. They have a row as soon as there is one.
     fn follow_items(&mut self) {
-        let (wanted, place) = (!self.edit.items.is_empty(), self.lanes.iter().position(|l| *l == Lane::Items));
-        match place {
-            Some(i) if !wanted => drop(self.lanes.remove(i)),
-            None if wanted => {
-                let after = self.lanes.iter().position(|l| *l == Lane::Zoom).map_or(0, |i| i + 1);
-                self.lanes.insert(after, Lane::Items);
+        // The highlights first, so that the texts come above them.
+        for (lane, wanted) in [(Lane::Items, !self.edit.items.is_empty()), (Lane::Notes, !self.edit.notes.is_empty())] {
+            match self.lanes.iter().position(|l| *l == lane) {
+                Some(i) if !wanted => drop(self.lanes.remove(i)),
+                None if wanted => {
+                    let after = self.lanes.iter().position(|l| *l == Lane::Zoom).map_or(0, |i| i + 1);
+                    let after = after + usize::from(lane == Lane::Items && self.lanes.contains(&Lane::Notes));
+                    self.lanes.insert(after, lane);
+                }
+                _ => {}
             }
-            _ => {}
         }
+    }
+
+    /// E18, E19. Whether texts and shapes can be changed in the picture.
+    fn can_write(&self) -> bool {
+        let row = self.edit.rows.notes;
+        self.cropping.is_none() && !row.hidden && !row.locked && self.open.as_ref().is_some_and(|o| !o.transport.playing())
+    }
+
+    /// E18, E19. Texts and shapes in the picture: drawing, moving the chosen one,
+    /// and choosing another with a click. True if they took the click.
+    fn write_over(&mut self, ui: &mut Ui, place: Rect, canvas: &Response, movie: &Movie, notes: &[(usize, Rect)]) -> bool {
+        if !self.can_write() {
+            self.pen = None;
+            return false;
+        }
+        let on = note::On { place, held: self.held.as_ref(), canvas: movie.canvas(self.edit.crop) };
+        let chosen = self.drawing();
+        if let Some(pen) = &mut self.pen {
+            // Something else was chosen meanwhile.
+            if chosen.is_none() && !self.timeline.chosen.is_empty() {
+                self.pen = None;
+                return false;
+            }
+            let look = chosen.map_or_else(|| Note::new(NoteKind::Drawing, 1.0), |i| self.edit.notes[i].clone());
+            let moves = chosen.map_or(on.held.is_some(), |_| look.moves);
+            let line = pen.over(ui, &on, look.color, look.line * if moves { on.held.map_or(1.0, |h| h.level) } else { 1.0 });
+            let (Some(line), Some(field)) = (line, on.field(moves)) else { return true };
+            let i = chosen.unwrap_or_else(|| {
+                let Some(o) = &self.open else { return 0 };
+                let now = o.transport.now().min(o.cuts.length());
+                let at = item::new_place(Kind::Highlight, now, o.cuts.length());
+                // What was just drawn must be there at once.
+                let comes = if now < item::arrives(Kind::Highlight, &at) { Motion::None } else { Motion::Fade };
+                let time = (o.cuts.recording(at.start), o.cuts.recording_end(at.end));
+                self.edit.notes.push(Note { start: time.0, end: time.1, moves, x: 0.0, y: 0.0, width: 0.0, height: 0.0, comes, ..look });
+                self.edit.notes.len() - 1
+            });
+            note::add_line(&mut self.edit.notes[i], &line, field);
+            self.timeline.chosen.set(Thing::Note(i));
+            return true;
+        }
+        let mut write = false;
+        if let Some(Thing::Note(i)) = self.timeline.chosen.only()
+            && let Some((_, drawn)) = notes.iter().find(|n| n.0 == i)
+            && let Some(n) = self.edit.notes.get_mut(i)
+        {
+            write = note::over(ui, &on, n, *drawn) && n.kind == NoteKind::Text;
+        }
+        for (i, r) in notes {
+            if let Some(n) = self.edit.notes.get(*i) {
+                theme::named(&ui.interact(*r, ui.scope_id().with(("note there", i)), Sense::hover()), &(w().note_there)(&note::look(n).1), None);
+            }
+        }
+        let over = canvas.hover_pos().and_then(|p| note::at(&self.edit.notes, notes, &on, p));
+        if over.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let hit = over.filter(|_| canvas.clicked());
+        if let Some(i) = hit {
+            self.timeline.leave();
+            self.timeline.chosen.set(Thing::Note(i));
+        }
+        if let Some(o) = self.open.as_mut().filter(|_| write || hit.is_some() && canvas.double_clicked()) {
+            o.panel.writing = true;
+        }
+        hit.is_some()
     }
 
     /// E9, E10. The chosen one, if it is there at the white line and can be
@@ -398,11 +486,12 @@ impl Editor {
     /// U1. Names of the rows that would be in the video if they were not
     /// hidden.
     fn left_out(&mut self) -> Vec<String> {
-        let (zooms, items) = (!self.zooms().shown.is_empty(), !self.items().shown.is_empty());
+        let (zooms, items, notes) = (!self.zooms().shown.is_empty(), !self.items().shown.is_empty(), !self.written().shown.is_empty());
         let e = &self.edit;
         let there = |l: &Lane| match l {
             Lane::Zoom => zooms,
             Lane::Items => items,
+            Lane::Notes => notes,
             Lane::Camera => e.camera.parts.iter().any(|p| p.view != View::Screen),
             _ => true,
         };
@@ -434,8 +523,11 @@ impl Editor {
             let cuts = Arc::new(movie.cuts(&self.edit));
             // Plays by itself in tests without a keyboard.
             if std::env::var_os("SWOOMO_STATS").is_some_and(|v| v == "play") { transport.play(0, &cuts, self.edit.rows) } else { transport.stop(0) }
-            self.lanes = timeline::lanes(!self.edit.items.is_empty(), movie.has_camera(), movie.has_sound(Sound::Microphone), movie.has_sound(Sound::System));
+            self.lanes = timeline::lanes(!self.edit.notes.is_empty(), !self.edit.items.is_empty(), movie.has_camera(), movie.has_sound(Sound::Microphone), movie.has_sound(Sound::System));
             let background = Background::start(movie.clone(), copy, ui.ctx().clone());
+            // E18. Looking for all fonts takes a moment.
+            let notes = movie.notes().clone();
+            std::thread::spawn(move || notes.prepare());
             Open { transport, panel: Panel::new(ui.ctx(), &movie, &self.edit), cuts, movie: movie.clone(), background, copy, little: None }
         });
         // Switched on or off in the settings.
@@ -462,9 +554,10 @@ impl Editor {
             ui.ctx().request_repaint();
         }
         self.preview.ask(Want { edit: self.look.clone(), size: self.size.unwrap_or(pixels), t: t.min(o.cuts.length() - 1), playing: o.transport.playing() });
-        let (mut small, mut ground, mut held) = (None, None, None);
+        let (mut small, mut ground, mut held, mut notes) = (None, None, None, vec![]);
         if let Some(d) = self.preview.picture() {
             (small, ground, held, self.looks_at) = (d.small, d.ground, d.held, Some(d.looks_at));
+            notes = d.notes.iter().map(|(i, a)| (*i, Rect::from_min_size(place.min + vec2(a.x, a.y) * size, vec2(a.width, a.height) * size))).collect();
             if let Some(id) = self.screen.texture(&d, ui.ctx(), frame) {
                 egui::Image::new((id, size)).paint_at(ui, place);
             }
@@ -482,6 +575,7 @@ impl Editor {
                 s.count(d.number, self.ahead);
             }
         }
+        self.held = held;
         if let Some(why) = self.preview.error() {
             middle(ui, area, colors().red, &(w().preview_stopped)(&why));
         }
@@ -507,15 +601,16 @@ impl Editor {
         let part = self.edit.camera.at(o.at());
         let on_box = small.filter(|_| !self.edit.rows.camera.locked).is_some_and(|s| camera::over(ui, place, &movie, &mut self.edit, part, s));
         // And one that was chosen before the camera.
-        let was = self.edit.items.clone();
+        let (was, words) = (self.edit.items.clone(), self.edit.notes.clone());
         if let (Some(i), Some(h)) = (self.places(), &held) {
             item::over(ui, place, h, uncropped, &mut self.edit.items[i]);
         }
-        if self.edit.camera != before || self.edit.items != was {
+        let on_note = self.write_over(ui, place, &canvas, &movie, &notes);
+        if self.edit.camera != before || self.edit.items != was || self.edit.notes != words {
             self.changed = Some(Instant::now());
             ui.ctx().request_repaint();
         }
-        if canvas.clicked() || on_box {
+        if canvas.clicked() && !on_note || on_box {
             self.play_or_pause();
         }
     }
@@ -540,13 +635,13 @@ impl Editor {
         ui.painter().hline(all.x_range(), tools.bottom(), Stroke::new(1.0, colors().line));
         // The buttons may have changed something.
         self.follow_items();
-        let (zooms, items) = (self.zooms(), self.items());
+        let (zooms, items, written) = (self.zooms(), self.items(), self.written());
         let automatic = self.has_automatic();
         let Some(o) = &self.open else { return };
         let (cuts, now, frozen) = (o.cuts.clone(), o.transport.now(), self.cropping.is_some());
         let filmed = movie.filmed(i64::from(self.edit.camera.delay) * 1_000_000);
         let camera = movie.has_camera().then_some(Track { parts: &self.edit.camera.parts, filmed: &filmed });
-        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, items: &items, kinds: &self.edit.items, clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.background.waves(), small: !fit.names, frozen };
+        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, items: &items, kinds: &self.edit.items, written: &written, notes: &self.edit.notes, clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.background.waves(), small: !fit.names, frozen };
         let act = ui.scope_builder(egui::UiBuilder::new().max_rect(all.with_min_y(tools.bottom() + 1.0)), |ui| self.timeline.show(ui, &given)).inner;
         if let Some(l) = &o.little {
             l.finish(self.edit.crop);
@@ -575,6 +670,17 @@ impl Editor {
                     }
                     if to.end != was.end {
                         v.end = cuts.recording_end(to.end);
+                    }
+                }
+            }
+            Some(Act::Note(i, to)) => {
+                if let Some(was) = written.place(i) {
+                    let n = &mut self.edit.notes[i];
+                    if to.start != was.start {
+                        n.start = cuts.recording(to.start);
+                    }
+                    if to.end != was.end {
+                        n.end = cuts.recording_end(to.end);
                     }
                 }
             }
@@ -609,7 +715,7 @@ impl Editor {
 
     /// U1. The settings: of what is chosen, or else one group of them.
     fn side(&mut self, ui: &mut Ui) {
-        let (zooms, items) = (self.zooms(), self.items());
+        let (zooms, items, written) = (self.zooms(), self.items(), self.written());
         let (part, keys) = (self.part_shown, !self.covered(ui.ctx()));
         let Some(o) = &mut self.open else { return };
         if let Some(c) = &mut self.cropping {
@@ -627,7 +733,7 @@ impl Editor {
             return o.panel.group(ui, self.group, &mut self.edit, &o.cuts, part, upright);
         }
         let (mut cuts, parts) = ((*o.cuts).clone(), self.edit.camera.parts.len());
-        let about = thing::About { zooms: &zooms, items: &items, upright, shape: o.movie.shape(None) };
+        let about = thing::About { zooms: &zooms, items: &items, written: &written, note: note::About { notes: o.movie.notes(), held: self.held.as_ref(), drawing: self.pen.is_some() }, upright, shape: o.movie.shape(None) };
         let ask = thing::show(ui, &mut o.panel, &self.timeline.chosen, &mut self.edit, &mut cuts, &about);
         // The numbers are others now.
         if self.edit.camera.parts.len() != parts {
@@ -641,6 +747,7 @@ impl Editor {
             Some(Ask::Delete) => self.delete_chosen(),
             Some(Ask::Cut(t)) => self.cut_there(&[t]),
             Some(Ask::CutAtMarkers) => self.cut_at_markers(),
+            Some(Ask::Draw(on)) => self.draw(on),
             Some(Ask::Zoom(i, new)) => self.change_zoom(i, new),
             None => {}
         }
@@ -677,6 +784,27 @@ impl Editor {
         }
         if width.is_some() || height.is_some() {
             ui.ctx().request_repaint();
+        }
+    }
+
+    /// E19. A picture that was chosen, or dropped on the window.
+    fn follow_own(&mut self, ctx: &egui::Context) {
+        let Some(o) = &self.open else { return };
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+        if let Some(path) = dropped.filter(|_| self.cropping.is_none() && !self.export.is_open()) {
+            o.transport.pause();
+            self.own.take(&o.movie, ctx, path);
+        }
+        match self.own.follow(&o.movie, ctx) {
+            Some(Ok(a)) => {
+                let now = o.transport.now();
+                self.add_note(NoteKind::Picture, now, Some(a));
+                // The rest of this picture has looked for changes already.
+                self.changed = Some(Instant::now());
+                ctx.request_repaint();
+            }
+            Some(Err(why)) => self.message = Some(Message::error((w().picture_failed)(&why))),
+            None => {}
         }
     }
 
@@ -779,7 +907,7 @@ impl eframe::App for Editor {
         let fit = Fit::of(size);
         let (width, height) = { let s = lock(&self.settings); (s.panel_width, s.timeline_height) };
         let width = width.unwrap_or(PANEL_USUAL[usize::from(!fit.tiny)]).min(size.x - rail::WIDTH - PICTURE.x).clamp(*PANEL.start(), *PANEL.end());
-        let [least, usual, most] = timeline::heights(&self.lanes, self.items().lines, !fit.names);
+        let [least, usual, most] = timeline::heights(&self.lanes, (self.written().lines, self.items().lines), !fit.names);
         let most = most.min(size.y - TOP - TOOLS - PICTURE.y).max(least);
         let height = height.unwrap_or(usual.min(size.y * 0.42)).clamp(least, most);
 
@@ -850,6 +978,7 @@ impl eframe::App for Editor {
                 self.export.show(&ctx, &self.project, &o.movie, &self.edit, &hidden);
             }
         }
+        self.follow_own(&ctx);
         if self.deleting {
             self.delete(&ctx);
         }
@@ -858,6 +987,7 @@ impl eframe::App for Editor {
         }
         settings_window::modal(&ctx, &mut self.settings_window, &self.settings);
         self.say(&ctx, picture);
+        self.typing = ctx.text_edit_focused();
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {

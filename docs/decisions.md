@@ -518,6 +518,45 @@ Blur, pixels and covers (E9), and highlights (E10). They stand in one row of the
 | Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10 |
 | All checks | **Pass**: `scripts/check.sh x11` reports 215 passed, 0 failed, 5 skipped, and PASS for licences and X11. The lints found one thing in a test, and pass since |
 
+## Phase 3, step 5 of 10: text and shapes
+
+Texts (E18), and arrows, lines, boxes, circles, numbered steps, own pictures and free drawing (E19). They have a row of their own and are placed in the picture.
+
+- **Each one becomes a finished picture once**, by `cosmic-text` and `tiny-skia`. After that it is only placed, like the pointer. For a zoom it is drawn 2, 4 or 8 times as large, so it stays sharp. At most 384 MB of these pictures are kept.
+- **All letters are bold.** Fonts for other scripts have few weights, and a replacement is only found if its weight is exactly the same.
+- **The order** is recording, masks, dimming, texts and shapes, clicks, pointer, camera. Those that keep their place in the video stand above the camera too, because they do not belong to the recording.
+- **Typed letters** come 45 ms apart. A long text hurries, so it is complete after 60% of its time.
+- **Own pictures are copied into the project** as `pictures/1.png` and so on, at most 4096 pixels wide or high. PNG, JPEG and WebP work. SVG does not, because it would need another large library. Nothing else in the file comes along, such as the place where a photo was taken. After deleting one, its file stays, because undo may need it.
+- **To choose a picture, the app asks for the desktop's own window.** Where there is none, it shows a list of its own.
+- **What is missing is named**, in the settings and before an export: a font, letters that no font has, a picture. Inter takes the place of a missing font.
+- **All of them are drawn in one go on the card.** At first each was a step of its own, which cost more.
+
+Found on the way, and older than this step:
+
+- **The app could neither paste from other programs nor copy to them.** A part of `eframe` was switched off, so "Copy command" in the settings did nothing either. Copying and pasting between two programs works now, on X11 and Wayland.
+- **After "Cancel", the export window stayed as low as the progress view**, and its buttons were out of sight. A dialog of `egui` never grows by itself.
+- **A slider changed values outside its range only by showing them.** Now only what someone enters is held inside.
+- **Exports cannot be made faster in a cheap way.** A larger pipe to FFmpeg, a lower priority for it, and 8 or 16 threads all changed nothing, or made it slower. The processor is full, mostly with x264.
+
+| Check | Result |
+| --- | --- |
+| Latin, Russian, Chinese and Arabic | **Pass**: every letter is found, Arabic is joined and goes from right to left. Also typed in the editor and looked at. Picture: `cargo run --release -p swoomo-notes --example notes-sheet -- out.png` |
+| Their place | **Pass**: 1560 places checked in every kind of zoom, at most 0.50 pixels away (limit 1) |
+| A missing font | **Pass**: named in the settings, in the export window and by `swoomo export`. The text shows in Inter |
+| Card and processor draw the same | **Pass**: 61 dB. 45 is the least |
+| Old projects | **Pass**: the same file, byte for byte, as from step 4, for a recording with camera and sound: finished, with `--plain`, and with a mask and a highlight |
+| Export with 20, scrolling | **Pass**: 71 to 73 pictures a second (limit 67), 75 without them |
+| Export with 20, typing | **Not passed**: 78 to 80 pictures a second (limit 88). Without them it is 83, and step 4 gives 83 too. The limit was measured with OpenH264, which still gives 87 today, and 81 with 20 texts and shapes. x264, which the owner chose, needs more of the processor |
+| Export with 20 in the app | 6 s of video in 4.1 s, 3.9 s without them |
+| Preview with 20 | 276 to 283 pictures a second, about 300 without them. 60 are needed |
+| Used like a person: the editor | **Pass**: `scripts/test-editor.sh`, 633 checks with `SWAP=1`, 57 of them on each of two desktops about this. The other way round, three checks failed because one of these tests ended the program too early. It passes since |
+| Used like a person: the bar | **Pass**: `scripts/test-bar.sh`, 212 checks |
+| Size of the packages | AppImage 25 MB and `.deb` 18 MB, 21 and 15 before. The letters of all scripts and the formats for pictures need that much |
+| Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10. Each now also exports texts in Inter and in a font of its own, and names a missing font and missing letters. Such letters show as boxes with "no glyph" |
+| All checks | **Pass**: `scripts/check.sh x11` reports 232 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11 |
+
+Commands for the speed: `NOTES=20 scripts/export-speed.sh 20 "typing scroll" gpu:x264`, and without `NOTES`, in turns on a rested laptop.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

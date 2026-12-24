@@ -261,9 +261,11 @@ impl Painter<'_> {
             out[x * 4..][..4].copy_from_slice(&[b, g, r, 255]);
             x += 1;
         }
+        self.notes(y, out, false);
         self.rings(y, out);
         self.cursor(y, out);
         self.camera(y, out, film);
+        self.notes(y, out, true);
     }
 
     /// E10. Darkens the recording's pixels in one row, except in the lights.
@@ -284,6 +286,50 @@ impl Painter<'_> {
             }
             let keep = (1.0 - s.dim * (1.0 - light)) * (1.0 - glow);
             row[x] = row[x].map(|v| v * keep + 255.0 * glow);
+        }
+    }
+
+    /// E18, E19. The same as notes.wgsl.
+    fn notes(&self, y: usize, out: &mut [u8], above: bool) {
+        let size = (self.width as u32, self.height as u32);
+        for n in self.s.notes.iter().filter(|n| n.above == above) {
+            let Some((left, top, width, height)) = n.part(size).filter(|p| (p.1..p.1 + p.3).contains(&(y as u32))) else { continue };
+            debug_assert!(top + height <= size.1);
+            let (i, (clip, corner)) = (&*n.image, n.clip_or_all(size));
+            let from = i.rgba.as_chunks::<4>().0;
+            // What one output pixel covers of the picture: from, to, and which
+            // of its pixels are touched.
+            let covers = |at: usize, start: f32, size: f32, whole: u32| {
+                let step = whole as f32 / size;
+                let (middle, half) = ((at as f32 + 0.5 - start) * step, step.max(1.0) * 0.5);
+                let (a, b) = (middle - half, middle + half);
+                (a, b, a.floor().max(0.0) as usize..(b.ceil().max(0.0) as usize).min(whole as usize))
+            };
+            let part = |a: f32, b: f32, at: usize| b.min(at as f32 + 1.0) - a.max(at as f32);
+            let (above, below, rows) = covers(y, n.area.y, n.area.height, i.height);
+            for x in left as usize..(left + width) as usize {
+                let (before, after, columns) = covers(x, n.area.x, n.area.width, i.width);
+                let mut sum = [0f32; 4];
+                for row in rows.clone() {
+                    let down = part(above, below, row);
+                    for column in columns.clone() {
+                        let part = part(before, after, column) * down;
+                        let p = from[row * i.width as usize + column];
+                        for c in 0..4 {
+                            sum[c] += f32::from(p[c]) * part;
+                        }
+                    }
+                }
+                if sum[3] <= 0.0 {
+                    continue;
+                }
+                let inside = (0.5 - edge(x as f32 + 0.5, y as f32 + 0.5, &clip, corner)).clamp(0.0, 1.0);
+                let k = n.alpha * inside / ((after - before) * (below - above));
+                let keep = 1.0 - sum[3] * k / 255.0;
+                for (o, v) in out[x * 4..][..3].iter_mut().zip([sum[2], sum[1], sum[0]]) {
+                    *o = (f32::from(*o) * keep + v * k + 0.5) as u8;
+                }
+            }
         }
     }
 

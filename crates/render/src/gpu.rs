@@ -2,7 +2,8 @@
 //! colors.wgsl.
 
 use crate::film::{Film, Ready};
-use crate::{CursorImage, FilmOf, Format, LARGEST, MOST_LIGHTS, MOST_RINGS, Plan, Scene, check, taps};
+use crate::notes::{AllReady, Notes};
+use crate::{Area, CursorImage, FilmOf, Format, LARGEST, MOST_LIGHTS, MOST_RINGS, Plan, Scene, check, taps};
 use anyhow::{Context, bail, ensure};
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -76,6 +77,7 @@ pub struct Gpu {
     reading: VecDeque<Reading>,
     spare: Vec<wgpu::Buffer>,
     film: Option<Film>,
+    notes: Option<Notes>,
     failure: Failure,
 }
 
@@ -101,10 +103,9 @@ fn pass(work: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group:
     pass_rows(work, pipeline, group, to, None, true);
 }
 
-/// The same for a part only: left, top, width and height. Without `clear`, it
-/// is drawn over what is there.
-pub(crate) fn pass_rows(work: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, to: &wgpu::TextureView, part: Option<(u32, u32, u32, u32)>, clear: bool) {
-    let mut pass = work.begin_render_pass(&wgpu::RenderPassDescriptor {
+/// Without `clear`, everything is drawn over what is there.
+pub(crate) fn begin<'a>(work: &'a mut wgpu::CommandEncoder, to: &wgpu::TextureView, clear: bool) -> wgpu::RenderPass<'a> {
+    work.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: to,
             depth_slice: None,
@@ -112,7 +113,12 @@ pub(crate) fn pass_rows(work: &mut wgpu::CommandEncoder, pipeline: &wgpu::Render
             ops: wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
         })],
         ..Default::default()
-    });
+    })
+}
+
+/// The same as `pass` for a part only: left, top, width and height.
+pub(crate) fn pass_rows(work: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, to: &wgpu::TextureView, part: Option<(u32, u32, u32, u32)>, clear: bool) {
+    let mut pass = begin(work, to, clear);
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
     if let Some((x, y, width, height)) = part {
@@ -241,6 +247,7 @@ impl Gpu {
             reading: VecDeque::new(),
             spare: vec![],
             film: None,
+            notes: None,
             failure: Failure::default(),
             device,
             queue,
@@ -304,11 +311,8 @@ impl Gpu {
     pub fn show(&mut self, s: &Scene, recording: &Frame, changed: bool, film: FilmOf, to: &wgpu::TextureView) -> anyhow::Result<()> {
         let mut work = self.device.create_command_encoder(&Default::default());
         let group = self.prepare(s, recording, changed, &mut work)?;
-        let over = self.prepare_film(s, film, &mut work);
-        pass(&mut work, &self.to_screen, &group, to);
-        if let (Some(f), Some(r)) = (&self.film, &over) {
-            f.draw(&mut work, r, to, true);
-        }
+        let (notes, film) = (self.prepare_notes(s), self.prepare_film(s, film, &mut work));
+        self.layers(&mut work, &group, &notes, &film, to, true);
         self.queue.submit([work.finish()]);
         self.check()
     }
@@ -389,6 +393,36 @@ impl Gpu {
         self.film.get_or_insert_with(|| Film::new(&self.device, size)).prepare(&self.device, &self.queue, work, size, c, image, new)
     }
 
+    fn prepare_notes(&mut self, s: &Scene) -> Option<AllReady> {
+        if s.notes.is_empty() {
+            self.notes.iter_mut().for_each(Notes::rest);
+            return None;
+        }
+        let pointer = s.cursor.map(|c| {
+            let (i, way) = (&self.cursors[c.image], (c.trail.0.abs() + 2.0 * c.scale, c.trail.1.abs() + 2.0 * c.scale));
+            let (x, y) = (c.x - i.hot.0 * c.scale - way.0 / 2.0, c.y - i.hot.1 * c.scale - way.1 / 2.0);
+            Area::new(x, y, i.width as f32 * c.scale + way.0, i.height as f32 * c.scale + way.1)
+        });
+        let notes = self.notes.get_or_insert_with(|| Notes::new(&self.device, &self.layout));
+        Some(notes.prepare(&self.device, &self.queue, (self.width, self.height), s, pointer, self.width as f32 / s.view.width))
+    }
+
+    /// Everything, from the background to the camera and what lies above it.
+    fn layers(&self, work: &mut wgpu::CommandEncoder, scene: &wgpu::BindGroup, notes: &Option<AllReady>, film: &Option<Ready>, to: &wgpu::TextureView, screen: bool) {
+        let notes = self.notes.as_ref().zip(notes.as_ref());
+        match notes {
+            Some((n, r)) => n.below(work, r, scene, to, screen),
+            // Much more usual, and faster in one go.
+            None => pass(work, if screen { &self.to_screen } else { &self.pipeline }, scene, to),
+        }
+        if let (Some(f), Some(r)) = (&self.film, film) {
+            f.draw(work, r, to, screen);
+        }
+        if let Some((n, r)) = notes {
+            n.above(work, r, to, screen);
+        }
+    }
+
     fn group(&self, recording: &wgpu::Texture, pointer: &wgpu::TextureView) -> wgpu::BindGroup {
         let views = [recording, &self.columns, &self.rows].map(|t| t.create_view(&Default::default()));
         let bind = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
@@ -409,12 +443,8 @@ impl Gpu {
         ensure!(self.reading.len() < DEPTH, "too many frames on the way");
         let mut work = self.device.create_command_encoder(&Default::default());
         let group = self.prepare(s, recording, changed, &mut work)?;
-        let over = self.prepare_film(s, film, &mut work);
-        let target = self.target.create_view(&Default::default());
-        pass(&mut work, &self.pipeline, &group, &target);
-        if let (Some(f), Some(r)) = (&self.film, &over) {
-            f.draw(&mut work, r, &target, false);
-        }
+        let (notes, film) = (self.prepare_notes(s), self.prepare_film(s, film, &mut work));
+        self.layers(&mut work, &group, &notes, &film, &self.target.create_view(&Default::default()), false);
         let done = match &self.packed {
             Some(packed) => {
                 pass(&mut work, &self.to_yuv, &self.only(&self.to_yuv, &self.target), &packed.create_view(&Default::default()));

@@ -1,7 +1,7 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, Clip, Item, Project, Rows, ZoomPart, write_atomic};
+use crate::{CameraLook, Clip, Item, Note, Project, Rows, ZoomPart, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use swoomo_cursors::Style as CursorStyle;
@@ -15,7 +15,8 @@ use swoomo_motion::{Smoothing, Style};
 /// 6: `ZoomPart::auto`.
 /// 7: `rows`. Version 6 is the same without it.
 /// 8: `items` and `rows.items`. Version 7 is the same without them.
-pub const EDIT_SCHEMA: u32 = 8;
+/// 9: `notes` and `rows.notes`. Version 8 is the same without them.
+pub const EDIT_SCHEMA: u32 = 9;
 
 const EDIT: &str = "project.json";
 
@@ -60,6 +61,8 @@ pub struct Edit {
     pub camera: CameraLook,
     /// E9, E10. Highlights and masks. A later one lies above the ones before.
     pub items: Vec<Item>,
+    /// E18, E19. Texts and shapes. A later one lies above the ones before.
+    pub notes: Vec<Note>,
     /// U1. What is hidden or locked on the timeline.
     pub rows: Rows,
 }
@@ -137,6 +140,7 @@ impl Default for Edit {
             markers: vec![],
             camera: CameraLook::default(),
             items: vec![],
+            notes: vec![],
             rows: Rows::default(),
         }
     }
@@ -216,6 +220,7 @@ impl Edit {
             z.sort_by_key(|z| z.start);
         }
         self.items.retain_mut(Item::repair);
+        self.notes.retain_mut(Note::repair);
         // `Cuts::new` looks after the clips, because it knows the length.
     }
 }
@@ -274,14 +279,14 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BoxShape, Form, Kind, Row, View};
+    use crate::{BoxShape, Form, Kind, Motion, NoteKind, Row, View};
 
     #[test]
     fn settings_come_back_and_bad_ones_are_repaired() {
         let t = tempfile::tempdir().unwrap();
         let p = Project::create(t.path(), "Demo").unwrap();
         assert_eq!(p.load_edit().unwrap(), Edit::default());
-        let edit = Edit { style: Style::Smooth, clips: vec![Clip { start: 5, end: 90, speed: 2.0 }], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], zooms: Some(vec![ZoomPart { start: 5, end: 80, stay: true, ..ZoomPart::default() }]), items: vec![Item { kind: Kind::Cover, x: 0.1, follow: true, ..Item::default() }], rows: Rows { microphone: Row { hidden: true, locked: true }, ..Rows::default() }, ..Edit::plain() };
+        let edit = Edit { style: Style::Smooth, clips: vec![Clip { start: 5, end: 90, speed: 2.0 }], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], zooms: Some(vec![ZoomPart { start: 5, end: 80, stay: true, ..ZoomPart::default() }]), items: vec![Item { kind: Kind::Cover, x: 0.1, follow: true, ..Item::default() }], notes: vec![Note { words: "Привет\n你好".into(), ..Note::default() }, Note { strokes: vec![vec![(0.1, 0.2), (0.3, 0.4)]], ..Note::new(NoteKind::Drawing, 1.5) }], rows: Rows { microphone: Row { hidden: true, locked: true }, ..Rows::default() }, ..Edit::plain() };
         p.save_edit(&edit).unwrap();
         assert_eq!(p.load_edit().unwrap(), edit);
 
@@ -329,6 +334,13 @@ mod tests {
         let i = p.load_edit().unwrap().items;
         assert_eq!(i.iter().map(|i| (i.kind, i.x, i.width, i.height)).collect::<Vec<_>>(), [(Kind::Blur, 0.0, 1.0, 1.0), (Kind::Highlight, 0.5, 0.5, Item::SMALLEST)]);
         assert_eq!((i[0].blocks, i[1].dim, i[1].form), (*Item::BLOCKS.start(), 1.0, Form::Circle));
+        // E18, E19. Nothing outside of the project may be read, and broken
+        // numbers do no harm.
+        write(r#"{"schema_version": 9, "notes": [{"end": 9, "words": "a", "size": 1e9, "x": 1e99, "goes": "typed"}, {"end": 9, "kind": "picture", "file": "../../secret.png"},
+            {"end": 9, "kind": "drawing", "strokes": [[], [[7, -1]]]}, {"end": 9, "kind": "drawing"}, {"end": 9, "kind": "arrow", "width": -0.5, "height": 0.25, "comes": "typed", "bend": 9}, {"start": 9, "end": 9}]}"#);
+        let n = p.load_edit().unwrap().notes;
+        assert_eq!(n.iter().map(|n| (n.kind, n.width, n.comes, n.goes)).collect::<Vec<_>>(), [(NoteKind::Text, 0.0, Motion::Pop, Motion::None), (NoteKind::Drawing, Note::SMALLEST, Motion::Pop, Motion::Fade), (NoteKind::Arrow, -0.5, Motion::None, Motion::Fade)]);
+        assert_eq!((n[0].x, n[0].size, n[1].strokes.clone(), n[2].bend), (0.5, 240.0, vec![vec![(1.0, 0.0)]], 0.5));
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));
         write("{");

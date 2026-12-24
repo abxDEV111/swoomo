@@ -32,6 +32,7 @@ fn main() -> anyhow::Result<()> {
             lights: vec![],
             rings: vec![],
             cursor: None,
+            notes: vec![],
             camera: None,
         };
         let start = Instant::now();

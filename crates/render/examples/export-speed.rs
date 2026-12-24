@@ -2,6 +2,8 @@
 //!
 //! Usage: export-speed <recording.mkv> <seconds of video> <gpu|cpu> <openh264|x264|nothing|pipe> [out.mkv]
 //! `pipe` writes raw NV12 pictures to the standard output, for another encoder.
+//! `NOTES=20` in front adds that many texts and shapes. All of them are there all
+//! the time.
 //! `scripts/export-speed.sh` makes the recordings and runs every case.
 
 use anyhow::Context;
@@ -10,14 +12,33 @@ use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 use std::time::{Duration, Instant};
 use swoomo_media::*;
+use swoomo_notes::{Painter, Scale};
+use swoomo_project::{Note, NoteKind, TextStyle};
 use swoomo_render::*;
 
 const W: u32 = 1920;
 const H: u32 = 1080;
 
+/// A text or a shape, and its corner from its middle.
+type Drawn = (Arc<NoteImage>, f32, f32);
+
+/// They are drawn for the closest zoom, as the app does.
+const LEVEL: f32 = 2.0;
+
+/// The usual ones, in turns.
+fn texts(count: usize) -> Vec<Drawn> {
+    let text = |words: &str, style: TextStyle| Note { words: words.into(), style, color: style.color(), ..Note::new(NoteKind::Text, 1.6) };
+    let shape = |kind| Note::new(kind, 16.0 / 9.0);
+    let all = [text("Press Publish", TextStyle::Label), shape(NoteKind::Arrow), Note { fill: 0.2, width: 0.15, ..shape(NoteKind::Box) }, shape(NoteKind::Number), text("Done!", TextStyle::Accent), shape(NoteKind::Circle), text("A new way", TextStyle::Title)];
+    let mut painter = Painter::new(".".into());
+    let scale = Scale { unit: (W as f32, H as f32), pixels: 1.0, part: (0.0, 0.0), level: LEVEL };
+    let made = (0..count).filter_map(|i| painter.draw(&Note { number: i as u32, ..all[i % all.len()].clone() }, &scale, None));
+    made.map(|d| (Arc::new(NoteImage { width: d.width, height: d.height, rgba: d.rgba }), d.left as f32, d.top as f32)).collect()
+}
+
 /// Two seconds in, two seconds near, two seconds out, two seconds far. The
 /// place changes each time, and the cursor never rests.
-fn scene(n: usize) -> Scene {
+fn scene(n: usize, texts: &[Drawn]) -> Scene {
     let t = n as f32 / 60.0;
     let ease = |v: f32| v * v * (3.0 - 2.0 * v);
     let near = match t % 8.0 {
@@ -30,6 +51,12 @@ fn scene(n: usize) -> Scene {
     let (w, h) = (W as f32 / zoom, H as f32 / zoom);
     let place = (t / 8.0).floor();
     let part = |k: f32| 0.5 + 0.5 * (place * k).sin();
+    let view = Area::new((W as f32 - w) * part(2.3), (H as f32 - h) * part(4.1), w, h);
+    let notes = texts.iter().enumerate().map(|(i, (image, left, top))| {
+        let (x, y) = (270.0 + (i % 5) as f32 * 340.0 + left, 170.0 + (i / 5 % 4) as f32 * 240.0 + top);
+        let (w, h) = (image.width as f32 / LEVEL, image.height as f32 / LEVEL);
+        NoteAt { image: image.clone(), area: Area::new((x - view.x) * zoom, (y - view.y) * zoom, w * zoom, h * zoom), alpha: 1.0, above: false, clip: None }
+    }).collect();
     Scene {
         background: [[0.36, 0.25, 0.83], [0.93, 0.42, 0.45]],
         card: Area::new(96.0, 54.0, 1728.0, 972.0),
@@ -38,11 +65,12 @@ fn scene(n: usize) -> Scene {
         inset_color: [0.0; 3],
         shadow: Shadow { strength: 0.5, blur: 40.0, down: 14.0 },
         source: Area::new(0.0, 0.0, W as f32, H as f32),
-        view: Area::new((W as f32 - w) * part(2.3), (H as f32 - h) * part(4.1), w, h),
+        view,
         dim: 0.0,
         lights: vec![],
         rings: vec![],
         cursor: Some(CursorAt { image: 0, alpha: 1.0, trail: (8.0, 6.0), x: 960.0 + 700.0 * (t * 0.9).sin(), y: 540.0 + 400.0 * (t * 1.3).cos(), scale: 0.9 }),
+        notes,
         camera: None,
     }
 }
@@ -80,6 +108,7 @@ fn main() -> anyhow::Result<()> {
     let frames = (secs.parse::<f64>()? * 60.0) as usize;
     let rgba = (0..32 * 32).flat_map(|i| if i % 32 <= i / 32 { [255, 255, 255, 255] } else { [0; 4] }).collect();
     let cursors = Arc::new(vec![CursorImage { width: 32, height: 32, hot: (0.0, 0.0), rgba }]);
+    let texts = texts(std::env::var("NOTES").map_or(0, |n| n.parse().unwrap_or(0)));
     let mut renderer = match draw.as_str() {
         "gpu" => Renderer::Gpu(Box::new(Gpu::new(W, H, Format::Yuv, cursors)?)),
         _ => Renderer::Cpu(Cpu::new(W, H, Format::Yuv, cursors)?),
@@ -163,7 +192,7 @@ fn main() -> anyhow::Result<()> {
         for n in 0..frames {
             let img = read_rx.recv().context("reading stopped")?;
             let one = Instant::now();
-            renderer.draw(&scene(n), &img, true, None)?;
+            renderer.draw(&scene(n, &texts), &img, true, None)?;
             drawing += one.elapsed();
             let _ = read_back.try_send(img);
             while renderer.is_full() || (n + 1 == frames && renderer.waiting() > 0) {

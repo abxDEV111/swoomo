@@ -88,7 +88,8 @@ fn copy_at(q: vec2f, size: vec2i) -> vec4f {
                mix(dot_of(i + vec2i(0, 1), size), dot_of(i + vec2i(1, 1), size), part.x), part.y);
 }
 
-fn paint(at: vec4f) -> vec4f {
+// Everything below texts and shapes.
+fn ground(at: vec4f) -> vec3f {
     let zoom = f.corners.z;
     let p = f.view.xy + at.xy / zoom;
     let canvas = f.view.zw * zoom;
@@ -109,11 +110,22 @@ fn paint(at: vec4f) -> vec4f {
         }
         c = mix(c, screen, picture);
     }
+    return c;
+}
+
+// Clicks and the pointer over a colour that is multiplied by its alpha.
+fn marks(under: vec4f, at: vec4f) -> vec4f {
+    let zoom = f.corners.z;
+    let p = f.view.xy + at.xy / zoom;
+    var c = under.rgb;
+    var alpha = under.a;
     for (var i = 0; i < f.counts.z; i++) {
         let r = f.rings[i * 2];
         let color = f.rings[i * 2 + 1];
         let off = abs(length(p - r.xy) - r.z + r.w * 0.5) - r.w * 0.5;
-        c = mix(c, color.rgb, clamp(0.5 - off * zoom, 0.0, 1.0) * color.a);
+        let part = clamp(0.5 - off * zoom, 0.0, 1.0) * color.a;
+        c = mix(c, color.rgb, part);
+        alpha = mix(alpha, 1.0, part);
     }
     if f.cursor.w > 0.0 {
         let size = vec2i(textureDimensions(pointer));
@@ -127,9 +139,14 @@ fn paint(at: vec4f) -> vec4f {
             }
             sum *= f.trail.z / f32(f.counts.w);
             c = c * (1.0 - sum.a) + sum.rgb;
+            alpha = alpha * (1.0 - sum.a) + sum.a;
         }
     }
-    return vec4f(c, 1.0);
+    return vec4f(c, alpha);
+}
+
+fn paint(at: vec4f) -> vec4f {
+    return vec4f(marks(vec4f(ground(at), 1.0), at).rgb, 1.0);
 }
 
 // For the screen.
@@ -140,4 +157,21 @@ fn paint(at: vec4f) -> vec4f {
 // Blue first, as in the recording's pictures.
 @fragment fn save(@builtin(position) at: vec4f) -> @location(0) vec4f {
     return paint(at).bgra;
+}
+
+// With texts and shapes, these go below and above them.
+@fragment fn show_ground(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    return vec4f(ground(at), 1.0);
+}
+
+@fragment fn save_ground(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    return vec4f(ground(at), 1.0).bgra;
+}
+
+@fragment fn show_marks(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    return marks(vec4f(0.0), at);
+}
+
+@fragment fn save_marks(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    return marks(vec4f(0.0), at).bgra;
 }

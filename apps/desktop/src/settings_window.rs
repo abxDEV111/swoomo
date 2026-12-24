@@ -243,7 +243,7 @@ impl SettingsWindow {
             Ok((start, a)) => (Some(start), a),
         };
         self.choosing = match answer {
-            Answer::NoWindow => Choosing::Here(Folders::new(start.unwrap_or_else(|| "/".into()), ctx)),
+            Answer::NoWindow => Choosing::Here(Folders::new(start.unwrap_or_else(|| "/".into()), &[], ctx)),
             _ => Choosing::No,
         };
         if let Answer::Folder(f) = answer {
@@ -286,8 +286,8 @@ impl SettingsWindow {
         ui.add_space(4.0);
         match &*lock(&here.inside) {
             None => waiting(ui, w().looking),
-            Some(all) if all.is_empty() => drop(ui.label(dim(w().no_folders))),
-            Some(all) => {
+            Some((all, _)) if all.is_empty() => drop(ui.label(dim(w().no_folders))),
+            Some((all, _)) => {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 for name in all {
                     if entry(ui, Icon::Folder, name, colors().text).clicked() {
@@ -298,7 +298,7 @@ impl SettingsWindow {
         }
         let at = here.at.clone();
         if let Some(to) = go {
-            self.choosing = Choosing::Here(Folders::new(to, ui.ctx()));
+            self.choosing = Choosing::Here(Folders::new(to, &[], ui.ctx()));
         } else if take {
             self.choosing = Choosing::No;
             self.use_folder(at, settings);
@@ -500,21 +500,25 @@ fn ask_desktop(start: PathBuf, ctx: egui::Context) -> Receiver<(PathBuf, Answer)
 }
 
 /// A folder and what is in it.
-struct Folders {
-    at: PathBuf,
-    /// `None` until they are read.
-    inside: Shared<Option<Vec<String>>>,
+pub struct Folders {
+    pub at: PathBuf,
+    /// The folders, and the files that were asked for. `None` until they are
+    /// read.
+    pub inside: Shared<Option<(Vec<String>, Vec<String>)>>,
 }
 
 impl Folders {
-    fn new(at: PathBuf, ctx: &egui::Context) -> Self {
+    /// `files` are the ends of the names of files to look for.
+    pub fn new(at: PathBuf, files: &'static [&'static str], ctx: &egui::Context) -> Self {
         let inside = Shared::default();
         let (out, folder, ctx) = (Shared::clone(&inside), at.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let all = std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|e| e.path().is_dir());
-            let mut names: Vec<String> = all.filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.')).collect();
-            names.sort_by_key(|n| n.to_lowercase());
-            *lock(&out) = Some(names);
+            let all = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|e| Some((e.path().is_dir(), e.file_name().into_string().ok()?)));
+            let mut all: Vec<(bool, String)> = all.filter(|(_, n)| !n.starts_with('.')).collect();
+            all.sort_by_key(|(_, n)| n.to_lowercase());
+            let (folders, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.0);
+            let wanted = |n: &String| n.rsplit_once('.').is_some_and(|(_, end)| files.contains(&end.to_lowercase().as_str()));
+            *lock(&out) = Some((folders.into_iter().map(|e| e.1).collect(), others.into_iter().map(|e| e.1).filter(wanted).collect()));
             ctx.request_repaint();
         });
         Self { at, inside }
@@ -870,10 +874,11 @@ fn amount(bytes: u64) -> String {
 }
 
 /// What is inside, with its licence.
-const PARTS: [(&str, &str); 5] = [
+const PARTS: [(&str, &str); 6] = [
     ("FFmpeg, x264", "GPL 2.0 or later"),
     ("OpenH264, Cisco", "BSD 2-Clause"),
     ("egui, wgpu, zbus", "MIT, Apache 2.0"),
+    ("cosmic-text, tiny-skia, image", "MIT, Apache 2.0, BSD 3-Clause"),
     ("Inter", "SIL Open Font License 1.1"),
     ("libjpeg-turbo", "IJG, BSD 3-Clause"),
 ];

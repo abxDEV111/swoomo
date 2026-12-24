@@ -3,6 +3,7 @@
 
 use super::camera;
 use super::item::{self, Items};
+use super::note;
 use super::chosen::{Chosen, Thing};
 use super::panel::{Ask, Panel, body, thing_head};
 use super::timeline::{clock, length};
@@ -11,12 +12,15 @@ use crate::icons::Icon;
 use crate::theme::{TIMES, Unit, button, colors, dim, segments, slider};
 use crate::words::editor as w;
 use eframe::egui::{self, Ui, vec2};
-use swoomo_project::{Cuts, Edit, SPEEDS};
+use swoomo_project::{Cuts, Edit, NoteKind, SPEEDS};
 
 /// What the settings need to know about the video.
 pub struct About<'a> {
     pub zooms: &'a Zooms,
     pub items: &'a Items,
+    /// E18, E19. Where the texts and shapes are, and what their settings need.
+    pub written: &'a Items,
+    pub note: note::About<'a>,
     /// It is higher than wide.
     pub upright: bool,
     /// Width and height of the whole recorded picture.
@@ -24,7 +28,7 @@ pub struct About<'a> {
 }
 
 pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cuts: &mut Cuts, about: &About) -> Option<Ask> {
-    let (c, &About { zooms, items, upright, shape }) = (colors(), about);
+    let (c, &About { zooms, items, written, ref note, upright, shape }) = (colors(), about);
     match chosen.only() {
         Some(Thing::Clip(i)) if i < cuts.clips().len() => {
             let (clip, count) = (cuts.clips()[i], cuts.clips().len());
@@ -65,6 +69,24 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cu
                 item::settings(ui, &mut edit.items[i], shape);
             });
             ask
+        }
+        Some(Thing::Note(i)) if i < edit.notes.len() => {
+            let n = &mut edit.notes[i];
+            let is_text = n.kind == NoteKind::Text;
+            let (icon, mut name) = note::look(n);
+            if is_text {
+                name = w().text.into();
+            }
+            let bin = if is_text { w().delete_text } else { w().delete_shape };
+            let ask = thing_head(ui, icon, c.notes, &name, Some(bin), true);
+            let more = body(ui, ("note", i), |ui| {
+                let more = note::settings(ui, panel, n, note);
+                if let Some(r) = written.place(i) {
+                    ui.label(dim((w().zoom_time)(&clock(r.start), &length(r.end - r.start))));
+                }
+                more
+            });
+            ask.or(more)
         }
         Some(Thing::Part(i)) if i < edit.camera.parts.len() => {
             let ask = thing_head(ui, Icon::Camera, c.camera, &(w().camera_part)(i + 1, edit.camera.parts.len()), Some(w().hide_camera_there), chosen.can_go(edit, cuts));

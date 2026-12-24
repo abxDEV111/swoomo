@@ -2,13 +2,13 @@
 //! timeline, the settings of one, and choosing its place in the picture.
 
 use super::crop::{fitted, handles, squares};
-use super::panel::swatches;
+use super::panel::{COLORS, swatches};
 use crate::icons::Icon;
 use crate::theme::{PERCENT, PIXELS, colors, dim, heading, named, pulled, segments, slider, switch};
 use crate::words::editor as w;
 use eframe::egui::{self, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
 use std::ops::Range;
-use swoomo_export::{COMES, Held, item_in_video};
+use swoomo_export::{COMES, Held, in_video_between};
 use swoomo_project::{Comes, Crop, Cuts, Form, Item, Kind};
 
 pub fn look(kind: Kind) -> (Icon, &'static str) {
@@ -32,8 +32,13 @@ pub struct Items {
 
 impl Items {
     pub fn new(all: &[Item], cuts: &Cuts) -> Self {
+        Self::of(all.iter().map(|i| (i.start, i.end)), cuts)
+    }
+
+    /// Anything with these starts and ends in the recording.
+    pub fn of(all: impl Iterator<Item = (i64, i64)>, cuts: &Cuts) -> Self {
         let mut shown: Vec<(usize, Range<i64>, usize)> = vec![];
-        for (i, place) in all.iter().enumerate().filter_map(|(i, item)| Some((i, item_in_video(item, cuts)?))) {
+        for (i, place) in all.enumerate().filter_map(|(i, (a, b))| Some((i, in_video_between(a, b, cuts)?))) {
             // The first line with room, so the ones before never move.
             let free = |line: &usize| shown.iter().all(|s| s.2 != *line || s.1.end <= place.start || place.end <= s.1.start);
             let line = (0..).find(free).unwrap_or(0);
@@ -68,7 +73,7 @@ pub fn settings(ui: &mut Ui, i: &mut Item, shape: (f32, f32)) {
     if i.kind.hides() {
         ui.label(dim(w().mask_hint));
         if i.kind == Kind::Cover {
-            swatches(ui, &mut i.color, w().cover_colour);
+            swatches(ui, &mut i.color, &COLORS, w().cover_colour);
             ui.label(dim(w().cover_hint));
         } else {
             slider(ui, if i.kind == Kind::Blur { w().strength } else { w().blocks }, &mut i.blocks, Item::BLOCKS, PIXELS, None);

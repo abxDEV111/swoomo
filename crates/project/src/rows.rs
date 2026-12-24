@@ -18,6 +18,8 @@ pub struct Rows {
     /// Can only be locked: without it, no video would be left.
     pub video: Row,
     pub zoom: Row,
+    /// E18, E19. Texts and shapes.
+    pub notes: Row,
     /// E9, E10. Highlights and masks.
     pub items: Row,
     pub camera: Row,

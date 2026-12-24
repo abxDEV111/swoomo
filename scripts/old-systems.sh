@@ -73,7 +73,13 @@ swoomo record --name "$name" --mic --system --camera --seconds 6 >/tmp/r.log 2>&
 say </tmp/r.log
 swoomo info "$HOME/Videos/Swoomo/$name.swoomo" | say
 [ -s "$HOME/Videos/Swoomo/$name.swoomo/media/camera-0001.mkv" ] || fail "recording the camera" /tmp/r.log
+# E18. Texts in our own font, in one of this system, in one that is missing, and in letters that no font has here.
+text() { echo "{\"kind\":\"text\",\"start\":500000000,\"end\":5500000000,\"moves\":false,\"size\":70,\"x\":0.5,\"y\":$1,\"words\":\"$2\",\"font\":\"$3\"}"; }
+echo "{\"schema_version\":9,\"notes\":[$(text 0.2 'Inter, Привет' ''),$(text 0.4 'DejaVu Sans, Привет' 'DejaVu Sans'),$(text 0.6 'Replaced' 'Font of Nobody'),$(text 0.8 '你好' '')]}" >"$HOME/Videos/Swoomo/$name.swoomo/project.json"
 swoomo export "$HOME/Videos/Swoomo/$name.swoomo" "/out/$name.mp4" --force >/tmp/e.log 2>&1 || fail export /tmp/e.log
+said=$(grep -c 'font "Font of Nobody" is not on this computer\|no font on this computer has all letters of "你好"' /tmp/e.log)
+[ "$said" = 2 ] && [ "$(grep -c 'on this computer' /tmp/e.log)" = 2 ] || fail "saying what is missing for the texts" /tmp/e.log
+echo "texts: a missing font and missing letters are named" | say
 # The editor, filmed by the recorder.
 SWOOMO_STATS=play app --edit "$HOME/Videos/Swoomo/$name.swoomo" >/tmp/ed.log 2>&1 & sleep 3
 swoomo record --name editor --seconds 4 >/tmp/r2.log 2>&1 || fail "recording the editor" /tmp/r2.log
