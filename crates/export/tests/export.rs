@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use swoomo_audio::{RATE, WavReader, WavWriter};
 use swoomo_capture::{Fake, read_marker};
 use swoomo_cursors::{Shape, Style, draw};
-use swoomo_export::{Look, Mixer, Movie, Quality, Settings, in_video};
+use swoomo_export::{Glance, Look, Mixer, Movie, Quality, Settings, Small, Wave, in_video};
 use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, JpegEncoder, MkvReader, MkvWriter, Packet};
 use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, Track, View, ZoomPart};
@@ -554,7 +554,7 @@ fn the_pointer_hits_every_click_in_the_finished_video() {
     for ms in [9000, 200, 3500, 2900] {
         let (t, mut tries) = (ms * 1_000_000, 1);
         let scene = plain.scene(t, (1280, 720));
-        while !steps.approach(&plain, t, &scene, 1).unwrap().there {
+        while !steps.approach(&plain, t, &scene, Some(Instant::now())).unwrap().there {
             tries += 1;
         }
         assert!(tries <= clicks.len(), "it does not arrive");
@@ -910,4 +910,162 @@ fn r5_a_broken_camera_file_does_not_stop_the_export() {
         swoomo_export::export(&p, &edit, &Settings { lines: Some(180), fps: 30, quality: Quality::Small }, &out, |_| true).unwrap();
         assert!(std::fs::metadata(&out).unwrap().len() > 1000);
     }
+}
+
+/// A picture of the recording, and the number that is drawn into it. A smaller
+/// one is enlarged again, so both have the number in the same place.
+fn numbered(shot: &swoomo_export::Shot, scene: &swoomo_render::Scene) -> u32 {
+    let mut decoded = Image::default();
+    let p = match shot.screen {
+        swoomo_media::Frame::Yuv(p) => {
+            p.to_image(&mut decoded).unwrap();
+            &decoded
+        }
+        swoomo_media::Frame::Bgrx(p) => p,
+    };
+    let k = (scene.source.width / shot.source.width).round() as usize;
+    let (w, h) = (p.width as usize, p.height as usize);
+    let large: Vec<u8> = (0..20.min(h * k)).flat_map(|y| (0..w * k).flat_map(move |x| [y / k * w + x / k])).flat_map(|i| p.data[i * 4..][..4].to_vec()).collect();
+    read_marker(&large, w * k * 4)
+}
+
+/// E21: after a jump, the copy shows the right moment at once, and the original
+/// follows. The work can stop anywhere, and damage costs only time.
+#[test]
+fn e21_the_small_copy_shows_the_same_moments() {
+    let _alone = alone();
+    let (dir, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // The second section has odd halves.
+    let fake = Fake { width: 1600, height: 900, resize: Some((200, 1502, 702)), ..Fake::default() };
+    let p = record_with(dir.path(), fake, None, &[6500], None);
+    let movie = Movie::open(&p).unwrap();
+    let look = Look::new(&movie, &Edit::plain()).unwrap();
+    let length = movie.length();
+
+    // It stops in the middle of a piece, as if the editor had been closed.
+    let copy = Small::open(&movie, Some(cache.path())).unwrap();
+    assert_eq!(copy.done(), 0.0);
+    let left = std::cell::Cell::new(200);
+    copy.make(|| length / 2, || left.replace(left.get() - 1) > 0);
+    let half = copy.done();
+    assert!(half > 0.0 && half < 1.0, "{half}");
+    let copy = Arc::new(Small::open(&movie, Some(cache.path())).unwrap());
+    assert_eq!(copy.done(), half, "what was finished counts");
+    let of = |name: &str| std::fs::read_dir(cache.path()).unwrap().flatten().next().unwrap().path().join(name);
+    let files = || std::fs::read_dir(of("")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert!(!files().iter().any(|f| f.ends_with(".part")), "{:?}", files());
+
+    let (mut player, mut direct) = (movie.player(), movie.player());
+    player.use_small(copy.clone());
+    // Every jump, also while only a part of the copy is there. Returns how many
+    // came from it.
+    let mut jumps = |player: &mut swoomo_export::Player, all: &Small, whole: bool| {
+        let (mut from_copy, mut seed) = (0, 7_u64);
+        let mut last = -1;
+        for _ in 0..14 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let t = (seed >> 33) as i64 % (length / 1000) * 1000;
+            let scene = look.scene(t, (1280, 720));
+            let right = direct.show(&look, t, &scene).unwrap();
+            let number = numbered(&right, &scene);
+            let first = player.approach(&look, t, &scene, Some(Instant::now())).unwrap();
+            if whole && !first.small {
+                assert!(first.there || t > last && t - last < 40_000_000, "nothing came from the copy at {t}, after {last}");
+            }
+            if first.small {
+                from_copy += 1;
+                assert!(first.new && !first.there);
+                assert_eq!(numbered(&first, &scene), number, "at {t}, with {}", all.done());
+            }
+            last = t;
+            let mut tries = 0;
+            let there = loop {
+                let shot = player.approach(&look, t, &scene, Some(Instant::now() + Duration::from_millis(5))).unwrap();
+                if shot.there {
+                    break shot;
+                }
+                tries += 1;
+                assert!(tries < 2000, "it does not arrive");
+            };
+            assert!(!there.small && there.screen == direct.show(&look, t, &scene).unwrap().screen, "the original follows, at {t}");
+        }
+        from_copy
+    };
+    let some = jumps(&mut player, &copy, false);
+    copy.make(|| 0, || true);
+    assert_eq!(copy.done(), 1.0);
+    let all = jumps(&mut player, &copy, true);
+    assert!(some < all, "{some} and {all} came from the copy");
+
+    // Someone jumps on while the original is still read, also to the other
+    // section. The right moment shows each time, and nothing waits for it.
+    for n in [1, 9, 2, 8, 3, 7, 7, 4] {
+        let t = length * n / 10;
+        let scene = look.scene(t, (1280, 720));
+        let right = numbered(&movie.player().show(&look, t, &scene).unwrap(), &scene);
+        for _ in 0..3 {
+            let shot = player.approach(&look, t, &scene, Some(Instant::now())).unwrap();
+            assert!(shot.small || shot.there, "at {t}");
+            assert_eq!(numbered(&shot, &scene), right, "at {t}");
+        }
+    }
+
+    // Damaged and missing pieces: the original shows, and nothing fails.
+    for f in files().iter().filter(|f| f.ends_with(".mkv")) {
+        let whole = std::fs::read(of(f)).unwrap();
+        std::fs::write(of(f), &whole[..whole.len() / 2]).unwrap();
+    }
+    let copy = Arc::new(Small::open(&movie, Some(cache.path())).unwrap());
+    player.use_small(copy.clone());
+    assert_eq!(jumps(&mut player, &copy, false), 0);
+    assert!(!files().iter().any(|f| f == "0-0.mkv"), "a damaged piece is thrown away");
+
+    // The little pictures, with and without the copy.
+    let without = Arc::new(Small::open(&movie, None).unwrap());
+    without.make(|| 0, || true);
+    assert_eq!(without.done(), 0.0);
+    let movie = Arc::new(movie);
+    let mut glance = Glance::new(movie.clone(), without);
+    let little = glance.at(length / 2, None, 90, true).unwrap();
+    assert_eq!((little.image.height, little.image.data.len()), (90, little.image.width as usize * 90 * 4));
+    let made = Arc::new(Small::open(&movie, Some(cache.path())).unwrap());
+    made.make(|| 0, || true);
+    let mut glance = Glance::new(movie.clone(), made);
+    let crop = Some(Crop { x: 0.5, y: 0.5, width: 0.25, height: 0.5 });
+    let (whole, part) = (glance.at(length / 4, None, 90, true).unwrap(), glance.at(length / 4, crop, 90, false).unwrap());
+    assert!(whole.right && part.right);
+    assert_eq!((whole.image.width, part.image.width), (160, 80));
+
+    // Nothing of a deleted recording stays.
+    swoomo_export::forget(&p, cache.path());
+    assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+}
+
+/// E6: the wave of a sound is loud where the sound is.
+#[test]
+fn e6_the_wave_shows_when_it_is_loud() {
+    let _alone = alone();
+    let (dir, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let p = record_with(dir.path(), Fake::default(), None, &[3000], None);
+    // Loud from 1.0 to 1.5 s, half as loud from 2.0 to 2.1 s, in one ear.
+    let mut rec = p.load().unwrap();
+    let mut w = WavWriter::create(&p.media("system.wav").unwrap(), 2, RATE).unwrap();
+    let loud = |i: usize| match i as f64 / f64::from(RATE) {
+        t if (1.0..1.5).contains(&t) => 32000,
+        t if (2.0..2.1).contains(&t) => -16000,
+        _ => 0,
+    };
+    w.write(&(0..3 * RATE as usize).flat_map(|i| [0, loud(i)]).collect::<Vec<i16>>()).unwrap();
+    w.finish().unwrap();
+    rec.sections[0].system = Some("system.wav".into());
+    p.save(&rec).unwrap();
+    let movie = Movie::open(&p).unwrap();
+    let small = Small::open(&movie, Some(cache.path())).unwrap();
+    for _ in ["made", "read again"] {
+        let wave = Wave::open(&movie, &small, Track::System, || true).unwrap().unwrap();
+        let at = |a: i64, b: i64| wave.loudest(a * 1_000_000, b * 1_000_000);
+        assert!(at(0, 990) < 0.01 && at(1010, 1015) > 0.95 && at(1510, 1990) < 0.01, "{} {} {}", at(0, 990), at(1010, 1015), at(1510, 1990));
+        assert!((at(2010, 2090) - 0.49).abs() < 0.02 && at(2110, 2900) < 0.01 && at(0, 2900) > 0.95);
+    }
+    assert!(Wave::open(&movie, &small, Track::Microphone, || true).unwrap().is_some());
 }

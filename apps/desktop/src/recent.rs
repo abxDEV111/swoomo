@@ -4,7 +4,7 @@ use crate::engine::{Shared, lock};
 use crate::words::bar as w;
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use swoomo_export::{Look, Movie};
 use swoomo_project::{Cuts, Project};
 use swoomo_render::{Cpu, Format};
@@ -73,7 +73,7 @@ fn picture(path: &Path) -> anyhow::Result<ColorImage> {
     let mut player = movie.player();
     // One key frame is near enough, and quick.
     let scene = look.scene(t, size);
-    let shot = player.approach(&look, t, &scene, 1)?;
+    let shot = player.approach(&look, t, &scene, Some(Instant::now()))?;
     cpu.draw(&scene, shot.screen, true, shot.film)?;
     let mut out = vec![];
     cpu.take(&mut out)?;

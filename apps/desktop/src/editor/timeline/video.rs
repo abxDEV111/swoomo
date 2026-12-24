@@ -5,9 +5,9 @@ use super::super::chosen::Thing;
 use super::{Act, Lane, Now, Pull, SNAP, Timeline, grips, id, length, times};
 use crate::theme::{colors, medium, mix, named, pulled, sign};
 use crate::words::editor as w;
-use eframe::egui::{self, Align2, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
-const CORNERS: f32 = 9.0;
+pub const CORNERS: f32 = 9.0;
 
 impl Timeline {
     pub(super) fn video(&mut self, ui: &Ui, row: Rect, n: &Now) -> Option<Act> {
@@ -41,6 +41,11 @@ impl Timeline {
                 }
             }
             p.rect_filled(body, CORNERS, if lit { mix(colors().clip, colors().ink, 0.06) } else { colors().clip });
+            let origin = self.pull.as_ref().filter(|p| p.clip == i).map_or(c.start, |p| p.from);
+            let pictures = self.pictures(p, body, n, i, origin);
+            if lit && pictures {
+                p.rect_filled(body, CORNERS, Color32::from_white_alpha(22));
+            }
             p.rect_stroke(body, CORNERS, Stroke::new(1.0, colors().ink.gamma_multiply(0.16)), StrokeKind::Inside);
             // Clicks, as far as single ones can be seen.
             let mut free = f32::MIN;
@@ -48,15 +53,27 @@ impl Timeline {
             for t in g.clicks[from..].iter().take_while(|t| **t < c.end) {
                 let x = s.x(g.cuts.video_in(i, *t));
                 if x > free && row.x_range().contains(x) {
-                    p.circle_filled(pos2(x, row.bottom() - 7.0), 1.8, colors().text.gamma_multiply(0.7));
+                    let at = pos2(x, row.bottom() - 7.0);
+                    if pictures {
+                        // They must be seen on any picture.
+                        p.circle_filled(at, 3.2, Color32::from_black_alpha(170));
+                        p.circle_filled(at, 1.8, Color32::WHITE);
+                    } else {
+                        p.circle_filled(at, 1.8, colors().text.gamma_multiply(0.7));
+                    }
                     free = x + 4.0;
                 }
             }
             if chosen {
                 p.rect_stroke(body, CORNERS, Stroke::new(2.0, colors().accent), StrokeKind::Inside);
             }
+            if lit && pictures && body.width() > 24.0 {
+                for x in [body.left() + 5.5, body.right() - 5.5] {
+                    p.rect_filled(Rect::from_center_size(pos2(x, body.center().y), vec2(7.0, 24.0)), 3.5, Color32::from_black_alpha(170));
+                }
+            }
             if lit {
-                grips(p, body, 18.0, colors().ink);
+                grips(p, body, 18.0, if pictures { Color32::WHITE } else { colors().ink });
             }
             // The numbers stay in view while a part of the segment does.
             let seen = body.intersect(ui.clip_rect());
@@ -97,7 +114,7 @@ impl Timeline {
                     ui.painter().rect_filled(line, 2.0, colors().accent);
                 }
                 if r.drag_started() {
-                    self.pull = Some(Pull { clip: i, start, fixed: if start { b } else { a } - s.line.left(), scale: s.k });
+                    self.pull = Some(Pull { clip: i, start, fixed: if start { b } else { a } - s.line.left(), scale: s.k, from: c.start });
                 }
                 held |= r.dragged();
                 if let Some(Pos2 { x: edge, .. }) = pulled(&r, pos2(at, 0.0)) {

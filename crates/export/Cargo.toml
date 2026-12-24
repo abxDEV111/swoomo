@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 png = "0.18"
+rustix.workspace = true
 swoomo-audio = { path = "../audio" }
 swoomo-cursors = { path = "../cursors" }
 swoomo-media = { path = "../media" }

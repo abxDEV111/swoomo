@@ -58,9 +58,49 @@ impl Yuv {
         yuv::yuv420_to_bgra(&img, out, self.width * 4, YuvRange::Limited, YuvStandardMatrix::Bt709).map_err(wrong)
     }
 
+    /// `k` times smaller each way. Every pixel is the middle colour of a square.
+    pub fn smaller(&self, k: usize, out: &mut Self) -> anyhow::Result<()> {
+        self.check()?;
+        ensure!((1..=16).contains(&k), "bad factor");
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (width, height) = (w.div_ceil(k).next_multiple_of(2), h.div_ceil(k).next_multiple_of(2));
+        out.resize(width as u32, height as u32);
+        let ((light, color), (small, small_color)) = (self.planes(), out.data.split_at_mut(width * height));
+        let mut sums = vec![];
+        squares::<1>(light, (w, h), w, k, small, (width, height), width, &mut sums);
+        for i in 0..2 {
+            squares::<1>(&color[i * w / 2..], (w / 2, h / 2), w, k, &mut small_color[i * width / 2..], (width / 2, height / 2), width, &mut sums);
+        }
+        Ok(())
+    }
+
     pub fn to_image(&self, out: &mut Image) -> anyhow::Result<()> {
         out.resize(self.width, self.height);
         self.rows_to_bgrx(0..self.height as usize, &mut out.data)
+    }
+}
+
+/// Averages squares of `k` by `k` pixels with `N` bytes each. Past the edge,
+/// the last column and row go on. The strides are in bytes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn squares<const N: usize>(from: &[u8], (w, h): (usize, usize), stride: usize, k: usize, to: &mut [u8], (width, height): (usize, usize), to_stride: usize, sums: &mut Vec<u16>) {
+    let all = (k * k) as u32;
+    for y in 0..height {
+        sums.clear();
+        sums.resize(w * N, 0);
+        for j in 0..k {
+            let row = &from[(y * k + j).min(h - 1) * stride..][..w * N];
+            sums.iter_mut().zip(row).for_each(|(s, v)| *s += u16::from(*v));
+        }
+        let row = &mut to[y * to_stride..][..width * N];
+        for (x, out) in row.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+            let mut sum = [0u32; N];
+            for i in 0..k {
+                let at = (x * k + i).min(w - 1) * N;
+                sum.iter_mut().zip(&sums[at..at + N]).for_each(|(s, v)| *s += u32::from(*v));
+            }
+            *out = sum.map(|s| ((s + all / 2) / all) as u8);
+        }
     }
 }
 

@@ -25,7 +25,7 @@ fi
 
 box=${1%-*} part=${1#*-}
 app=; home=$(mktemp -d); trap 'kill $app 2>/dev/null || true; pkill -f -- "--edit $home" || true; chmod -R u+w "$home"; rm -rf "$home"' EXIT
-export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME
+export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME XDG_CACHE_HOME
 settings=$home/.config/swoomo/settings.json videos=$home/Videos/Swoomo
 mkdir -p "$videos" "${settings%/*}"
 wrong=0

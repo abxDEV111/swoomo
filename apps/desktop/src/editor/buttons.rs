@@ -9,6 +9,7 @@ use crate::logo;
 use crate::theme::{button, colors, cut_off, digits, dim, divider, entry, focus_ring, icon_button, medium, named, primary, rail, repeats, small_button, strong, tool};
 use crate::words::editor as w;
 use eframe::egui::{self, Align, Layout, Popup, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
+use std::time::Duration;
 use swoomo_motion::LEAD;
 
 /// Between two buttons.
@@ -110,6 +111,29 @@ fn name(ui: &mut Ui, text: &str, room: f32, menu: bool) -> Response {
     if short { b.on_hover_text(text) } else { b }
 }
 
+/// E21. The width of the bar in a narrow window.
+const SMALL_BAR: f32 = 64.0;
+
+/// E21. How far the small copy is. Nobody has to wait for it, so it only takes a
+/// place in the row at the top.
+fn progress(ui: &mut Ui, done: f32, names: bool) {
+    let p = ui.painter().clone();
+    let text = |t: String| p.layout_no_wrap(t, egui::FontId::proportional(11.5), colors().dim);
+    let name = text(if names { w().copying.into() } else { String::new() });
+    let number = text((w().percent)((done * 100.0) as u32));
+    // As wide as with the longest number, so that nothing moves.
+    let width = if names { name.size().x + 12.0 + text((w().percent)(100)).size().x } else { SMALL_BAR };
+    let (all, r) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+    r.widget_info(|| egui::WidgetInfo { value: Some(f64::from(done)), ..egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, w().copying) });
+    p.galley(all.min, name, colors().dim);
+    p.galley(pos2(all.right() - number.size().x, all.top()), number, colors().dim);
+    let bar = all.with_min_y(all.bottom() - 5.0);
+    p.rect_filled(bar, 2.5, colors().track);
+    p.rect_filled(bar.with_max_x(bar.left() + (bar.width() * done).max(5.0)), 2.5, colors().accent);
+    r.on_hover_text(w().copying_hint);
+    ui.ctx().request_repaint_after(Duration::from_millis(400));
+}
+
 impl Editor {
     fn new_recording(&mut self) {
         match std::env::current_exe().and_then(|me| std::process::Command::new(me).spawn()) {
@@ -185,8 +209,13 @@ impl Editor {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     /// Undo and redo.
                     const TWO: f32 = 2.0 * 32.0 + 8.0;
+                    let copying = self.open.as_ref().and_then(|o| o.background.progress());
                     if tiny {
-                        name(ui, &text, ui.available_width() - TWO - 16.0, false);
+                        let room = if copying.is_some() { SMALL_BAR + 8.0 } else { 0.0 };
+                        name(ui, &text, ui.available_width() - TWO - 16.0 - room, false);
+                        if let Some(done) = copying {
+                            progress(ui, done, false);
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(4.0);
                             let (r, _) = ui.allocate_exact_size(vec2(TWO, 32.0), Sense::hover());
@@ -194,7 +223,7 @@ impl Editor {
                         });
                         return;
                     }
-                    let b = name(ui, &text, (ui.available_width() - TWO - 130.0).min(420.0), true);
+                    let b = name(ui, &text, (ui.available_width() - TWO - if copying.is_some() { 320.0 } else { 130.0 }).min(420.0), true);
                     Popup::menu(&b).gap(6.0).show(|ui| {
                         ui.set_min_width(220.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -203,6 +232,10 @@ impl Editor {
                     divider(ui);
                     self.undo_buttons(ui);
                     ui.label(dim(if self.changed.is_some() { w().saving } else { w().saved }));
+                    if let Some(done) = copying {
+                        divider(ui);
+                        progress(ui, done, true);
+                    }
                 });
             });
         });

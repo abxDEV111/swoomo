@@ -86,7 +86,7 @@ fn line(part: &[(f64, f64)], from: f64, nominal: f64) -> Line {
 }
 
 /// Reads a file from any position, between samples too.
-struct Source {
+pub(crate) struct Source {
     file: WavReader,
     channels: usize,
     lines: Vec<Line>,
@@ -116,6 +116,37 @@ fn filter() -> Vec<[f32; TAPS * 2]> {
 }
 
 impl Source {
+    /// One sound of one section, if there is one.
+    pub fn of(movie: &Movie, index: usize, track: Track) -> anyhow::Result<Option<Self>> {
+        let s = &movie.spans[index].section;
+        let Some(name) = (if track == Track::Microphone { &s.microphone } else { &s.system }) else { return Ok(None) };
+        let readings: Vec<(f64, f64)> = movie
+            .events
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Clock { t, track: k, section, sample } if k == track && section as usize == index => {
+                    Some(((t - s.start_ns) as f64 / 1e9, sample as f64))
+                }
+                _ => None,
+            })
+            .collect();
+        Self::open(&movie.project.media(name)?, &readings).map(Some)
+    }
+
+    /// E6. The loudest sample between two moments, from 0 to 255. The moments
+    /// must go on from call to call.
+    pub fn loudest(&mut self, from: f64, to: f64) -> anyhow::Result<u8> {
+        let line = self.lines[self.lines.iter().rposition(|l| l.from <= from).unwrap_or(0)];
+        let (a, b) = (line.at(from).floor().max(0.0) as i64, line.at(to).ceil().max(0.0) as i64);
+        if a < self.start || b > self.start + (self.kept.len() / self.channels) as i64 {
+            // More than needed, so that this is rare.
+            self.load(a, b + 10 * BLOCK as i64)?;
+        }
+        let at = |s: i64| ((s - self.start).max(0) as usize * self.channels).min(self.kept.len());
+        let most = self.kept[at(a)..at(b).max(at(a))].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+        Ok((most >> 7).min(255) as u8)
+    }
+
     fn open(path: &Path, readings: &[(f64, f64)]) -> anyhow::Result<Self> {
         let file = WavReader::open(path)?;
         let channels = usize::from(file.channels);
@@ -197,21 +228,9 @@ impl Tape {
     fn open(movie: &Movie, rows: &Rows) -> anyhow::Result<Option<Self>> {
         let mut parts = vec![];
         for (index, span) in movie.spans.iter().enumerate() {
-            let s = &span.section;
             let mut sources = vec![];
-            for (track, name) in [(Track::Microphone, &s.microphone), (Track::System, &s.system)] {
-                let Some(name) = name.as_ref().filter(|_| !rows.sound(track).hidden) else { continue };
-                let readings: Vec<(f64, f64)> = movie
-                    .events
-                    .iter()
-                    .filter_map(|e| match *e {
-                        Event::Clock { t, track: k, section, sample } if k == track && section as usize == index => {
-                            Some(((t - s.start_ns) as f64 / 1e9, sample as f64))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                sources.push(Source::open(&movie.project.media(name)?, &readings)?);
+            for track in [Track::Microphone, Track::System].into_iter().filter(|t| !rows.sound(*t).hidden) {
+                sources.extend(Source::of(movie, index, track)?);
             }
             // Count from the start of the video, so rounding never adds up.
             parts.push(Part { from: sample(span.start), to: sample(span.start + span.length), sources });

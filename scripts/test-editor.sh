@@ -12,7 +12,7 @@ if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms several design settings; do jobs+=(x11-$part gnome-$part); done
+    for part in tools camera zooms several design settings fast; do jobs+=(x11-$part gnome-$part); done
     jobs+=(x11-screen x11-small x11-middle x11-large)
   fi
   for j in "${jobs[@]}"; do
@@ -24,7 +24,7 @@ if [ -z "${BOX:-}" ]; then
   wait
   for j in "${jobs[@]}"; do
     echo "$j: $(grep -c '^ok' "$logs/$j.log") passed"
-    grep '^WRONG' "$logs/$j.log" || true
+    ! grep '^WRONG' "$logs/$j.log" || failed=1
     tail -1 "$logs/$j.log" | grep -q '^finished$' || { echo "$j has failed, see $logs/$j.log"; failed=1; }
   done
   exit $failed
@@ -34,7 +34,7 @@ look=$1 part=$2
 small=0; [ "$look" != gnome ] || small=1; [ -z "${SWAP:-}" ] || small=$((1 - small))
 if [ $small = 1 ]; then W=720 H=480 theme=light; else W=1280 H=860 theme=dark; fi
 app= bar=; home=$(mktemp -d); trap 'kill $app $bar 2>/dev/null; rm -rf "$home"' EXIT
-export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME
+export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME XDG_CACHE_HOME
 settings=$home/.config/swoomo/settings.json
 mkdir -p "${settings%/*}"; echo "{\"theme\":\"$theme\"}" >"$settings"
 
@@ -56,11 +56,13 @@ area() { places area "$@"; }
 count() { places count "$1"; }
 # Where a second of a video of this length stands.
 s() { places second "$1" "$2"; }
-# Where the middle of a control is. The wheel turns until it can be seen.
+# Where the middle of a control is. The wheel turns until it can be seen. One
+# that has just been asked for may need a moment to appear.
 spot() {
   local X Y turns
   for _ in $(seq 12); do
     read -r X Y turns < <(places spot "$@")
+    [ "$X $Y" != "0 0" ] || { sleep .1; continue; }
     [ "$turns" != 0 ] || break
     x mousemove --window "$w" "$X" "$Y" sleep .05 click --repeat "${turns#-}" --delay 20 "$([ "$turns" -gt 0 ] && echo 5 || echo 4)" sleep .3
   done
@@ -453,7 +455,7 @@ by "Width of the settings" -30 0; is "the side panel is wider" "$([ "$(setting p
 # U3. The settings in front of the editor. Under their list is the ground.
 ground() { local a; a=($(area About)); tint $((a[0] + a[2] / 2)) $((a[1] + a[3] + 8)); }
 opened() { places full About; }
-press Settings; sleep .3; is "the gear opens the settings" "$(opened)" yes; shot 70-settings
+press Settings; sleep .8; is "the gear opens the settings" "$(opened)" yes; shot 70-settings
 press "${theme^}"; is "$theme, whatever the desktop says" "$(ground), $(setting theme)" "$theme, $theme"
 press "Like the system"; is "like the desktop again" "$(ground), $(setting theme)" "$other, system"
 portal $theme; sleep .6; is "also while they are open" "$(ground)" $theme
@@ -474,9 +476,9 @@ page() { # its name, what is on it
 page General Light Dark "Like the system" Change "Automatic zooms in new recordings"
 page Recording Off "3 s" "5 s" "10 s"
 page Shortcuts Ctrl+Alt+R Ctrl+Alt+P
-page Storage "Open folder"
+page Storage "Open folder" "Delete copies"
 page About; is "it says which version it is" "$(count 'Version \d')" 1
-page Editor "Usual sizes"; press "Usual sizes"; is "the usual sizes come back" "$(setting panel_width)" None
+page Editor "Small copy for fast editing (proxy)" "Usual sizes"; press "Usual sizes"; is "the usual sizes come back" "$(setting panel_width)" None
 key Escape; is "Escape closes them" "$(opened)" no
 press Settings; press Close last; is "and so does the cross" "$(opened)" no
 kill -0 $app && is "it still runs after the settings" yes yes
@@ -496,6 +498,62 @@ key ctrl+shift+j; sleep 3; is "the new ones record" "$(recording)" 1
 kill $bar; wait $bar 2>/dev/null || true; bar=
 target/release/swoomo stop >>"$home/log" 2>&1 || true; sleep 1
 is "and it has ended" "$(recording)" 0
+
+elif [ $part = fast ]; then
+# E21. The small copy makes itself, in pieces of two seconds.
+cache=$home/.cache/swoomo
+pieces() { find "$cache" -name '*.mkv' 2>/dev/null | wc -l; }
+# Waits until the editor says so.
+complete() { local i; for i in $(seq 60); do ! grep -q '^small copy' "$home/log" || break; sleep .25; done; grep -o '^small copy: [0-9]*' "$home/log" | tail -1; : >"$home/log"; }
+# Closed in the middle of the work, as if the computer had lost its power.
+kill -9 $app; wait $app 2>/dev/null || true
+rm -rf "$cache"; SWOOMO_STATS=1 target/release/swoomo-app --edit "$p" >>"$home/log" 2>&1 & app=$!
+for _ in $(seq 100); do [ "$(pieces)" -lt 2 ] || break; sleep .02; done
+kill -9 $app; wait $app 2>/dev/null || true
+is "it was closed in the middle" "$(python3 -c "print(0 < $(pieces) < 6)")" True
+export SWOOMO_STATS=1; open
+is "a bar shows how far it is" "$(count "Preparing fast editing")" 1; shot 79-bar
+is "the copy goes on where it was, and gets complete" "$(complete), $(($(pieces) > 5))" "small copy: 100, 1"
+is "the sound has its wave" "$(find "$cache" -name 'system.wave' | wc -l)" 1; sleep .5; shot 80-pictures
+
+# E6. The picture under the mouse.
+row=$(high "$video"); at "$(s 5 12.02)" $row; sleep .5; shot 81-under-mouse
+is "the mouse shows a picture with its time" "$(count 'Picture at 0:0[45]')" 1
+at "$(s 9 12.02)" $((row - 38)); sleep .4; is "above the ruler too" "$(count 'Picture at 0:0[89]|Picture at 0:09')" 1
+at $((W / 3)) $((H / 4)); sleep .3; is "and it goes with the mouse" "$(count 'Picture at')" 0
+
+# Jumps to where the original is slow: it has a whole picture every 2 seconds.
+jumps() { grep -c "^jump: .*from the $1" "$home/log" || true; }
+before=$(jumps copy)
+for i in 9.4 1.5 7.3 3.6 11.2 5.5 1.7 9.7 3.4 7.6; do click "$(s $i 12.02)" $row .1; done; key Escape; sleep .3
+is "jumps show the copy first" "$(python3 -c "print($(jumps copy) - $before >= 8)")" True
+
+# U3. The copies can be deleted, and the editor goes on without them.
+target/release/swoomo export --size 720 "$p" "$home/with.mp4" >>"$home/log" 2>&1
+press Settings; press Storage; sleep .4; shot 82-storage
+is "the settings know the copies" "$(places state 'Delete copies' | cut -d' ' -f2)" ready
+press "Delete copies"; sleep .6
+is "and delete them" "$(find "$cache" -mindepth 1 | wc -l), $(places state 'Delete copies' | cut -d' ' -f2)" "0, grey"
+key Escape; before=$(jumps original); for i in 9 2 7; do click "$(s $i 12.02)" $row .7; done; key Escape
+is "without them, the original shows" "$(python3 -c "print($(jumps original) + $(jumps copy) > $before)"), $(now | cut -c1-3 | python3 -c "print(round(float(input())))")" "True, 7"
+target/release/swoomo export --size 720 "$p" "$home/without.mp4" >>"$home/log" 2>&1
+is "a video is the same with and without a copy" "$(cmp "$home/with.mp4" "$home/without.mp4" && echo same)" same
+kill $app; wait $app 2>/dev/null || true; : >"$home/log"; open
+is "the next time, they are made again" "$(complete), $(($(pieces) > 5))" "small copy: 100, 1"
+sleep .8; is "and the bar goes when it is done" "$(count "Preparing fast editing")" 0
+# Without a small copy at all, and with it again.
+proxy="Small copy for fast editing (proxy)"
+press Settings; press Editor; sleep .3; shot 84-switch; press "$proxy"; is "the small copy can be switched off" "$(setting small_copy)" False
+key Escape; before=$(jumps copy); for i in 9.4 1.5 7.3 3.5; do click "$(s $i 12.02)" $row .5; done; key Escape
+is "then no jump uses it" "$(($(jumps copy) - before)), $(now | cut -d. -f1)" "0, 3"
+kill $app; wait $app 2>/dev/null || true; rm -rf "$cache"; : >"$home/log"; open; sleep 2
+is "and none is made" "$(pieces), $(count "Preparing fast editing")" "0, 0"
+is "the wave is there without it" "$(find "$cache" -name 'system.wave' | wc -l)" 1
+press Settings; press Editor; press "$proxy"; key Escape
+is "switched on again, it is made at once" "$(setting small_copy), $(complete), $(($(pieces) > 5))" "True, small copy: 100, 1"
+if [ $small = 1 ]; then press Menu; else press "This recording"; fi
+press "Delete this recording"; sleep .3; shot 83-delete; press Delete; sleep .8
+is "nothing stays of a deleted recording" "$([ -e "$p" ] && echo there), $(find "$cache" -mindepth 1 | wc -l)" ", 0"
 
 elif [ $part = screen ]; then
 # U4. A screen of 1024x600. The window is smaller by itself, so nothing of it

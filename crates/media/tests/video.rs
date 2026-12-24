@@ -186,3 +186,25 @@ fn bad_pictures_are_refused() {
     let other = frame(0, 32, 32);
     assert!(e.encode(&other.as_picture(), 0).is_err());
 }
+
+/// E21: pictures of the small copy can be read alone when that is asked for.
+#[test]
+fn e21_whole_pictures_come_when_they_are_wanted() {
+    let mut e = H264Encoder::for_jumps(settings(320, 180), 3).unwrap();
+    let mut keys = vec![];
+    let mut d = None;
+    for n in 0..12 {
+        if n >= 6 {
+            e.whole_next().unwrap();
+        }
+        let (data, key) = e.encode(&frame(n, 320, 180).as_picture(), i64::from(n) * 16_700_000).unwrap();
+        keys.push(key);
+        // One header is good for all of them.
+        let mut img = Image::default();
+        d.get_or_insert_with(|| Decoder::new(Codec::H264, e.private()).unwrap()).decode(&data, &mut img).unwrap();
+        assert!(error(&frame(n, 320, 180), &img) < 12.0, "picture {n}");
+    }
+    let t = true;
+    let f = false;
+    assert_eq!(keys, [t, f, f, t, f, f, t, t, t, t, t, t]);
+}

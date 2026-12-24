@@ -46,6 +46,8 @@ words! { Settings {
     bar_moves_wayland: "Pull the six dots to move it. Your desktop decides where it appears.",
 
     // Editor
+    small_copy: "Small copy for fast editing (proxy)",
+    small_copy_about: "Swoomo makes it when you open a recording. Off: it takes no time and no room, but jumping to another moment is slower, and 4K may not play smoothly.",
     sizes: "Side panel and timeline",
     sizes_about: "Pull their edges in the editor to make them larger or smaller.",
     usual_sizes: "Usual sizes",
@@ -84,6 +86,11 @@ words! { Settings {
     free(size: &str): format!("{size} free on this disk"),
     open_folder: "Open folder",
     storage_about: "A recording keeps the original pictures and sounds, so that you can edit it again. Delete it once you have exported the video and need no more changes.",
+
+    copies: "Small copies for editing",
+    copies_about(size: &str): format!("{size}. Swoomo makes them by itself, so that the editor is fast. They take 2 GB at most. Nothing is lost when you delete them."),
+    no_copies: "None right now. Swoomo makes them by itself, so that the editor is fast. They take 2 GB at most.",
+    delete_copies: "Delete copies",
 
     // About
     version(number: &str): format!("Version {number}"),

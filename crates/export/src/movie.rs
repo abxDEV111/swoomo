@@ -2,6 +2,7 @@
 //! moment. The preview and the export both ask here, so they match.
 
 use crate::picture::{SectionFilm, SectionVideo};
+use crate::small::{Reader, Small};
 use crate::stage::{Framing, Layout, SmallBox, Stage, fit, mix_area};
 use anyhow::{Context, ensure};
 use std::collections::{HashMap, VecDeque};
@@ -9,6 +10,9 @@ use std::fs::File;
 use std::io::BufReader;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
 use swoomo_cursors::{Drawing, FRAMES, Shape, Style, Themes, draw};
 use swoomo_media::{Frame, FrameAt, MkvReader};
 use swoomo_motion::{Camera, Click, HOLD, LEAD, Manner, Place, Pointer, Smoothing, Stretch, Zoom, from_clicks, from_rests, place_at};
@@ -182,7 +186,7 @@ impl Movie {
 
     /// The part of a section's picture that shows, in even sizes. Video needs
     /// those, and dropping a pixel keeps everything sharp.
-    fn source(&self, span: usize, crop: Option<Crop>) -> anyhow::Result<Area> {
+    pub(crate) fn source(&self, span: usize, crop: Option<Crop>) -> anyhow::Result<Area> {
         let s = &self.spans[span].section;
         let part = match self.crop {
             Some(c) => overlap(c, (s.width, s.height)).context("the chosen area lies outside the picture")?,
@@ -267,7 +271,7 @@ impl Movie {
     }
 
     pub fn player(&self) -> Player<'_> {
-        Player { movie: self, video: None, film: None }
+        Player { movie: self, video: None, film: None, small: None, ahead: None, last: None, playing: false, wanted: 0, late: 0 }
     }
 }
 
@@ -277,12 +281,63 @@ const SLACK: i64 = 1_000_000_000;
 /// The pictures of one moment.
 pub struct Shot<'a> {
     pub screen: &'a Frame,
+    /// The part of `screen` that shows. For the original, it is that of the
+    /// scene.
+    pub source: Area,
     /// Whether `screen` is another one than before.
     pub new: bool,
     /// R5. The camera's picture, if it was asked for.
     pub film: FilmOf<'a>,
-    /// Whether `screen` is already the right one.
+    /// Whether `screen` is already the right one, from the original.
     pub there: bool,
+    /// E21. `screen` is the right one, but from the small copy.
+    pub small: bool,
+    /// E21. While it plays, nothing better comes for this moment.
+    pub enough: bool,
+}
+
+/// E21. The small copy shows first, unless the original has to go on by only
+/// this many pictures.
+const BESIDE: usize = 2;
+/// While it plays, the copy shows if the original has to read this many, for
+/// example after a jump, until the original has caught up.
+const FAR_BEHIND: usize = 6;
+/// If the original needs longer for each picture that is shown, it cannot keep
+/// up, as with a 4K recording. After this many times, the copy plays alone.
+const LATE: Duration = Duration::from_millis(20);
+const TIMES: u32 = 5;
+
+/// E21. The original, while a thread of its own reads on to a picture. Even one
+/// picture can take 20 ms, and the next jump must not wait for that.
+struct Ahead {
+    span: usize,
+    want: usize,
+    stop: Arc<AtomicBool>,
+    back: Receiver<(SectionVideo, anyhow::Result<()>)>,
+}
+
+impl Ahead {
+    fn start(mut video: SectionVideo, span: usize, want: usize) -> anyhow::Result<Self> {
+        let (give, back) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let read = move || {
+            let mut result = Ok(false);
+            while matches!(result, Ok(false)) && !stopped.load(Relaxed) {
+                // One picture at a time.
+                result = video.approach(want, Some(Instant::now()));
+            }
+            let _ = give.send((video, result.map(drop)));
+        };
+        std::thread::Builder::new().name("original".into()).spawn(read).context("cannot read the recording")?;
+        Ok(Self { span, want, stop, back })
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+    }
 }
 
 /// Reads the recording's pictures.
@@ -290,44 +345,167 @@ pub struct Player<'a> {
     movie: &'a Movie,
     video: Option<(usize, SectionVideo)>,
     film: Option<(usize, SectionFilm<'a>)>,
+    /// E21. Never for exports.
+    small: Option<Reader>,
+    /// Has `video` while it is on its way to a picture.
+    ahead: Option<Ahead>,
+    /// What was shown last: from the copy or not, the section, and the number.
+    last: Option<(bool, usize, usize)>,
+    /// E21. Set while it plays.
+    playing: bool,
+    /// The picture that was wanted last, and how often it came late.
+    wanted: usize,
+    late: u32,
 }
 
 impl Player<'_> {
-    /// The pictures for a scene of `look`, at a moment of its video.
-    pub fn show(&mut self, look: &Look, t: i64, scene: &Scene) -> anyhow::Result<Shot<'_>> {
-        self.approach(look, t, scene, usize::MAX)
+    /// E21. From now on, `approach` first shows pictures of the copy. None: only
+    /// those of the original.
+    pub fn use_small(&mut self, small: impl Into<Option<Arc<Small>>>) {
+        self.small = small.into().map(Reader::new);
     }
 
-    /// The same, but stops at an earlier picture after reading this many, so
-    /// that a window can show something soon.
-    pub fn approach(&mut self, look: &Look, t: i64, scene: &Scene, most: usize) -> anyhow::Result<Shot<'_>> {
+    /// E21. A picture must not take long now, even if it is less sharp.
+    pub fn set_playing(&mut self, on: bool) {
+        if self.playing != on {
+            (self.playing, self.late) = (on, 0);
+        }
+    }
+
+    /// Whether the original would take too long, so that the copy shows.
+    fn needs_copy(&mut self, video: &SectionVideo, want: usize) -> bool {
+        let steps = video.steps(want);
+        let on = want.wrapping_sub(std::mem::replace(&mut self.wanted, want));
+        if self.playing {
+            // A larger step is a cut or a jump.
+            if self.late < TIMES && (1..30).contains(&on) {
+                self.late = if video.each() * on as u32 > LATE { self.late + 1 } else { self.late.saturating_sub(1) };
+            }
+            return steps > 0 && (self.late >= TIMES || steps >= FAR_BEHIND || steps > 1 && video.each() * steps as u32 > LATE);
+        }
+        // From one picture to the next, nobody wants to see a less sharp one. After
+        // a jump, nobody knows how long even a single picture will take.
+        !video.shown().is_some_and(|s| s <= want && want - s <= BESIDE)
+    }
+
+    /// Takes the original back from its thread. Waits for it only if this is the
+    /// picture it reads, or if the copy cannot show the picture instead.
+    fn take_back(&mut self, span: usize, copy: Option<usize>, until: Option<Instant>) -> anyhow::Result<()> {
+        let Some(a) = &self.ahead else { return Ok(()) };
+        let limit = if copy == Some(a.want) && span == a.span {
+            until
+        } else {
+            a.stop.store(true, Relaxed);
+            let shown = copy.is_none_or(|i| self.last == Some((true, span, i)));
+            if shown { None } else { Some(Instant::now()) }
+        };
+        let back = match limit {
+            Some(l) => a.back.recv_timeout(l.saturating_duration_since(Instant::now())),
+            None => a.back.recv().map_err(Into::into),
+        };
+        match back {
+            Ok((video, result)) => {
+                self.video = Some((a.span, video));
+                self.ahead = None;
+                result
+            }
+            Err(RecvTimeoutError::Timeout) => Ok(()),
+            Err(RecvTimeoutError::Disconnected) => {
+                self.ahead = None;
+                Err(anyhow::anyhow!("reading the recording failed"))
+            }
+        }
+    }
+
+    /// The pictures for a scene of `look`, at a moment of its video.
+    pub fn show(&mut self, look: &Look, t: i64, scene: &Scene) -> anyhow::Result<Shot<'_>> {
+        self.approach(look, t, scene, None)
+    }
+
+    /// The same, but stops at an earlier picture soon after this moment, so that
+    /// a window can show something. Calling it again goes on.
+    pub fn approach(&mut self, look: &Look, t: i64, scene: &Scene, until: Option<Instant>) -> anyhow::Result<Shot<'_>> {
         let t = look.cuts.recording(t);
         let span = self.movie.span(t);
         let s = &self.movie.spans[span];
-        let mut video = match self.video.take() {
-            Some((i, v)) if i == span => v,
-            _ => SectionVideo::open(&self.movie.project, &s.section)?,
+        let copy = self.small.as_ref().filter(|_| until.is_some() && !self.playing).and_then(|r| r.has(span, t - s.start));
+        self.take_back(span, copy, until)?;
+        let open = || SectionVideo::open(&self.movie.project, &s.section);
+        let mut video = self.video.take_if(|v| v.0 == span).map(|v| v.1);
+        // E21. After a jump, the copy first. The original follows with the next
+        // call, if nobody wants another picture by then. Opening another
+        // section's file takes a while, so that can wait as well.
+        let quick = copy.filter(|i| video.is_none() && (self.ahead.is_some() || self.last != Some((true, span, *i))));
+        let (want, use_copy) = match quick {
+            Some(i) => (i, true),
+            None => {
+                let v = match video.take() {
+                    Some(v) => v,
+                    None => open()?,
+                };
+                let want = v.at(t - s.start);
+                let use_copy = until.is_some() && self.small.is_some() && self.needs_copy(&v, want);
+                video = Some(v);
+                (want, use_copy)
+            }
         };
-        let Some(c) = &scene.camera else {
-            let (new, there) = video.approach(t - s.start, most)?;
-            return Ok(Shot { screen: self.video.insert((span, video)).1.picture(), new, film: None, there });
+        let alone = self.late >= TIMES;
+        let playing = self.playing;
+        let before = self.small.as_ref().is_some_and(|r| r.shown() == Some((span, want)));
+        let copy = self.small.as_mut().filter(|_| use_copy);
+        let read = || -> anyhow::Result<(bool, Option<usize>)> {
+            if let Some(r) = copy
+                && let Some((_, k)) = r.show(span, want)
+            {
+                let there = match &mut video {
+                    Some(v) if before && playing && !alone => v.approach(want, until)?,
+                    _ => false,
+                };
+                return Ok((there, (!there).then_some(k)));
+            }
+            if video.is_none() {
+                video = Some(open()?);
+            }
+            Ok((video.as_mut().context("no picture")?.approach(want, until)?, None))
         };
-        if self.film.as_ref().is_none_or(|f| f.0 != span) {
-            self.film = Some((span, SectionFilm::open(&self.movie.project, &s.section, &self.movie.films[span])));
+        let (read, film) = match &scene.camera {
+            None => (read(), None),
+            Some(c) => {
+                if self.film.as_ref().is_none_or(|f| f.0 != span) {
+                    self.film = Some((span, SectionFilm::open(&self.movie.project, &s.section, &self.movie.films[span])));
+                }
+                let film = &mut self.film.as_mut().expect("opened above").1;
+                // Side by side, because both take a while.
+                std::thread::scope(|scope| {
+                    let screen = scope.spawn(read);
+                    let film = film.show(t - s.start - look.delay, c.rows());
+                    (screen.join().unwrap_or_else(|_| Err(anyhow::anyhow!("reading the recording failed"))), film)
+                })
+            }
+        };
+        let (there, small) = read?;
+        if let Some(v) = video {
+            if small.is_some() && before && !playing {
+                self.ahead = Some(Ahead::start(v, span, want)?);
+            } else {
+                self.video = Some((span, v));
+            }
         }
-        let film = &mut self.film.as_mut().expect("opened above").1;
-        // Side by side, because both take a while.
-        let (film, read) = std::thread::scope(|scope| {
-            let screen = scope.spawn(|| video.approach(t - s.start, most));
-            (film.show(t - s.start - look.delay, c.rows()), screen.join())
-        });
-        let (new, there) = read.map_err(|_| anyhow::anyhow!("reading the recording failed"))??;
-        Ok(Shot { screen: self.video.insert((span, video)).1.picture(), new, film, there })
+        let video = self.video.as_ref().map(|v| &v.1);
+        let id = (small.is_some(), span, if small.is_some() { want } else { video.and_then(|v| v.shown()).context("no picture")? });
+        let new = self.last.replace(id) != Some(id);
+        let (screen, k) = match (small, &mut self.small) {
+            (Some(k), Some(r)) => (r.show(span, want).context("no picture")?.0, k as f32),
+            _ => (video.context("no picture")?.picture(), 1.0),
+        };
+        let a = scene.source;
+        let source = Area::new(a.x / k, a.y / k, a.width / k, a.height / k);
+        Ok(Shot { screen, source, new, film, there, small: small.is_some(), enough: there || alone && small.is_some() })
     }
 }
 
 impl Movie {
-    fn span(&self, t: i64) -> usize {
+    pub(crate) fn span(&self, t: i64) -> usize {
         self.spans.partition_point(|s| s.start <= t).max(1) - 1
     }
 }

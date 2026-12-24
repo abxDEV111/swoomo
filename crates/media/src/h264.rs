@@ -40,7 +40,19 @@ pub struct H264Encoder {
 unsafe impl Send for H264Encoder {}
 
 impl H264Encoder {
+    /// Two seconds from one whole picture to the next.
     pub fn new(s: H264Settings) -> anyhow::Result<Self> {
+        Self::with(s, (s.fps * 2.0) as u32, true)
+    }
+
+    /// E21. For pictures that must be quick to read, in any order. Many are
+    /// whole, which makes them large, but a jump reads only from the last one
+    /// on. The edges of blocks are not smoothed: reading takes less time then.
+    pub fn for_jumps(s: H264Settings, every: u32) -> anyhow::Result<Self> {
+        Self::with(s, every, false)
+    }
+
+    fn with(s: H264Settings, every: u32, smooth: bool) -> anyhow::Result<Self> {
         ensure!(s.width >= 16 && s.height >= 16, "the picture is too small to record");
         let (w, h) = (s.width.next_multiple_of(2), s.height.next_multiple_of(2));
         let mut raw = ptr::null_mut();
@@ -63,8 +75,9 @@ impl H264Encoder {
             (p.iPicWidth, p.iPicHeight, p.fMaxFrameRate) = (w as i32, h as i32, s.fps);
             p.iComplexityMode = if s.careful { MEDIUM_COMPLEXITY } else { LOW_COMPLEXITY };
             p.iEntropyCodingModeFlag = s.careful.into();
-            p.uiIntraPeriod = (s.fps * 2.0) as u32;
+            p.uiIntraPeriod = every;
             p.iMultipleThreadIdc = s.threads;
+            p.iLoopFilterDisableIdc = i32::from(!smooth);
             p.iRCMode = RC_OFF_MODE;
             // Every key frame must match the one header stored in the file.
             p.eSpsPpsIdStrategy = CONSTANT_ID;
@@ -89,6 +102,14 @@ impl H264Encoder {
             ensure!(r == 0, "the H.264 encoder rejected {}x{} (error {r})", s.width, s.height);
             Ok(this)
         }
+    }
+
+    /// The next picture will be a whole one.
+    pub fn whole_next(&mut self) -> anyhow::Result<()> {
+        // SAFETY: a plain C call on the handle that `self` owns.
+        let r = unsafe { (**self.raw).ForceIntraFrame.context("broken H.264 encoder")?(self.raw, true) };
+        ensure!(r == 0, "the H.264 encoder failed (error {r})");
+        Ok(())
     }
 
     /// Data for the file header (avcC). Known after the first frame.

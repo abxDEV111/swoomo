@@ -1,4 +1,5 @@
 use anyhow::{Context, ensure};
+use std::time::{Duration, Instant};
 use swoomo_media::{Decoder, Frame, FrameAt, Image, JpegDecoder, MkvReader};
 use swoomo_render::FilmOf;
 use swoomo_project::{Project, Section};
@@ -13,6 +14,8 @@ pub struct SectionVideo {
     picture: Frame,
     /// The true size. H.264 pads odd sizes by one pixel.
     size: (u32, u32),
+    /// How long reading one picture takes, as measured lately.
+    each: Duration,
 }
 
 /// Pictures up to half a frame ahead count as now. Capture times wobble by a
@@ -26,41 +29,72 @@ impl SectionVideo {
         ensure!(frames.first().is_some_and(|f| f.key), "{} has no pictures", s.screen);
         let reader = MkvReader::open(&path)?;
         let decoder = Decoder::new(reader.codec, &reader.private)?;
-        Ok(Self { reader, decoder, frames, shown: None, picture: Frame::default(), size: (s.width, s.height) })
+        Ok(Self { reader, decoder, frames, shown: None, picture: Frame::default(), size: (s.width, s.height), each: Duration::ZERO })
     }
 
-    /// Goes to the picture shown `t` after the section's start, but reads at
-    /// most this many on the way. Returns whether the picture is another one
-    /// than before, and whether it arrived.
-    pub fn approach(&mut self, t: i64, most: usize) -> anyhow::Result<(bool, bool)> {
-        let want = self.frames.partition_point(|f| f.t <= t + AHEAD_NS).max(1) - 1;
-        if self.shown == Some(want) {
-            return Ok((false, true));
-        }
-        // Each picture builds on the one before, back to a key frame.
+    /// The number of the picture shown `t` after the section's start.
+    pub fn at(&self, t: i64) -> usize {
+        at(&self.frames, t)
+    }
+
+    /// The number of the picture that is read now.
+    pub fn shown(&self) -> Option<usize> {
+        self.shown
+    }
+
+    pub fn each(&self) -> Duration {
+        self.each
+    }
+
+    /// The first picture to read on the way to this one. Each picture builds on
+    /// the one before, back to a key frame.
+    fn start(&self, want: usize) -> usize {
         let key = self.frames[..=want].iter().rposition(|f| f.key).unwrap_or(0);
-        let next = self.shown.map(|s| s + 1);
-        let start = next.filter(|n| *n <= want && key <= *n).unwrap_or(key);
-        if next != Some(start) {
+        self.shown.map(|s| s + 1).filter(|n| *n <= want && key <= *n).unwrap_or(key)
+    }
+
+    /// How many pictures have to be read for this one.
+    pub fn steps(&self, want: usize) -> usize {
+        if self.shown == Some(want) { 0 } else { want + 1 - self.start(want) }
+    }
+
+    /// Goes to a picture, but reads only one more after this moment. Returns
+    /// whether it arrived.
+    pub fn approach(&mut self, want: usize, until: Option<Instant>) -> anyhow::Result<bool> {
+        if self.shown == Some(want) {
+            return Ok(true);
+        }
+        let start = self.start(want);
+        if self.shown.map(|s| s + 1) != Some(start) {
             self.shown = None;
             self.reader.jump(&self.frames[start])?;
         }
-        let stop = want.min(start.saturating_add(most.max(1) - 1));
-        for i in start..=stop {
+        for i in start..=want {
+            let begun = Instant::now();
             // Only true again when this frame came out whole.
             self.shown = None;
             let p = self.reader.next_packet()?.context("the recording is shorter than expected")?;
             self.decoder.decode_frame(&p.data, &mut self.picture)?;
             self.shown = Some(i);
+            let took = begun.elapsed();
+            self.each = if self.each.is_zero() { took } else { self.each * 7 / 8 + took / 8 };
+            if until.is_some_and(|u| Instant::now() >= u) {
+                break;
+            }
         }
         let ((w, h), (width, height)) = (self.size, self.picture.size());
         ensure!(w > 0 && h > 0 && w <= width && h <= height, "a picture has the wrong size");
-        Ok((true, stop == want))
+        Ok(self.shown == Some(want))
     }
 
     pub fn picture(&self) -> &Frame {
         &self.picture
     }
+}
+
+/// The number of the picture shown `t` after the start.
+pub fn at(frames: &[FrameAt], t: i64) -> usize {
+    frames.partition_point(|f| f.t <= t + AHEAD_NS).max(1) - 1
 }
 
 /// Half a picture of a camera with 30 pictures a second.

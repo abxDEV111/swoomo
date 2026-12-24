@@ -282,6 +282,12 @@ impl App {
                 ctx.all_styles_mut(|s| s.animation_time = 0.0);
             }
         });
+        // E21. Of recordings that someone deleted in the file manager.
+        std::thread::spawn(|| {
+            if let Ok(c) = swoomo_control::cache_folder() {
+                swoomo_export::clean(&c, swoomo_export::LIMIT, None);
+            }
+        });
         let composited = !on_x11() || x11::has_compositor();
         theme::shadows(&cc.egui_ctx, composited && !draws_slowly(cc));
         let me = engine::start(&cc.egui_ctx, server, start);

@@ -378,7 +378,7 @@ On 23 December 2026 the owner put new things before the remaining steps of part 
 | Full size, JPEG | 9.7 ms | 466 MB | 7.7 and 14.7 ms |
 | Half size, JPEG | 3.9 ms | 185 MB | 2.2 and 2.8 ms |
 
-- **Chosen: half size, every 6th picture whole.** It is about 40 times faster than today, and hardly larger than the recording.
+- **Chosen at first: half size, every 6th picture whole.** Step 3 changed this, see there. It is about 40 times faster than today, and hardly larger than the recording.
 - Decoding the recording adds 3.8 to 4.4 ms for each picture. So a minute at 60 pictures a second takes about 27 s of one processor core.
 - Showing the nearest picture first already takes only 10.5 and 26 ms today, and playing reaches 236 and 133 pictures a second. The copy helps the exact picture after a jump, and pulling the white line.
 - 4K recordings are not measured yet.
@@ -446,6 +446,46 @@ The side panel and the timeline (U1), light and dark (U2), the settings (U3), sm
 | Hidden rows | **Pass**: `u1_hidden_rows…` gives the same pictures and sound as without zooms, camera or that sound |
 | Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10 |
 | All checks | **Pass**: `scripts/check.sh x11` reports 193 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11 |
+
+## Phase 3, step 3 of 10: fast editing
+
+The small copy (E21), small pictures in the segments and under the mouse, and sound waves (E6).
+
+- **The copy is made in pieces of about 2 s**, each a file of its own, first around the white line. So it can stop at any moment, and closing the app costs one piece at most. It waits while something plays, is exported or is recorded.
+- **It lies in `~/.cache/swoomo`**, at most 2 GB, and the oldest goes first. Deleting a recording deletes its copy. Settings › Storage shows the size and deletes all of them. Exports never look at the copy.
+- **The copy can be switched off** in Settings › Editor (owner, 24 December 2026). It counts at once, also in an open editor. Copies that are there already stay until someone deletes them.
+- **A bar in the top row shows how far the copy is**, and goes when it is done. Nobody has to wait for it: everything works meanwhile, only some jumps are slower.
+- **At least every 3rd picture is whole, with quality 32**, not every 6th with quality 24. The first choice was measured with calm recordings. In scrolling text and full-screen video, a jump took too long with it. The edges of blocks are not smoothed, which also saves time.
+- **In noisy pictures, all are whole.** There, the pictures in between are nearly as large as whole ones: a whole one took 8.2 ms to read, and each one after it 5.6 ms more. So if one is larger than a quarter of a whole one, the rest of its piece is whole. Doing this everywhere would make typing three times as large (206 instead of 69 MB a minute) and hardly faster.
+- **After a jump, the copy always shows first.** Before, the original was used when it seemed quick enough. That guess came from the pictures read last, and was up to 25 ms wrong.
+- **The original is read in a thread of its own.** One picture of noisy video takes up to 20 ms, and the next click had to wait for it. Now it shows the copy at once, and the old reading stops after its picture.
+- **Found on the way and repaired:** on a busy computer, what was pulled could stop one movement too early: a corner of the crop, an end, a zoom, a marker or the white line. It happened when the last movement and letting go came together. In the same way, a click with Ctrl could count as one without it.
+- **4K cannot be played from its original** on this laptop (22 to 24 pictures a second), so the copy plays there. The player measures this, so noisy 1080p can do the same. 1080p otherwise plays from the original.
+
+Jumps in the real editor, `scripts/editor-jumps.sh`, on mains power, GNOME's window manager and the graphics card. Within 20 ms:
+
+| Recording | Clicks, before the last three changes | Clicks | Pulling the white line |
+| --- | --- | --- | --- |
+| Typing | 96 of 98 | 97 of 98, 11.4 ms usually | 100 of 100 |
+| Mixed, a third is noisy full-screen video | 74 of 98, on battery | 97 of 98, 11.5 ms usually | 100 of 100 |
+| Noisy video with a camera, in 7 sections | 70 of 98 | 97 of 98, 11.9 ms usually | 100 of 100 |
+
+These recordings are made up. Two of the owner's had 88 and 94 of 98 clicks before those changes. They were deleted since, so they were not measured again.
+
+| Check | Result |
+| --- | --- |
+| Jumps in the real editor | **Pass**: 97 of 98 clicks within 20 ms, for each of three recordings, and 100 of 100 when pulling the white line. The worst took 28 ms |
+| Jumps at 4K | **Pass** in the tool `fast-editing`: 5.9 ms usually, 17.8 ms at worst, 100 of 100 within 20 ms. Without the copy 872 ms usually and 4.5 s at worst |
+| Exports do not change | **Pass**: the same file, byte for byte, with and without a copy, and as from step 2 for six made-up projects: untouched, without zooms, with cuts, with zooms by hand, with both, and with a camera |
+| Export speed | **Pass**: those six, twice each in turns with step 2: 3.0 to 5.0 s, both within 3% |
+| Closing in the middle | **Pass**: the editor is killed while it makes the copy. The next time it goes on where it was |
+| Playing | **Pass**: 58 to 60 pictures a second in step 2 and now, also while the copy is not complete. 66 and 68% of a processor core before, 68 and 69% now |
+| Playing 4K | 60 pictures a second from the copy, 33 without it |
+| Making the copy, for a minute of video | Typing 36 s and 69 MB, mixed 64 s and 146 MB, 4K 151 s and 149 MB. These recordings change in each of 60 pictures a second, which is the hardest case |
+| Used like a person: the editor | **Pass**: `scripts/test-editor.sh`, 429 checks on two desktops, 20 of them on each about the small copy, its switch and its bar. Run twice, also with `SWAP=1` |
+| Used like a person: the bar | **Pass**: `scripts/test-bar.sh`, 212 checks |
+| Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10 |
+| All checks | **Pass**: `scripts/check.sh x11` reports 202 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11 |
 
 ## Phase 0 checks
 

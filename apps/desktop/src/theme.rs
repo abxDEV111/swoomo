@@ -248,17 +248,29 @@ pub fn named(r: &Response, text: &str, on: Option<bool>) {
 /// has really moved, because a press alone must not change anything.
 pub fn pulled(r: &Response, at: Pos2) -> Option<Pos2> {
     let (now, from) = r.ctx.input(|i| (i.pointer.interact_pos(), i.pointer.press_origin()));
-    let (now, from) = (now?, from?);
+    let now = now?;
     let id = r.id.with("hold");
     if r.drag_started() {
-        r.ctx.data_mut(|d| d.insert_temp(id, (from - at, false)));
+        let from = from?;
+        r.ctx.data_mut(|d| d.insert_temp(id, (from, from - at, false)));
     }
-    let (hold, moved): (Vec2, bool) = r.ctx.data(|d| d.get_temp(id)).filter(|_| r.dragged())?;
+    // On a busy computer, the last movement and letting go come together.
+    let held = r.dragged() || r.drag_stopped();
+    let (from, hold, moved): (Pos2, Vec2, bool) = r.ctx.data(|d| d.get_temp(id)).filter(|_| held)?;
     if !moved && now.distance(from) < 3.0 {
         return None;
     }
-    r.ctx.data_mut(|d| d.insert_temp(id, (hold, true)));
+    r.ctx.data_mut(|d| d.insert_temp(id, (from, hold, true)));
     Some(now - hold)
+}
+
+/// Whether Ctrl or Shift belong to a click. On a busy computer, the click and
+/// letting go of the key come together, so what counts is the moment of the click.
+pub fn keys_held(ctx: &egui::Context) -> egui::Modifiers {
+    ctx.input(|i| {
+        let click = |e: &egui::Event| if let egui::Event::PointerButton { modifiers, .. } = e { Some(*modifiers) } else { None };
+        i.events.iter().rev().find_map(click).unwrap_or(i.modifiers)
+    })
 }
 
 /// For a button that can be held: true when it is pressed, and then again and
@@ -627,6 +639,53 @@ pub fn sign(p: &Painter, at: Pos2, anchor: Align2, text: &str, size: f32) -> Rec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is pulled ends up where the mouse let go, also if a busy computer
+    /// hears of the last movement and of letting go at the same time.
+    #[test]
+    fn u1_the_last_movement_counts() {
+        let ctx = egui::Context::default();
+        let mut at = pos2(50.0, 50.0);
+        let mut show = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = ui.interact(Rect::from_center_size(at, Vec2::splat(20.0)), egui::Id::unique("thing"), Sense::drag());
+                if let Some(p) = pulled(&r, at) {
+                    at = p;
+                }
+            });
+            out.textures_delta.clear();
+            at
+        };
+        let to = |x: f32, y: f32| egui::Event::PointerMoved(pos2(x, y));
+        let button = |x: f32, y: f32, pressed| egui::Event::PointerButton { pos: pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        show(vec![to(53.0, 52.0)]);
+        assert_eq!(show(vec![button(53.0, 52.0, true)]), pos2(50.0, 50.0), "a press alone changes nothing");
+        assert_eq!(show(vec![to(103.0, 82.0)]), pos2(100.0, 80.0));
+        assert_eq!(show(vec![to(203.0, 152.0), button(203.0, 152.0, false)]), pos2(200.0, 150.0));
+        assert_eq!(show(vec![to(303.0, 252.0)]), pos2(200.0, 150.0), "it was let go");
+        // A click.
+        show(vec![to(200.0, 150.0)]);
+        show(vec![button(200.0, 150.0, true)]);
+        assert_eq!(show(vec![button(200.0, 150.0, false)]), pos2(200.0, 150.0));
+    }
+
+    #[test]
+    fn e17_a_key_belongs_to_its_click() {
+        let ctx = egui::Context::default();
+        let held = |mut events: Vec<egui::Event>, after: egui::Modifiers| {
+            let mut held = egui::Modifiers::NONE;
+            events.push(egui::Event::ModifiersChanged(after));
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| held = keys_held(ui.ctx()));
+            out.textures_delta.clear();
+            held
+        };
+        let click = |pressed, modifiers| egui::Event::PointerButton { pos: pos2(9.0, 9.0), button: egui::PointerButton::Primary, pressed, modifiers };
+        let (no, ctrl) = (egui::Modifiers::NONE, egui::Modifiers::COMMAND);
+        assert_eq!(held(vec![click(true, ctrl), click(false, ctrl)], no), ctrl, "Ctrl is up again already");
+        assert_eq!(held(vec![click(true, no), click(false, no)], ctrl), no, "Ctrl came after the click");
+        assert_eq!(held(vec![], ctrl), ctrl);
+    }
 
     /// How well a colour can be read on another one, from 1 to 21.
     fn contrast(a: Color32, b: Color32) -> f32 {

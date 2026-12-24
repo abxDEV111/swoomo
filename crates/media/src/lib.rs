@@ -59,6 +59,17 @@ impl Image {
         Picture { data: &self.data, stride: self.width as usize * 4, width: self.width, height: self.height }
     }
 
+    /// `k` times smaller each way, with even sizes.
+    fn smaller(&self, k: usize, out: &mut Self) -> anyhow::Result<()> {
+        self.as_picture().check()?;
+        ensure!((1..=16).contains(&k), "bad factor");
+        let small = |v: u32| (v as usize).div_ceil(k).next_multiple_of(2);
+        let (width, height) = (small(self.width), small(self.height));
+        out.resize(width as u32, height as u32);
+        yuv::squares::<4>(&self.data, (self.width as usize, self.height as usize), self.width as usize * 4, k, &mut out.data, (width, height), width * 4, &mut vec![]);
+        Ok(())
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
         (self.width, self.height) = (width, height);
         self.data.resize(width as usize * height as usize * 4, 0);
@@ -93,6 +104,26 @@ impl Frame {
         match self {
             Self::Yuv(p) => (p.width, p.height),
             Self::Bgrx(p) => (p.width, p.height),
+        }
+    }
+
+    /// E21. `k` times smaller each way.
+    pub fn smaller(&self, k: usize, out: &mut Self) -> anyhow::Result<()> {
+        match self {
+            Self::Yuv(p) => {
+                if !matches!(out, Self::Yuv(_)) {
+                    *out = Self::Yuv(Yuv::default());
+                }
+                let Self::Yuv(out) = out else { return Ok(()) };
+                p.smaller(k, out)
+            }
+            Self::Bgrx(p) => {
+                if !matches!(out, Self::Bgrx(_)) {
+                    *out = Self::default();
+                }
+                let Self::Bgrx(out) = out else { return Ok(()) };
+                p.smaller(k, out)
+            }
         }
     }
 

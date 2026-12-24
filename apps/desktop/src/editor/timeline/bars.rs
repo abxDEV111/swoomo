@@ -6,11 +6,18 @@ use super::{Act, Lane, Now, Timeline, Track, clock, grips, id, snap, spans, time
 use crate::icons::{Icon, icon};
 use crate::theme::{colors, medium, mix, named, pulled};
 use crate::words::editor as w;
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::ops::Range;
 use swoomo_project::{CameraLook, View, ZoomPart};
 
 const CORNERS: f32 = 7.0;
+/// From one line of a wave to the next.
+const EACH: f32 = 3.0;
+
+/// Ears hear a tenth of the loudness as about half, so quiet words show too.
+fn height(loud: f32) -> f32 {
+    loud.powf(0.6)
+}
 
 /// How a bar stands out.
 #[derive(Clone, Copy, Default)]
@@ -46,9 +53,10 @@ fn label(p: &Painter, seen: Rect, room: f32, text: &str, (ink, tint): (Color32, 
     }
 }
 
-/// Where a sound plays. Its waves come with step 3 of the plan.
+/// E6. How loud a sound is, and where it plays.
 pub fn sound(ui: &Ui, lane: Lane, row: Rect, n: &Now) {
     let (c, p, off) = (colors(), ui.painter(), lane.of(&n.g.rows).hidden);
+    let wave = n.g.waves[usize::from(lane == Lane::Sound)].as_deref();
     for (i, clip) in n.g.cuts.clips().iter().enumerate() {
         let place = n.g.cuts.place(i);
         let r = Rect::from_x_y_ranges(n.s.x(place.start)..=n.s.x(place.end), row.y_range());
@@ -59,8 +67,21 @@ pub fn sound(ui: &Ui, lane: Lane, row: Rect, n: &Now) {
         // Faster than this, nothing can be understood, so it is left out.
         let silent = off || clip.speed > 4.0;
         p.rect_filled(r, CORNERS, mix(c.panel, lane.color(), if silent { 0.05 } else { 0.13 }));
-        if r.width() > 16.0 {
-            p.hline(r.x_range().shrink(8.0), r.center().y, Stroke::new(2.0, if silent { c.track } else { mix(c.panel, lane.color(), 0.6) }));
+        let color = if silent { c.track } else { mix(c.panel, lane.color(), 0.75) };
+        if let Some(w) = wave.filter(|_| r.width() > 8.0) {
+            // They keep their places in the segment while the timeline moves.
+            let (first, seen) = (r.left() + 4.0, r.shrink2(vec2(4.0, 0.0)).intersect(ui.clip_rect()));
+            let number = |x: f32| ((x - first) / EACH).floor().max(0.0) as u32;
+            let mut all = Mesh::default();
+            for i in number(seen.left())..number(seen.right()) {
+                let x = first + i as f32 * EACH;
+                let at = |x: f32| clip.start + ((n.s.t(x) - place.start) as f64 * f64::from(clip.speed)) as i64;
+                let high = height(w.loudest(at(x), at(x + EACH))) * (r.height() - 6.0);
+                all.add_colored_rect(Rect::from_center_size(pos2(x + 1.0, r.center().y), vec2(2.0, high.max(2.0))), color);
+            }
+            p.add(all);
+        } else if r.width() > 16.0 {
+            p.hline(r.x_range().shrink(8.0), r.center().y, Stroke::new(2.0, color));
         }
     }
     if off {

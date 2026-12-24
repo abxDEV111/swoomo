@@ -86,10 +86,9 @@ impl Cropping {
 
         // First the inside, so that the handles get the mouse before it.
         let inside = ui.interact(now, ui.scope_id().with("inside"), Sense::drag()).on_hover_cursor(CursorIcon::Move);
-        if inside.dragged() {
-            let by = inside.drag_delta() / place.size();
-            let c = &mut self.crop;
-            (c.x, c.y) = ((c.x + by.x).clamp(0.0, 1.0 - c.width), (c.y + by.y).clamp(0.0, 1.0 - c.height));
+        if let Some(p) = theme::pulled(&inside, now.min) {
+            let (to, c) = ((p - place.min) / place.size(), &mut self.crop);
+            (c.x, c.y) = (to.x.clamp(0.0, 1.0 - c.width), to.y.clamp(0.0, 1.0 - c.height));
         }
         let sides = [(0, -1), (0, 1), (-1, 0), (1, 0), (-1, -1), (1, 1), (1, -1), (-1, 1)];
         for side in sides {

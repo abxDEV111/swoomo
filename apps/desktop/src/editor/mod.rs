@@ -1,5 +1,6 @@
 //! The editor: one window for one recording, in a process of its own.
 
+mod background;
 mod buttons;
 mod camera;
 mod chosen;
@@ -7,6 +8,7 @@ mod crop;
 mod export;
 mod history;
 mod keys;
+mod little;
 mod panel;
 mod play;
 mod preview;
@@ -22,12 +24,14 @@ use crate::settings::{self, Settings};
 use crate::settings_window::{self, Page, SettingsWindow};
 use crate::theme::{self, button, colors, dim, icon_button, pulled, sheet, title};
 use crate::words::editor as w;
+use background::Background;
 use chosen::Thing;
 use crop::{Cropping, Done};
 use eframe::egui::{self, Color32, CursorIcon, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2};
 use export::Export;
 use history::History;
 pub use keys::key_table;
+use little::Little;
 use panel::{Ask, Panel};
 use play::Transport;
 use preview::{Preview, Screen, Want};
@@ -86,6 +90,11 @@ struct Open {
     panel: Panel,
     /// `edit.clips`, ready to use.
     cuts: Arc<Cuts>,
+    background: Background,
+    /// E21. It makes the small copy, and the preview uses it.
+    copy: bool,
+    /// E6. As soon as the small copy can be used.
+    little: Option<Little>,
 }
 
 impl Open {
@@ -385,14 +394,27 @@ impl Editor {
         let uncropped = movie.shape(None);
         self.follow_size(ui.ctx(), pixels);
 
+        let copy = lock(&self.settings).small_copy;
         let o = self.open.get_or_insert_with(|| {
             let transport = Transport::new(movie.clone());
             let cuts = Arc::new(movie.cuts(&self.edit));
             // Plays by itself in tests without a keyboard.
             if std::env::var_os("SWOOMO_STATS").is_some_and(|v| v == "play") { transport.play(0, &cuts, self.edit.rows) } else { transport.stop(0) }
             self.lanes = timeline::lanes(movie.has_camera(), movie.has_sound(Sound::Microphone), movie.has_sound(Sound::System));
-            Open { transport, panel: Panel::new(ui.ctx(), &movie, &self.edit), cuts, movie: movie.clone() }
+            let background = Background::start(movie.clone(), copy, ui.ctx().clone());
+            Open { transport, panel: Panel::new(ui.ctx(), &movie, &self.edit), cuts, movie: movie.clone(), background, copy, little: None }
         });
+        // Switched on or off in the settings.
+        if o.copy != copy {
+            (o.background, o.copy, o.little) = (Background::start(movie.clone(), copy, ui.ctx().clone()), copy, None);
+        }
+        o.background.tell(o.at(), o.transport.playing() || self.export.is_working());
+        if o.little.is_none()
+            && let Some(small) = o.background.small()
+        {
+            self.preview.use_small(copy.then(|| small.clone()));
+            o.little = Some(Little::start(movie.clone(), small, ui.ctx().clone()));
+        }
         let now = o.transport.now();
         let mut t = now;
         if o.transport.playing() {
@@ -405,7 +427,7 @@ impl Editor {
             }
             ui.ctx().request_repaint();
         }
-        self.preview.ask(Want { edit: self.look.clone(), size: self.size.unwrap_or(pixels), t: t.min(o.cuts.length() - 1) });
+        self.preview.ask(Want { edit: self.look.clone(), size: self.size.unwrap_or(pixels), t: t.min(o.cuts.length() - 1), playing: o.transport.playing() });
         let (mut small, mut ground) = (None, None);
         if let Some(d) = self.preview.picture() {
             (small, ground, self.looks_at) = (d.small, d.ground, Some(d.looks_at));
@@ -484,8 +506,11 @@ impl Editor {
         let (cuts, now, frozen) = (o.cuts.clone(), o.transport.now(), self.cropping.is_some());
         let filmed = movie.filmed(i64::from(self.edit.camera.delay) * 1_000_000);
         let camera = movie.has_camera().then_some(Track { parts: &self.edit.camera.parts, filmed: &filmed });
-        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, small: !fit.names, frozen };
+        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.background.waves(), small: !fit.names, frozen };
         let act = ui.scope_builder(egui::UiBuilder::new().max_rect(all.with_min_y(tools.bottom() + 1.0)), |ui| self.timeline.show(ui, &given)).inner;
+        if let Some(l) = &o.little {
+            l.finish(self.edit.crop);
+        }
         match act {
             Some(Act::To(t, true)) => {
                 self.resume |= o.transport.playing();

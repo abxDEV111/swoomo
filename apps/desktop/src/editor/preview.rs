@@ -5,21 +5,28 @@ use crate::engine::lock;
 use eframe::egui;
 use eframe::wgpu;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use swoomo_export::{Ground, Look, Movie, Shot};
+use std::time::{Duration, Instant};
+use swoomo_export::{Ground, Look, Movie, Shot, Small};
 use swoomo_project::{Edit, Project};
-use swoomo_render::{Cpu, Format, Gpu};
+use swoomo_render::{Cpu, Format, Gpu, Scene};
 
 /// The processor draws smaller pictures, to keep up.
 const CPU_WIDTH: u32 = 960;
 const GPU_WIDTH: u32 = 2560;
-/// Pictures to read before looking whether another moment is wanted.
-const STEPS: usize = 6;
+/// After this time, the nearest picture so far shows.
+const FIRST: Duration = Duration::from_millis(25);
+/// How often it looks whether another moment is wanted meanwhile.
+const LATER: Duration = Duration::from_millis(2);
+/// E21. The copy shows this long before the original is read. While someone
+/// moves the white line, that would only hold up the next picture.
+const REST: Duration = Duration::from_millis(120);
 
 #[derive(Clone, PartialEq)]
 pub struct Want {
     pub edit: Arc<Edit>,
     pub size: (u32, u32),
     pub t: i64,
+    pub playing: bool,
 }
 
 /// Three, so that one is free while one is on the screen and one waits.
@@ -51,6 +58,10 @@ pub struct Drawn {
 #[derive(Default)]
 struct State {
     want: Option<Want>,
+    /// When this moment was asked for.
+    asked: Option<Instant>,
+    /// E21. Until the player has it.
+    small: Option<Option<Arc<Small>>>,
     quit: bool,
     movie: Option<Result<Arc<Movie>, String>>,
     picture: Option<Drawn>,
@@ -99,8 +110,14 @@ impl Preview {
         let mut s = lock(&self.shared.0);
         if s.want.as_ref() != Some(&w) {
             s.want = Some(w);
+            s.asked = Some(Instant::now());
             self.shared.1.notify_one();
         }
+    }
+
+    /// E21. From now on, jumps first show the small copy, or never.
+    pub fn use_small(&self, small: Option<Arc<Small>>) {
+        lock(&self.shared.0).small = Some(small);
     }
 
     /// The newest picture. It stays untouched until the next call.
@@ -157,19 +174,31 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
     let (mut fresh, mut film_fresh) = (true, true);
     // Still on the way to this moment.
     let mut going: Option<Want> = None;
+    let mut rest: Option<Instant> = None;
+    let mut jump = std::env::var_os("SWOOMO_STATS").map(|_| Jump::default());
     loop {
-        let (want, showing, latest) = {
+        let (want, asked, showing, latest) = {
             let mut s = lock(&shared.0);
             loop {
                 if s.quit {
                     return Ok(());
+                }
+                let wait = rest.map(|r| r.saturating_duration_since(Instant::now())).filter(|r| !r.is_zero());
+                if let Some(wait) = wait
+                    && s.want == done
+                {
+                    s = shared.1.wait_timeout(s, wait).unwrap_or_else(PoisonError::into_inner).0;
+                    continue;
                 }
                 if let Some(w) = s.want.clone().filter(|w| Some(w) != done.as_ref() || going.is_some()) {
                     let latest = match &s.picture {
                         Some(Drawn { picture: Picture::Card(_, i), .. }) => *i,
                         _ => usize::MAX,
                     };
-                    break (w, s.showing, latest);
+                    if let Some(c) = s.small.take() {
+                        player.use_small(c);
+                    }
+                    break (w, s.asked, s.showing, latest);
                 }
                 s = shared.1.wait(s).unwrap_or_else(PoisonError::into_inner);
             }
@@ -205,12 +234,16 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
             }
         }
         let scene = look.scene(want.t, size);
-        let Shot { screen: frame, new, film, there } = player.approach(look, want.t, &scene, STEPS)?;
+        let first = going.as_ref() != Some(&want);
+        player.set_playing(want.playing);
+        let until = Instant::now() + if first { FIRST } else { LATER };
+        let Shot { screen: frame, source, new, film, there, small: from_copy, enough } = player.approach(look, want.t, &scene, Some(until))?;
+        let scene = Scene { source, ..scene };
         fresh |= new;
         film_fresh |= film.is_some_and(|f| f.1);
         let film = film.map(|f| (f.0, film_fresh));
-        let first = going.as_ref() != Some(&want);
-        going = (!there).then(|| want.clone());
+        rest = (first && from_copy && !want.playing).then(|| Instant::now() + REST);
+        going = (!enough).then(|| want.clone());
         done = Some(want.clone());
         // After a jump, the nearest picture shows at once, and the right one
         // as soon as it is read.
@@ -240,8 +273,33 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
         let ground = look.zooms().is_empty().then(|| look.ground(want.t)).flatten();
         (fresh, film_fresh) = (false, film_fresh && film.is_none());
         number += 1;
+        if let (Some(j), Some(asked)) = (&mut jump, asked) {
+            j.shown(want.t, asked, from_copy, there);
+        }
         lock(&shared.0).picture = Some(Drawn { number, t: want.t, picture, small, ground, looks_at: look.looks_at(want.t) });
         ctx.request_repaint();
+    }
+}
+
+/// Tells tests how long jumps take, with SWOOMO_STATS set.
+#[derive(Default)]
+struct Jump {
+    t: i64,
+    /// The right moment has shown.
+    right: bool,
+}
+
+impl Jump {
+    fn shown(&mut self, t: i64, asked: Instant, from_copy: bool, there: bool) {
+        // Less far is playing, or pulling something slowly.
+        if (t - self.t).abs() > 200_000_000 {
+            self.right = false;
+        }
+        self.t = t;
+        if !self.right && (from_copy || there) {
+            self.right = true;
+            println!("jump: the right picture after {:.1} ms, from the {}", asked.elapsed().as_secs_f32() * 1000.0, if from_copy { "copy" } else { "original" });
+        }
     }
 }
 

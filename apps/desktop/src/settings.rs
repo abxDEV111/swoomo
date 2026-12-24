@@ -61,6 +61,8 @@ pub struct Settings {
     pub folder: Option<PathBuf>,
     /// Z1. New recordings start with automatic zooms.
     pub auto_zoom: bool,
+    /// E21. The editor makes a small copy of a recording, and uses it.
+    pub small_copy: bool,
     /// U1. In the editor, in points. `None` is the usual size.
     pub panel_width: Option<f32>,
     pub timeline_height: Option<f32>,
@@ -99,6 +101,7 @@ impl Default for Settings {
             theme: Theme::System,
             folder: None,
             auto_zoom: true,
+            small_copy: true,
             panel_width: None,
             timeline_height: None,
         }
@@ -185,7 +188,7 @@ mod tests {
         assert_eq!((s.source, s.monitor.as_deref(), s.microphone, s.microphone_id.as_deref()), (Source::Window, Some("eDP"), false, Some("usb")));
         assert_eq!((s.area.unwrap().rect.width, s.system, s.countdown, s.bar_at), (300, false, 0, None));
         assert_eq!((s.toggle_key.as_str(), s.pause_key.as_str(), s.setup_seen), ("Ctrl+Alt+T", "Ctrl+Alt+Y", true));
-        assert_eq!((s.theme, s.folder, s.auto_zoom, s.panel_width, s.timeline_height), (Theme::System, None, true, None, None));
+        assert_eq!((s.theme, s.folder, s.auto_zoom, s.small_copy, s.panel_width, s.timeline_height), (Theme::System, None, true, true, None, None));
         assert_eq!(serde_json::from_str::<Settings>(r#"{"countdown":true}"#).unwrap().countdown, 3);
         assert_eq!(serde_json::from_str::<Settings>(r#"{"countdown":10}"#).unwrap().countdown, 10);
     }

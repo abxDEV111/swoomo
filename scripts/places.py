@@ -121,7 +121,7 @@ elif what == "cut":
     bad = set()
     for f in files:
         for c in f:
-            if c.kind in ("Label", "TextRun"):
+            if c.kind in ("Label", "TextRun", "Image", "ProgressIndicator"):
                 if c.x < -1 or c.x + c.w > width + 1:
                     bad.add(f"{c.name} (text at {c.x}, {c.y}, {c.w} wide)")
             elif c.ready == "ready" and (c.name, c.kind) not in whole:

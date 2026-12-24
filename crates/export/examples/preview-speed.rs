@@ -57,7 +57,7 @@ fn main() -> anyhow::Result<()> {
     report("jump, first picture", (0..40).map(|n| {
         let start = Instant::now();
         let t = length / 41 * (n * 17 % 41);
-        third.approach(&look, t, &look.scene(t, size), 1).map(|_| ms(start))
+        third.approach(&look, t, &look.scene(t, size), Some(start)).map(|_| ms(start))
     }).collect::<Result<_, _>>()?);
     Ok(())
 }

@@ -4,18 +4,22 @@
 
 mod bars;
 mod heads;
+mod pictures;
 mod ruler;
 mod video;
 
 use super::chosen::{Chosen, Thing};
+use super::little::Little;
 use super::zoom::Zooms;
 use crate::icons::{Icon, icon};
-use crate::theme::{colors, medium};
+use crate::theme::{colors, keys_held, medium};
 use crate::words::editor as w;
 use eframe::egui::{self, Align2, Color32, CursorIcon, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::Range;
+use std::sync::Arc;
+use swoomo_export::Wave;
 use swoomo_project::{CameraPart, Cuts, Marker, Row, Rows, ZoomPart};
 
 const RULER: f32 = 26.0;
@@ -169,6 +173,12 @@ pub struct Given<'a> {
     pub rows: Rows,
     /// There are automatic zooms, also hidden ones.
     pub automatic: bool,
+    /// None until the first one can be read.
+    pub little: Option<&'a Little>,
+    /// Width and height of the recording, as far as it shows.
+    pub shape: (f32, f32),
+    /// Of the microphone and the computer's sound, once they are made.
+    pub waves: [Option<Arc<Wave>>; 2],
     /// Heads without names, and lower rows.
     pub small: bool,
     /// Only the white line can be moved.
@@ -235,6 +245,9 @@ struct Pull {
     fixed: f32,
     /// Pixels for each second.
     scale: f32,
+    /// The start of the segment before, in the recording. The small pictures
+    /// stay where they are.
+    from: i64,
 }
 
 pub struct Timeline {
@@ -254,11 +267,16 @@ pub struct Timeline {
     held: Option<Zooms>,
     /// Where the white line was in the last picture.
     last: i64,
+    /// Since when the mouse has been where a picture shows.
+    over: Option<f64>,
+    /// Where the last click was. Until the mouse has moved away from there, the
+    /// large picture shows that moment already.
+    clicked: Option<Pos2>,
 }
 
 impl Default for Timeline {
     fn default() -> Self {
-        Self { chosen: Chosen::default(), scissors: false, strip: Lane::Video, zoom: 1.0, left: 0.0, down: 0.0, pull: None, band: None, held: None, last: 0 }
+        Self { chosen: Chosen::default(), scissors: false, strip: Lane::Video, zoom: 1.0, left: 0.0, down: 0.0, pull: None, band: None, held: None, last: 0, over: None, clicked: None }
     }
 }
 
@@ -395,7 +413,7 @@ impl Timeline {
     /// E17. After a click on something. With Ctrl or Shift it joins what is
     /// chosen, and nothing else happens. Returns whether it was a plain click.
     fn choose(&mut self, ui: &Ui, g: &Given, t: Thing) -> bool {
-        let keys = ui.input(|i| i.modifiers);
+        let keys = keys_held(ui.ctx());
         if keys.command {
             self.chosen.toggle(t);
         } else if keys.shift {
@@ -463,7 +481,8 @@ impl Timeline {
         // The rest is pulled over what is behind it, so it gets the mouse first.
         let mut band = None;
         if !self.scissors {
-            let more = !g.frozen && ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            let keys = keys_held(ui.ctx());
+            let more = !g.frozen && (keys.command || keys.shift);
             // A free place below the video begins a box, and with Ctrl or Shift
             // every place does. The rest moves the white line.
             if back.drag_started()
@@ -493,7 +512,8 @@ impl Timeline {
                 act = Some(Act::To(n.moment(at), back.dragged()));
             }
             if back.drag_stopped() && self.band.is_none() {
-                act = Some(Act::To(g.now, false));
+                // The last movement can come together with letting go.
+                act = Some(Act::To(back.interact_pointer_pos().map_or(g.now, |at| n.moment(at)), false));
             }
             if !back.dragged() {
                 self.band = None;
@@ -514,6 +534,7 @@ impl Timeline {
             act = self.cut(&front, &back, &n, [(Lane::Video, row(Lane::Video)), (Lane::Camera, row(Lane::Camera))], area).or(act);
         }
         self.bars(ui, line, rows, over, whole);
+        self.under_mouse(ui, &back, &n, field.with_max_y(row(Lane::Video).bottom().min(rows.bottom())));
         if let Some(b) = band {
             ui.painter().rect(b, 3.0, colors().accent.gamma_multiply(0.12), Stroke::new(1.0, colors().accent.gamma_multiply(0.8)), StrokeKind::Inside);
         }

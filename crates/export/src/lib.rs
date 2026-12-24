@@ -1,14 +1,20 @@
 //! Turns a project into a finished MP4.
 
+mod glance;
 mod movie;
 mod picture;
+mod small;
 mod sound;
 mod stage;
 mod stretch;
+mod wave;
 
+pub use glance::{Glance, Little};
 pub use movie::{Ground, Look, Movie, Player, Shot, in_video};
+pub use small::{LIMIT, Small, clean, copies_size, delete_copies, forget};
 pub use sound::Mixer;
 pub use stage::SmallBox;
+pub use wave::Wave;
 
 use anyhow::{Context, bail, ensure};
 use std::io::Write;

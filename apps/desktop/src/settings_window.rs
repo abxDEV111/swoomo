@@ -13,7 +13,7 @@ use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Key, Labe
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
-use swoomo_control::{Who, can_be_used, default_folder, lasting_command, recordings_folder, recordings_folders, send};
+use swoomo_control::{Who, cache_folder, can_be_used, default_folder, lasting_command, recordings_folder, recordings_folders, send};
 
 pub const SIZE: Vec2 = vec2(700.0, 500.0);
 /// The list of pages at the left, and the same without names for a window that
@@ -63,7 +63,7 @@ pub struct SettingsWindow {
     checks: Checks,
     keys: GlobalKeys,
     choosing: Choosing,
-    kept: Option<Shared<Option<Vec<Kept>>>>,
+    kept: Option<Shared<Option<Found>>>,
     /// Something the user has to know about the last change.
     wrong: Option<String>,
 }
@@ -329,6 +329,13 @@ impl SettingsWindow {
     }
 
     fn editor(&mut self, ui: &mut Ui, settings: &Shared<Settings>) {
+        let before = lock(settings).small_copy;
+        let mut now = before;
+        row(ui, w().small_copy, w().small_copy_about, |ui| toggle(ui, &mut now, w().small_copy));
+        if now != before {
+            self.change(settings, |s| s.small_copy = now);
+        }
+        line(ui);
         let changed = {
             let s = lock(settings);
             s.panel_width.is_some() || s.timeline_height.is_some()
@@ -350,8 +357,8 @@ impl SettingsWindow {
     fn storage(&mut self, ui: &mut Ui) {
         let kept = self.kept.get_or_insert_with(|| count_all(ui.ctx().clone()));
         let kept = lock(kept);
-        let Some(all) = &*kept else { return waiting(ui, w().looking) };
-        for k in all {
+        let Some(found) = &*kept else { return waiting(ui, w().looking) };
+        for k in &found.folders {
             let mut text = (w().recordings)(k.recordings.0);
             if k.recordings.0 > 0 {
                 text += &format!(", {}", amount(k.recordings.1));
@@ -369,6 +376,15 @@ impl SettingsWindow {
             line(ui);
         }
         ui.add(Label::new(dim(w().storage_about)).wrap());
+        line(ui);
+        let text = if found.copies == 0 { w().no_copies.into() } else { (w().copies_about)(&amount(found.copies)) };
+        let delete = row(ui, w().copies, &text, |ui| ui.add_enabled_ui(found.copies > 0, |ui| labelled(ui, Icon::Bin, w().delete_copies).clicked()).inner);
+        drop(kept);
+        if delete {
+            let done = cache_folder().and_then(|c| swoomo_export::delete_copies(&c));
+            self.wrong = done.err().map(|e| format!("{e:#}"));
+            self.kept = None;
+        }
     }
 }
 
@@ -796,15 +812,22 @@ struct Kept {
     free: Option<u64>,
 }
 
+struct Found {
+    folders: Vec<Kept>,
+    /// E21. How large the small copies of recordings are.
+    copies: u64,
+}
+
 /// Looks through all folders with recordings, which can take a while.
-fn count_all(ctx: egui::Context) -> Shared<Option<Vec<Kept>>> {
+fn count_all(ctx: egui::Context) -> Shared<Option<Found>> {
     let out = Shared::default();
     let found = Shared::clone(&out);
     std::thread::spawn(move || {
         let now = recordings_folder().ok();
         // The other one is of interest only if something is in it.
-        let all = recordings_folders().iter().map(|f| count(f)).filter(|k| k.recordings.0 + k.videos.0 > 0 || Some(&k.folder) == now.as_ref()).collect();
-        *lock(&found) = Some(all);
+        let folders = recordings_folders().iter().map(|f| count(f)).filter(|k| k.recordings.0 + k.videos.0 > 0 || Some(&k.folder) == now.as_ref()).collect();
+        let copies = cache_folder().map_or(0, |c| swoomo_export::copies_size(&c));
+        *lock(&found) = Some(Found { folders, copies });
         ctx.request_repaint();
     });
     out

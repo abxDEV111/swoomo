@@ -50,10 +50,20 @@ pub fn can_be_used(folder: &Path) -> bool {
 
 /// Where Swoomo keeps its own small files.
 pub fn config_folder() -> anyhow::Result<PathBuf> {
-    let set = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    own_folder("XDG_CONFIG_HOME", ".config")
+}
+
+/// E21. For what can be made again at any time.
+pub fn cache_folder() -> anyhow::Result<PathBuf> {
+    own_folder("XDG_CACHE_HOME", ".cache")
+}
+
+fn own_folder(variable: &str, usual: &str) -> anyhow::Result<PathBuf> {
+    // The rules for these variables say that other paths are not valid.
+    let set = std::env::var_os(variable).map(PathBuf::from).filter(|v| v.is_absolute());
     let base = match set {
         Some(v) => v,
-        None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".config"),
+        None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(usual),
     };
     Ok(base.join("swoomo"))
 }

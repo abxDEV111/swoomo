@@ -881,7 +881,11 @@ fn short(s: &str) -> String {
 
 /// Removes a recording for good. Refuses anything that is not a project.
 pub fn delete(project: &Path) -> anyhow::Result<()> {
-    Project::open(project)?;
+    let opened = Project::open(project)?;
+    // E21. The small copy shows the same as the recording.
+    if let Ok(cache) = swoomo_control::cache_folder() {
+        swoomo_export::forget(&opened, &cache);
+    }
     std::fs::remove_dir_all(project).with_context(|| (w().cannot_delete)(&project.display().to_string()))
 }
 

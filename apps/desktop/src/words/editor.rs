@@ -10,6 +10,9 @@ words! { Editor {
     redo: "Redo (Ctrl+Shift+Z)",
     saved: "Saved",
     saving: "Saving…",
+    copying: "Preparing fast editing",
+    copying_hint: "You can go on editing. Until it is done, jumping to some moments is slower. It waits while the video plays. The settings can switch it off.",
+    percent(n: u32): format!("{n}%"),
     menu: "Menu",
     this_recording: "This recording",
     show_in_folder: "Show in folder",
@@ -44,6 +47,7 @@ words! { Editor {
     whole: "The whole timeline (F)",
     closeness: "How close the timeline looks",
     more_tools: "More tools",
+    picture_at(time: &str): format!("Picture at {time}"),
 
     // The groups of settings.
     background: "Background",
