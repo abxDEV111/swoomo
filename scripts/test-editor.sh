@@ -4,7 +4,7 @@
 # graphics card. What counts is what the editor saves in project.json.
 # The simple one has a usual window and dark colours, GNOME the smallest window
 # and light ones. SWAP=1 is the other way round.
-# Needs `cargo build --release --workspace` first. Takes about four minutes.
+# Needs `cargo build --release --workspace` first. Takes about five minutes.
 # scripts/test-editor.sh x11-zooms gnome-zooms runs only these parts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,13 +12,13 @@ if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms several design settings fast; do jobs+=(x11-$part gnome-$part); done
-    jobs+=(x11-screen x11-small x11-middle x11-large)
+    for part in tools camera zooms items several design settings fast; do jobs+=(x11-$part gnome-$part); done
+    jobs+=(x11-screen x11-small x11-notebook x11-middle x11-tall x11-large)
   fi
   for j in "${jobs[@]}"; do
-    # Eight at once are what this laptop can do.
-    while [ "$(jobs -rp | wc -l)" -ge 8 ]; do wait -n || true; done
-    case $j in *-middle) screen=2000x2050 scale=1 ;; *-large) screen=3860x2220 scale=2 ;; *-screen) screen=1024x600 scale=1 ;; *) screen=1920x1080 scale=1 ;; esac
+    # With more at once, this laptop gets too slow for the parts that measure time.
+    while [ "$(jobs -rp | wc -l)" -ge 6 ]; do wait -n || true; done
+    case $j in *-middle|*-tall) screen=2000x2050 scale=1 ;; *-large) screen=3860x2220 scale=2 ;; *-screen) screen=1024x600 scale=1 ;; *) screen=1920x1080 scale=1 ;; esac
     SCREEN=$screen WINIT_X11_SCALE_FACTOR=$scale scripts/"${j%-*}"-box.sh "$0" "${j%-*}" "${j#*-}" >"$logs/$j.log" 2>&1 &
   done
   wait
@@ -88,6 +88,8 @@ key() { x key --delay 100 "$@"; sleep .18; }
 often() { x key --delay 25 $(printf "$2 %.0s" $(seq "$1")); sleep .4; }
 # A click while Ctrl or Shift is held.
 with() { x keydown "$1" mousemove --window "$w" $(spot "$2") sleep .1 click 1 sleep .1 keyup "$1" sleep .2; }
+# In the smallest window this tool is in a menu.
+crop() { [ "$(count 'Crop$')" != 0 ] || press "More tools"; press Crop; }
 # Prints something from project.json, once it is saved. Times are in seconds.
 get() { sleep .35; python3 - "$p" "$1" <<'P'
 import json, sys, os
@@ -100,6 +102,9 @@ v = [(round(i["start"] / 1e9, 1), i["view"]) for i in cam.get("parts", [])]
 z = None if e.get("zooms") is None else [(round(i["start"] / 1e9, 1), round(i["end"] / 1e9, 1)) for i in e["zooms"]]
 Z = e.get("zooms") or []
 at = lambda n: tuple(round(cam["parts"][n][k], 2) for k in ("x", "y", "size"))
+I = e.get("items", [])
+box = lambda n: tuple(round(I[n][k], 2) for k in ("x", "y", "width", "height"))
+time = lambda n: (round(I[n]["start"] / 1e9, 1), round(I[n]["end"] / 1e9, 1))
 row = lambda n: e.get("rows", {}).get(n, {})
 print(eval(sys.argv[2]))
 P
@@ -117,7 +122,7 @@ for l in open(sys.argv[1]):
 P
 }
 
-if [[ $part = camera || $part = small || $part = middle || $part = large ]]; then what=(--camera --seconds 8); else what=(--seconds 12); fi
+if [[ $part = camera || $part = small || $part = notebook || $part = middle || $part = tall || $part = large ]]; then what=(--camera --seconds 8); else what=(--seconds 12); fi
 target/release/swoomo record --fake --system "${what[@]}" --name demo --folder "$home" >"$home/log" 2>&1
 p=$home/demo.swoomo
 open() {
@@ -195,13 +200,13 @@ key ctrl+z
 press "Marker intro at"; key x; saved "a marker can be deleted" 'm' "[]"
 x key --delay 1 End Home Right Right Right Left; sleep .4; is "very fast keys count one by one" "$(now)" 2.0
 
-press Crop; sleep .4; shot 5-crop
+crop; sleep .4; shot 5-crop
 middle=($(places picture .5 .5))
 to "Edge of the crop" "${middle[@]}" last; shot 6-crop; key Return
 saved "a corner crops the picture" '[round(e["crop"][k], 1) for k in ("x", "y", "width", "height")]' "[0.0, 0.0, 0.5, 0.5]"
 shot 7-cropped
 key ctrl+z; saved "undo the crop" 'e["crop"]' None
-press Crop; sleep .4; to "Edge of the crop" "${middle[@]}" last; key Escape; saved "Esc leaves the crop as it was" 'e["crop"]' None
+crop; sleep .4; to "Edge of the crop" "${middle[@]}" last; key Escape; saved "Esc leaves the crop as it was" 'e["crop"]' None
 
 # A long pull on a slider is one step.
 before=$(get 'e["frame"]["padding"]'); key Escape; press "Background: settings"; by Margin 40 0
@@ -281,6 +286,61 @@ saved "and done again" 'z, len(c)' "($before, 2)"
 press "Zoom: settings"; sleep .3; shot 28-panel
 is "the settings know that zooms were changed" "$(count 'You changed the zooms')" 1
 key Home space; sleep 2; key space; kill -0 $app && is "it still runs with zooms" yes yes
+
+elif [ $part = items ]; then
+# E9, E10. At 4 s nothing is zoomed.
+row=$(high "$video") second=$(($(s 1 12.02) - $(s 0 12.02))) part="The chosen part of the picture" edge="Edge of the chosen part"
+z() { s "$1" 12.02; }
+there() { [ "$(count '.*Highlight & blur')" != 0 ] && echo yes || echo no; }
+is "without one there is no row for them" "$(there)" no
+click "$(z 4)" $row; key Escape; press Highlight; sleep .3; shot 90-highlight
+saved "a highlight is all there at the white line" 'len(I), I[0]["kind"], 3.6 < time(0)[0] < 3.9, round(time(0)[1] - time(0)[0], 1)' "(1, 'highlight', True, 3.0)"
+is "it has a row now, and its settings show" "$(there), $(count 'Dim the rest')" "yes, 1"
+before=$(get 'box(0)'); by "$part" 40 -30
+saved "it can be moved in the picture" "box(0)[0] > $before[0], box(0)[1] < $before[1], box(0)[2:] == $before[2:]" "(True, True, True)"
+before=$(get 'box(0)'); by "$edge" 30 20 last
+saved "a corner changes its size" "box(0)[:2] == $before[:2], box(0)[2] > $before[2], box(0)[3] > $before[3]" "(True, True, True)"
+key ctrl+z; saved "one pull is one step" "box(0) == $before" True
+press Circle; saved "a circle is round" 'I[0]["form"], abs(I[0]["width"] * 16 - I[0]["height"] * 9) < .01' "('circle', True)"
+by "$edge" -25 -5 last; saved "and stays round" 'abs(I[0]["width"] * 16 - I[0]["height"] * 9) < .01' True; shot 91-circle
+press "Follows the mouse"; before=$(get 'box(0)'); by "$edge" 30 30 last; shot 92-follows
+saved "with the mouse it can still be made larger" "I[0]['follow'], box(0)[2] > $before[2]" "(True, True)"
+by "Dim the rest" -70 0; saved "the rest can stay lighter" 'I[0]["dim"] < .2' True
+press "At once"; saved "it can come at once" 'I[0]["comes"]' at_once
+
+# Its time.
+by "End of highlight or mask 1" $second 0
+saved "an end can be pulled" 'round(time(0)[1] - time(0)[0])' 4
+before=$(get 'time(0)[0]'); by "Highlight 1 from" -$second 0
+saved "it can be moved in time" "round($before - time(0)[0]), round(time(0)[1] - time(0)[0])" "(1, 4)"
+
+# A mask at the same time stands below it.
+click "$(z 4)" $row; key Escape b; sleep .3; shot 93-blur
+saved "B hides a part from the white line on" 'len(I), I[1]["kind"], 3.9 <= time(1)[0] <= 4.1' "(2, 'blur', True)"
+is "for passwords it advises Cover" "$(count 'For passwords use Cover')" 1
+is "two at the same time stand in two lines" "$(($(area "Blur 2 from" | cut -d' ' -f2) - $(area "Highlight 1 from" | cut -d' ' -f2)))" 30
+press Pixels; saved "Pixels" 'I[1]["kind"]' pixels; sleep .3; shot 94-pixels
+press Cover; press "Colour of the cover 6"; saved "Cover in another colour" 'I[1]["kind"], I[1]["color"]' "('cover', [255, 255, 255])"
+sleep .4; is "the cover shows in the picture" "$(tint $(spot "$part"))" light
+press "Colour of the cover 7"; sleep .5; is "in the colour that was chosen" "$(tint $(spot "$part"))" dark; shot 95-cover
+
+# A cut leaves them at their moments, and a hidden row says what it means.
+before=$(get 'I'); key Escape; click "$(z 1)" $row; key c; click "$(z 2)" $row; key c; click "$(z 1.5)" $row; key x
+saved "cuts leave them at their moments" "I == $before, len(c)" "(True, 2)"
+key ctrl+z ctrl+z ctrl+z Escape
+if [ $small = 1 ]; then press "Highlight & blur: row"; press Hide; key Escape; else press "Hide: Highlight & blur"; fi
+saved "their row can be hidden" 'row("items")["hidden"]' True
+press Export; sleep .6; shot 96-export
+is "the export warns that nothing is covered" "$(count 'What your masks cover will be visible')" 1
+key Escape ctrl+z
+
+press "Highlight 1 from"; with ctrl "Cover 2 from"; is "both can be chosen" "$(count '1 highlight or mask|2 highlights or masks')" 1
+key x; saved "and deleted together" 'I' "[]"
+sleep .2; is "then the row goes too" "$(there)" no
+key ctrl+z; saved "undo brings them back" 'len(I)' 2
+key h; saved "H highlights as well" 'len(I), I[2]["kind"]' "(3, 'highlight')"
+key Home space; sleep 5; key space; kill -0 $app && is "it still runs with them" yes yes
+often 40 ctrl+z; saved "all of it can be undone" 'I, c' "([], [])"
 
 elif [ $part = several ]; then
 # E7. The buttons beside Play. Two markers show where they led to.
@@ -568,7 +628,7 @@ press "Computer sound: row"; is "also the last row can be reached" "$(count 'Mut
 else
 # U4. Every size and everything that can stand in the settings. If a click does
 # not reach all of it at once, it is scrolled from the top to the end.
-case $part in small) sizes="720x480 1024x600" ;; middle) sizes="1366x768 1920x1080 1080x1920" ;; large) sizes="3840x2160" ;; esac
+case $part in small) sizes="720x480" ;; notebook) sizes="1024x600 1366x768" ;; middle) sizes="1920x1080" ;; tall) sizes="1080x1920" ;; large) sizes="3840x2160" ;; esac
 k=${WINIT_X11_SCALE_FACTOR:-1}
 # Turns the wheel somewhere. False if nothing moves any more. A text that shows
 # under the mouse is no move, and neither is another order of the lines.
@@ -600,11 +660,12 @@ for size in $sizes; do
   for g in Background Cursor Clicks Zoom Camera; do press "$g: settings"; seen "all of $g can be reached"; done
   shot "60-$size"
   press "Zoom 2 from"; press "Stay at a spot"; seen "all of a zoom"; key Escape ctrl+z
+  key shift+z Home; sleep .4; key h; seen "all of a highlight"; key b; seen "all of a blur"; press Cover; seen "all of a cover"; shot "64-$size-items"; key Escape ctrl+z ctrl+z ctrl+z ctrl+z
   press "Segment 1 of"; seen "all of a segment"; key c; press "Segment 2 of"; seen "all of one of two segments"; key ctrl+z Escape
   press "Camera part 1"; key c; press "Camera part 2"; seen "all of a camera part"
   press "Screen and camera side by side (3)"; seen "all of a camera beside the screen"; key ctrl+z ctrl+z Escape
   key Home m; press "Marker at 0:00.0"; seen "all of a marker"; with ctrl "Segment 1 of"; seen "all of several things"; key Escape ctrl+z
-  press Crop; sleep .3; seen "all of the crop"; key Escape
+  crop; sleep .3; seen "all of the crop"; key Escape
   key ctrl+slash; sleep .3; shot "61-$size-keys"; key Escape
   press Export; sleep .8; shot "62-$size-export"; key Escape
 done

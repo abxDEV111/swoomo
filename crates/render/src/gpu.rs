@@ -2,7 +2,7 @@
 //! colors.wgsl.
 
 use crate::film::{Film, Ready};
-use crate::{CursorImage, FilmOf, Format, LARGEST, MOST_RINGS, Plan, Scene, check, taps};
+use crate::{CursorImage, FilmOf, Format, LARGEST, MOST_LIGHTS, MOST_RINGS, Plan, Scene, check, taps};
 use anyhow::{Context, bail, ensure};
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -30,6 +30,8 @@ struct Numbers {
     counts: [i32; 4],
     trail: [f32; 4],
     rings: [[[f32; 4]; 2]; MOST_RINGS],
+    dim: [f32; 4],
+    lights: [[[f32; 4]; 3]; MOST_LIGHTS],
 }
 
 /// A finished frame on its way back to the processor.
@@ -337,6 +339,10 @@ impl Gpu {
         for (to, r) in rings.iter_mut().zip(&s.rings) {
             *to = [[r.x, r.y, r.radius, r.width], [r.color[0], r.color[1], r.color[2], r.alpha]];
         }
+        let mut lights = [[[0.0; 4]; 3]; MOST_LIGHTS];
+        for (to, l) in lights.iter_mut().zip(&s.lights) {
+            *to = [[l.area.x, l.area.y, l.area.width, l.area.height], [l.corner, l.soft.max(1.0 / plan.zoom), l.part, 0.0], [l.edge.0, l.edge.1, 0.0, 0.0]];
+        }
         let color = |c: crate::Rgb| [c[0], c[1], c[2], 1.0];
         let area = |a: crate::Area| [a.x, a.y, a.width, a.height];
         let numbers = Numbers {
@@ -352,6 +358,8 @@ impl Gpu {
             counts: [plan.columns.count as i32, plan.rows.count as i32, s.rings.len().min(MOST_RINGS) as i32, copies],
             trail,
             rings,
+            dim: [s.dim, s.lights.len().min(MOST_LIGHTS) as f32, 0.0, 0.0],
+            lights,
         };
         self.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&numbers));
 

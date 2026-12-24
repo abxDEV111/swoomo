@@ -7,6 +7,7 @@ mod chosen;
 mod crop;
 mod export;
 mod history;
+mod item;
 mod keys;
 mod little;
 mod panel;
@@ -30,6 +31,7 @@ use crop::{Cropping, Done};
 use eframe::egui::{self, Color32, CursorIcon, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2};
 use export::Export;
 use history::History;
+use item::Items;
 pub use keys::key_table;
 use little::Little;
 use panel::{Ask, Panel};
@@ -203,13 +205,13 @@ impl Stats {
 /// everything.
 fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
     let hidden = |r: Row| Row { hidden: r.hidden, locked: false };
-    let rows = Rows { zoom: hidden(e.rows.zoom), camera: hidden(e.rows.camera), ..Rows::default() };
+    let rows = Rows { zoom: hidden(e.rows.zoom), camera: hidden(e.rows.camera), items: hidden(e.rows.items), ..Rows::default() };
     let e = Edit { rows, markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
     if !cropping {
         return e;
     }
     let camera = CameraLook::hidden();
-    Edit { crop: None, frame: None, camera, click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
+    Edit { crop: None, frame: None, camera, items: vec![], click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
 }
 
 /// U1. What stands between two parts of the window. It can be pulled, and shows
@@ -239,9 +241,10 @@ impl Editor {
             Err(e) => (Edit::default(), Some(Message::error((w().broken_settings)(&format!("{e:#}"))))),
         };
         // Until the recording is open. Then nothing jumps.
+        let items = !edit.items.is_empty();
         let lanes = project.load().map_or(vec![], |r| {
             let has = |what: fn(&Section) -> bool| r.sections.iter().any(what);
-            timeline::lanes(has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()))
+            timeline::lanes(items, has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()))
         });
         let card = cc.wgpu_render_state.as_ref().map(|g| (g.device.clone(), g.queue.clone()));
         let preview = Preview::start(project.clone(), card, cc.egui_ctx.clone());
@@ -362,13 +365,44 @@ impl Editor {
         zooms.place(i).filter(|r| stays && r.start <= now && now <= r.end).map(|_| i)
     }
 
+    /// E9, E10. Where highlights and masks stand in the video.
+    fn items(&self) -> Items {
+        self.open.as_ref().map_or_else(Items::default, |o| Items::new(&self.edit.items, &o.cuts))
+    }
+
+    /// U1. They have a row as soon as there is one.
+    fn follow_items(&mut self) {
+        let (wanted, place) = (!self.edit.items.is_empty(), self.lanes.iter().position(|l| *l == Lane::Items));
+        match place {
+            Some(i) if !wanted => drop(self.lanes.remove(i)),
+            None if wanted => {
+                let after = self.lanes.iter().position(|l| *l == Lane::Zoom).map_or(0, |i| i + 1);
+                self.lanes.insert(after, Lane::Items);
+            }
+            _ => {}
+        }
+    }
+
+    /// E9, E10. The chosen one, if it is there at the white line and can be
+    /// changed in the picture.
+    fn places(&self) -> Option<usize> {
+        let (Some(Thing::Item(i)), Some(o)) = (self.timeline.chosen.only(), &self.open) else { return None };
+        let row = self.edit.rows.items;
+        if o.transport.playing() || row.hidden || row.locked || i >= self.edit.items.len() {
+            return None;
+        }
+        let now = o.transport.now();
+        self.items().place(i).filter(|r| r.start <= now && now <= r.end).map(|_| i)
+    }
+
     /// U1. Names of the rows that would be in the video if they were not
     /// hidden.
     fn left_out(&mut self) -> Vec<String> {
-        let zooms = !self.zooms().shown.is_empty();
+        let (zooms, items) = (!self.zooms().shown.is_empty(), !self.items().shown.is_empty());
         let e = &self.edit;
         let there = |l: &Lane| match l {
             Lane::Zoom => zooms,
+            Lane::Items => items,
             Lane::Camera => e.camera.parts.iter().any(|p| p.view != View::Screen),
             _ => true,
         };
@@ -400,7 +434,7 @@ impl Editor {
             let cuts = Arc::new(movie.cuts(&self.edit));
             // Plays by itself in tests without a keyboard.
             if std::env::var_os("SWOOMO_STATS").is_some_and(|v| v == "play") { transport.play(0, &cuts, self.edit.rows) } else { transport.stop(0) }
-            self.lanes = timeline::lanes(movie.has_camera(), movie.has_sound(Sound::Microphone), movie.has_sound(Sound::System));
+            self.lanes = timeline::lanes(!self.edit.items.is_empty(), movie.has_camera(), movie.has_sound(Sound::Microphone), movie.has_sound(Sound::System));
             let background = Background::start(movie.clone(), copy, ui.ctx().clone());
             Open { transport, panel: Panel::new(ui.ctx(), &movie, &self.edit), cuts, movie: movie.clone(), background, copy, little: None }
         });
@@ -428,9 +462,9 @@ impl Editor {
             ui.ctx().request_repaint();
         }
         self.preview.ask(Want { edit: self.look.clone(), size: self.size.unwrap_or(pixels), t: t.min(o.cuts.length() - 1), playing: o.transport.playing() });
-        let (mut small, mut ground) = (None, None);
+        let (mut small, mut ground, mut held) = (None, None, None);
         if let Some(d) = self.preview.picture() {
-            (small, ground, self.looks_at) = (d.small, d.ground, Some(d.looks_at));
+            (small, ground, held, self.looks_at) = (d.small, d.ground, d.held, Some(d.looks_at));
             if let Some(id) = self.screen.texture(&d, ui.ctx(), frame) {
                 egui::Image::new((id, size)).paint_at(ui, place);
             }
@@ -472,7 +506,12 @@ impl Editor {
         let before = self.edit.camera.clone();
         let part = self.edit.camera.at(o.at());
         let on_box = small.filter(|_| !self.edit.rows.camera.locked).is_some_and(|s| camera::over(ui, place, &movie, &mut self.edit, part, s));
-        if self.edit.camera != before {
+        // And one that was chosen before the camera.
+        let was = self.edit.items.clone();
+        if let (Some(i), Some(h)) = (self.places(), &held) {
+            item::over(ui, place, h, uncropped, &mut self.edit.items[i]);
+        }
+        if self.edit.camera != before || self.edit.items != was {
             self.changed = Some(Instant::now());
             ui.ctx().request_repaint();
         }
@@ -500,13 +539,14 @@ impl Editor {
         ui.scope_builder(egui::UiBuilder::new().max_rect(tools.shrink2(vec2(if fit.tiny { 8.0 } else { 14.0 }, 0.0))), |ui| self.tools(ui, playing, fit.names));
         ui.painter().hline(all.x_range(), tools.bottom(), Stroke::new(1.0, colors().line));
         // The buttons may have changed something.
-        let zooms = self.zooms();
+        self.follow_items();
+        let (zooms, items) = (self.zooms(), self.items());
         let automatic = self.has_automatic();
         let Some(o) = &self.open else { return };
         let (cuts, now, frozen) = (o.cuts.clone(), o.transport.now(), self.cropping.is_some());
         let filmed = movie.filmed(i64::from(self.edit.camera.delay) * 1_000_000);
         let camera = movie.has_camera().then_some(Track { parts: &self.edit.camera.parts, filmed: &filmed });
-        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.background.waves(), small: !fit.names, frozen };
+        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, items: &items, kinds: &self.edit.items, clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.background.waves(), small: !fit.names, frozen };
         let act = ui.scope_builder(egui::UiBuilder::new().max_rect(all.with_min_y(tools.bottom() + 1.0)), |ui| self.timeline.show(ui, &given)).inner;
         if let Some(l) = &o.little {
             l.finish(self.edit.crop);
@@ -526,6 +566,18 @@ impl Editor {
             Some(Act::CutAt(lane, t)) => self.cut_at(lane, t),
             Some(Act::AddZoom(t)) => self.add_zoom(t, 0),
             Some(Act::Zooms(all, moved)) => self.set_zooms(all, moved),
+            Some(Act::Item(i, to)) => {
+                // Only the end that moved. The other one may lie in a cut.
+                if let Some(was) = items.place(i) {
+                    let v = &mut self.edit.items[i];
+                    if to.start != was.start {
+                        v.start = cuts.recording(to.start);
+                    }
+                    if to.end != was.end {
+                        v.end = cuts.recording_end(to.end);
+                    }
+                }
+            }
             Some(Act::Row(lane, row)) => self.set_row(lane, row),
             Some(Act::Automatic) => self.automatic(),
             Some(Act::Edge { clip, start, to }) => {
@@ -557,7 +609,7 @@ impl Editor {
 
     /// U1. The settings: of what is chosen, or else one group of them.
     fn side(&mut self, ui: &mut Ui) {
-        let zooms = self.zooms();
+        let (zooms, items) = (self.zooms(), self.items());
         let (part, keys) = (self.part_shown, !self.covered(ui.ctx()));
         let Some(o) = &mut self.open else { return };
         if let Some(c) = &mut self.cropping {
@@ -575,7 +627,8 @@ impl Editor {
             return o.panel.group(ui, self.group, &mut self.edit, &o.cuts, part, upright);
         }
         let (mut cuts, parts) = ((*o.cuts).clone(), self.edit.camera.parts.len());
-        let ask = thing::show(ui, &mut o.panel, &self.timeline.chosen, &mut self.edit, &mut cuts, &zooms, upright);
+        let about = thing::About { zooms: &zooms, items: &items, upright, shape: o.movie.shape(None) };
+        let ask = thing::show(ui, &mut o.panel, &self.timeline.chosen, &mut self.edit, &mut cuts, &about);
         // The numbers are others now.
         if self.edit.camera.parts.len() != parts {
             self.timeline.chosen.retain(|t| !matches!(t, Thing::Part(_)));
@@ -721,11 +774,12 @@ impl eframe::App for Editor {
         let before = self.edit.clone();
         self.fit_screen(&ctx);
         self.keys(&ctx);
+        self.follow_items();
         let size = ui.max_rect().size();
         let fit = Fit::of(size);
         let (width, height) = { let s = lock(&self.settings); (s.panel_width, s.timeline_height) };
         let width = width.unwrap_or(PANEL_USUAL[usize::from(!fit.tiny)]).min(size.x - rail::WIDTH - PICTURE.x).clamp(*PANEL.start(), *PANEL.end());
-        let [least, usual, most] = timeline::heights(&self.lanes, !fit.names);
+        let [least, usual, most] = timeline::heights(&self.lanes, self.items().lines, !fit.names);
         let most = most.min(size.y - TOP - TOOLS - PICTURE.y).max(least);
         let height = height.unwrap_or(usual.min(size.y * 0.42)).clamp(least, most);
 

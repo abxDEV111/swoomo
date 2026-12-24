@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use swoomo_media::{Frame, Image, Yuv, bgrx_to_yuv};
-use swoomo_render::{Area, CameraAt, Cpu, CursorAt, CursorImage, Format, Gpu, Ring, Scene, Shadow};
+use swoomo_render::{Area, CameraAt, Cpu, CursorAt, CursorImage, Format, Gpu, Light, Ring, Scene, Shadow};
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -40,6 +40,8 @@ fn scene() -> Scene {
         shadow: Shadow { strength: 0.5, blur: 24.0, down: 8.0 },
         source: Area::new(0.0, 0.0, 800.0, 450.0),
         view: Area::new(0.0, 0.0, W as f32, H as f32),
+        dim: 0.0,
+        lights: vec![],
         rings: vec![],
         cursor: Some(at_rest(300.3, 170.8, 1.0)),
         camera: None,
@@ -122,6 +124,12 @@ fn both_ways_of_drawing_match() {
     cases.push(("fast cursor", Scene { cursor: Some(blurred), view: zoomed(200.0, 80.0, 2.0), ..scene() }));
     let ring = |radius, width, alpha| Ring { x: 305.0, y: 171.5, radius, width, color: [1.0, 0.48, 0.27], alpha };
     cases.push(("clicks", Scene { rings: vec![ring(30.0, 60.0, 0.3), ring(24.0, 3.5, 0.9), ring(400.0, 9.0, 0.7)], view: zoomed(100.0, 50.0, 1.5), ..scene() }));
+    // E10. A round box, one that is still coming in, and one past the edge.
+    let light = |area, corner, soft| Light { area, corner, soft, part: 1.0, edge: (2.0, 0.9) };
+    let one = light(Area::new(210.3, 90.8, 160.0, 70.5), 14.0, 4.0);
+    let more = vec![one, Light { part: 0.4, edge: (0.0, 0.0), ..light(Area::new(300.0, 120.0, 90.0, 90.0), 45.0, 60.0) }, light(Area::new(560.0, 280.0, 120.0, 90.0), 0.0, 0.0)];
+    cases.push(("highlight", Scene { dim: 0.6, lights: vec![one], ..scene() }));
+    cases.push(("highlights in a zoom", Scene { dim: 0.85, lights: more, view: zoomed(180.0, 70.0, 1.9), ..scene() }));
     // L5, L6. The four views, and moments between them.
     let whole = CameraAt { area: Area::new(0.0, 0.0, W as f32, H as f32), source: Area::new(0.0, 0.0, 1.0, 1.0), corner: 0.0, shadow: Shadow::default(), ..small() };
     let face = recording(320, 180);
@@ -232,12 +240,32 @@ fn z7_c4_c8_blur_fading_and_clicks_look_right() {
 }
 
 #[test]
+fn e10_the_light_leaves_its_part_as_it_is_and_only_darkens_the_recording() {
+    let grey = Image { data: [100, 100, 100, 0].repeat(800 * 450), width: 800, height: 450 };
+    let plain = Scene { cursor: None, ..scene() };
+    let empty = cpu(&plain, &grey);
+    let light = Light { area: Area::new(200.0, 100.0, 100.0, 80.0), corner: 10.0, soft: 4.0, part: 1.0, edge: (0.0, 0.0) };
+    let with = |dim, lights: Vec<Light>| cpu(&Scene { dim, lights, ..plain.clone() }, &grey);
+    let a = with(0.6, vec![light]);
+    assert_eq!([at(&a, 250, 140), at(&a, 206, 140), at(&a, 100, 140)], [[100; 3], [100; 3], [40; 3]]);
+    // The background stays as it is.
+    assert_eq!([at(&a, 20, 100), at(&a, 630, 350)], [at(&empty, 20, 100), at(&empty, 630, 350)]);
+    // Two lights: neither darkens the other.
+    let b = with(0.6, vec![light, Light { area: Area::new(400.0, 100.0, 50.0, 50.0), ..light }]);
+    assert_eq!([at(&b, 250, 140), at(&b, 425, 125), at(&b, 350, 140)], [[100; 3], [100; 3], [40; 3]]);
+    let line = with(0.6, vec![Light { edge: (4.0, 1.0), ..light }]);
+    assert_eq!([at(&line, 200, 140), at(&line, 250, 140), at(&line, 190, 140)], [[255; 3], [100; 3], [40; 3]]);
+    assert_eq!(with(0.0, vec![light]).data, empty.data);
+}
+
+#[test]
 fn impossible_scenes_are_refused() {
     let r = Frame::Bgrx(recording(800, 450));
     let mut c = Cpu::new(W, H, Format::Bgrx, cursors()).unwrap();
     let bad = [
         Scene { view: Area::new(0.0, 0.0, 0.0, 10.0), ..scene() },
         Scene { card: Area::new(f32::NAN, 0.0, 10.0, 10.0), ..scene() },
+        Scene { lights: vec![Light { area: Area::new(0.0, f32::NAN, 5.0, 5.0), corner: 0.0, soft: 0.0, part: 1.0, edge: (0.0, 0.0) }], ..scene() },
         Scene { cursor: Some(CursorAt { image: 5, ..at_rest(0.0, 0.0, 1.0) }), ..scene() },
     ];
     for s in bad {

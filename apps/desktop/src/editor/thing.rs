@@ -2,6 +2,7 @@
 //! of a group in the side panel, with a way back.
 
 use super::camera;
+use super::item::{self, Items};
 use super::chosen::{Chosen, Thing};
 use super::panel::{Ask, Panel, body, thing_head};
 use super::timeline::{clock, length};
@@ -12,9 +13,18 @@ use crate::words::editor as w;
 use eframe::egui::{self, Ui, vec2};
 use swoomo_project::{Cuts, Edit, SPEEDS};
 
-/// `upright` is a video that is higher than wide.
-pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cuts: &mut Cuts, zooms: &Zooms, upright: bool) -> Option<Ask> {
-    let c = colors();
+/// What the settings need to know about the video.
+pub struct About<'a> {
+    pub zooms: &'a Zooms,
+    pub items: &'a Items,
+    /// It is higher than wide.
+    pub upright: bool,
+    /// Width and height of the whole recorded picture.
+    pub shape: (f32, f32),
+}
+
+pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cuts: &mut Cuts, about: &About) -> Option<Ask> {
+    let (c, &About { zooms, items, upright, shape }) = (colors(), about);
     match chosen.only() {
         Some(Thing::Clip(i)) if i < cuts.clips().len() => {
             let (clip, count) = (cuts.clips()[i], cuts.clips().len());
@@ -43,6 +53,18 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cu
                 zoom::settings(ui, &mut new);
             });
             ask.or((new != zooms.all[i]).then_some(Ask::Zoom(i, new)))
+        }
+        Some(Thing::Item(i)) if i < edit.items.len() => {
+            let (icon, name) = item::look(edit.items[i].kind);
+            let bin = if edit.items[i].kind.hides() { w().delete_mask } else { w().delete_highlight };
+            let ask = thing_head(ui, icon, c.items, name, Some(bin), true);
+            body(ui, ("item", i), |ui| {
+                if let Some(r) = items.place(i) {
+                    ui.label(dim((w().zoom_time)(&clock(r.start), &length(r.end - r.start))));
+                }
+                item::settings(ui, &mut edit.items[i], shape);
+            });
+            ask
         }
         Some(Thing::Part(i)) if i < edit.camera.parts.len() => {
             let ask = thing_head(ui, Icon::Camera, c.camera, &(w().camera_part)(i + 1, edit.camera.parts.len()), Some(w().hide_camera_there), chosen.can_go(edit, cuts));

@@ -487,6 +487,37 @@ These recordings are made up. Two of the owner's had 88 and 94 of 98 clicks befo
 | Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10 |
 | All checks | **Pass**: `scripts/check.sh x11` reports 202 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11 |
 
+## Phase 3, step 4 of 10: highlight and masks
+
+Blur, pixels and covers (E9), and highlights (E10). They stand in one row of the timeline and are placed in the picture.
+
+- **Masks change the recording's own pixels, before anything is scaled or drawn.** So the preview, the export and the pictures in the list of recordings all get the masked picture, and nothing can shine through during a zoom. There is one place in the program that does it, for every way of drawing.
+- **They cover a little more than was chosen:** 4 pixels on every side, and two pictures before and after. Without this, the compression of the recording left a trace of the secret beside the mask: up to 18 of 255 with 2 pixels.
+- **Only the middle colour of each block is kept**, for pixels and also for blur. Blur is these same blocks with soft colours in between. A usual blur keeps more, and can partly be undone.
+- **For passwords the settings advise Cover.** What is known about the letters can be enough to guess a word from its blocks.
+- **Masks are always boxes.** Box, round box and circle are only for highlights, because a round mask leaves its corners open.
+- **The small pictures in the timeline and under the mouse show the recording without masks.** Only the person who edits sees them. The project folder keeps the untouched recording too, so whoever gets that folder gets the secrets. Only the finished video is safe to share.
+- **If their row is hidden, the export warns** that what the masks cover will be visible.
+- **A highlight is all there at the white line** when it is added: it starts a quarter of a second before. It darkens the recording only, not the background or the camera. Up to 8 at the same time, and the darkest one counts.
+- **Two at the same time stand in two lines of the row.** The row is there only if it is needed.
+- **The yellow in light windows is darker than in the pictures:** `#c08508`, not `#d99a0b`. As an icon it had a contrast of 2.45 to 1, and 3 is the least.
+- **In a window of 720 pixels, Marker and Crop are in the menu with the three dots**, because there are two tools more.
+- `scripts/test-editor.sh` runs 6 parts at once, not 8. With 8, the laptop was too slow for the parts that measure time, and seven checks failed that pass alone.
+
+| Check | Result |
+| --- | --- |
+| A secret under a mask | **Pass**: a magenta sign, looked for in every picture of the video, in zooms, at both ends and after jumps. Without a mask 209 to 255 of 255, with one at most 10. In the finished MP4 1. In the editor, after jumps into the small copy, at most 14, beside the mask |
+| Nothing finer than a block | **Pass**: with every block of the picture turned upside down, the result is the same to the last bit, for blur and pixels |
+| Card and processor draw the same | **Pass**: 64 dB with highlights, 47.5 dB as video. 45 is the least |
+| Highlights | **Pass**: in 960 pictures, the light stands where it was put, also in zooms, and nothing beside the recording gets darker |
+| Old projects | **Pass**: the same file, byte for byte, as from step 3, for a recording with camera and sound, finished and with `--plain` |
+| Playing, 1080p | 306 pictures a second without, 295 to 301 with one of a usual size, 263 with the whole picture blurred. 60 are needed |
+| Export of 6 s | 4.0 to 4.6 s in all cases, with and without |
+| Used like a person: the editor | **Pass**: `scripts/test-editor.sh`, 507 checks on two desktops, 30 of them on each about this, with `SWAP=1`. The other way round, all passed too, but three parts that failed with 8 at once were run again, alone |
+| Used like a person: the bar | **Pass**: `scripts/test-bar.sh`, 212 checks |
+| Old systems | **Pass** on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10 |
+| All checks | **Pass**: `scripts/check.sh x11` reports 215 passed, 0 failed, 5 skipped, and PASS for licences and X11. The lints found one thing in a test, and pass since |
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

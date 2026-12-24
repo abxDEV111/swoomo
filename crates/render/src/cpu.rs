@@ -2,7 +2,7 @@
 
 use crate::film::FilmPlan;
 use crate::taps::Taps;
-use crate::{Area, CameraAt, CursorImage, FilmOf, Format, LARGEST, MOST_RINGS, Plan, Scene, check};
+use crate::{Area, CameraAt, CursorImage, FilmOf, Format, LARGEST, MOST_LIGHTS, MOST_RINGS, Plan, Scene, check};
 use anyhow::Context;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -221,6 +221,7 @@ impl Painter<'_> {
         let covers = inside_y * zoom < 0.5;
         if covers {
             lines.scale(self.recording, (&self.plan.columns, &self.plan.rows), y.min(self.height - 1), touched.clone());
+            self.light(cy, &mut lines.sum, touched.clone());
         }
         // Rows through the round corners start a corner's width further in.
         let near = cy < r.y + self.plan.picture_corner + 1.0 || cy > r.y + r.height - self.plan.picture_corner - 1.0;
@@ -263,6 +264,27 @@ impl Painter<'_> {
         self.rings(y, out);
         self.cursor(y, out);
         self.camera(y, out, film);
+    }
+
+    /// E10. Darkens the recording's pixels in one row, except in the lights.
+    fn light(&self, cy: f32, row: &mut [[f32; 4]], columns: std::ops::Range<usize>) {
+        let (s, zoom) = (self.s, self.plan.zoom);
+        let lights = &s.lights[..s.lights.len().min(MOST_LIGHTS)];
+        if lights.is_empty() {
+            return;
+        }
+        for x in columns {
+            let cx = s.view.x + (x as f32 + 0.5) / zoom;
+            let (mut light, mut glow) = (0f32, 0f32);
+            for l in lights {
+                let d = edge(cx, cy, &l.area, l.corner);
+                let v = (0.5 - d / l.soft.max(1.0 / zoom)).clamp(0.0, 1.0);
+                light = light.max(v * v * (3.0 - 2.0 * v) * l.part);
+                glow = glow.max((0.5 - (d.abs() - l.edge.0 * 0.5) * zoom).clamp(0.0, 1.0) * l.edge.1);
+            }
+            let keep = (1.0 - s.dim * (1.0 - light)) * (1.0 - glow);
+            row[x] = row[x].map(|v| v * keep + 255.0 * glow);
+        }
     }
 
     /// L6. The same as camera.wgsl.

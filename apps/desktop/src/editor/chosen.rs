@@ -14,6 +14,8 @@ pub enum Thing {
     Part(usize),
     /// Z3. Its number among all zooms.
     Zoom(usize),
+    /// E9, E10. A highlight or a mask.
+    Item(usize),
 }
 
 /// One of the kinds above, such as `Thing::Clip`.
@@ -24,7 +26,7 @@ type Say = fn(usize) -> String;
 impl Thing {
     fn number(self) -> usize {
         match self {
-            Self::Clip(i) | Self::Marker(i) | Self::Part(i) | Self::Zoom(i) => i,
+            Self::Clip(i) | Self::Marker(i) | Self::Part(i) | Self::Zoom(i) | Self::Item(i) => i,
         }
     }
 
@@ -35,6 +37,7 @@ impl Thing {
             Self::Marker(_) => None,
             Self::Part(_) => Some(Lane::Camera),
             Self::Zoom(_) => Some(Lane::Zoom),
+            Self::Item(_) => Some(Lane::Items),
         }
     }
 }
@@ -118,7 +121,7 @@ impl Chosen {
         self.0.iter().any(|t| match *t {
             Thing::Clip(_) => cuts.clips().len() > 1,
             Thing::Part(i) => edit.camera.parts.get(i).is_some_and(|p| p.view != View::Screen),
-            Thing::Marker(_) | Thing::Zoom(_) => true,
+            Thing::Marker(_) | Thing::Zoom(_) | Thing::Item(_) => true,
         })
     }
 
@@ -139,6 +142,11 @@ impl Chosen {
                 edit.markers.remove(i);
             }
         }
+        for i in self.numbers(Thing::Item) {
+            if i < edit.items.len() {
+                edit.items.remove(i);
+            }
+        }
         for i in self.numbers(Thing::Part) {
             if let Some(p) = edit.camera.parts.get_mut(i) {
                 p.view = View::Screen;
@@ -153,7 +161,7 @@ impl Chosen {
 
     /// "2 segments and 1 marker".
     pub fn say(&self) -> String {
-        let kinds: [(Kind, Say); 4] = [(Thing::Clip, w().segments), (Thing::Zoom, w().zooms), (Thing::Marker, w().markers), (Thing::Part, w().camera_parts)];
+        let kinds: [(Kind, Say); 5] = [(Thing::Clip, w().segments), (Thing::Zoom, w().zooms), (Thing::Item, w().items), (Thing::Marker, w().markers), (Thing::Part, w().camera_parts)];
         let all: Vec<String> = kinds.into_iter().map(|(kind, say)| (self.numbers(kind).len(), say)).filter(|(n, _)| *n > 0).map(|(n, say)| say(n)).collect();
         crate::words::list(&all, w().and)
     }

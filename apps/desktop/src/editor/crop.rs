@@ -5,7 +5,7 @@ use super::panel::{body, head};
 use crate::icons::{Icon, icon};
 use crate::theme::{self, PIXELS, button, colors, cut_off, dim, heading, number, primary, segments, strong};
 use crate::words::editor as w;
-use eframe::egui::{self, Color32, CursorIcon, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Color32, CursorIcon, FontId, Key, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use swoomo_project::Crop;
 
 const WHOLE: Crop = Crop { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
@@ -27,11 +27,10 @@ pub enum Done {
 
 /// Moves an edge or a corner: `side` is -1, 0 or 1 across and down. `form` is
 /// the width by the height to keep, both as parts of the recording's size.
-fn resized(c: Crop, side: (i8, i8), to: (f32, f32), form: Option<f32>) -> Crop {
-    const LEAST: f32 = Crop::LEAST;
+fn resized(c: Crop, side: (i8, i8), to: (f32, f32), form: Option<f32>, least: f32) -> Crop {
     let axis = |side: i8, at: f32, size: f32, to: f32| match side {
-        -1 => { let a = to.clamp(0.0, at + size - LEAST); (a, at + size - a) }
-        1 => (at, (to - at).clamp(LEAST, 1.0 - at)),
+        -1 => { let a = to.clamp(0.0, at + size - least); (a, at + size - a) }
+        1 => (at, (to - at).clamp(least, 1.0 - at)),
         _ => (at, size),
     };
     let (x, width) = axis(side.0, c.x, c.width, to.0);
@@ -45,7 +44,7 @@ fn resized(c: Crop, side: (i8, i8), to: (f32, f32), form: Option<f32>) -> Crop {
     };
     let (across, down) = (room(side.0, c.x, c.width), room(side.1, c.y, c.height));
     let want = if side.0 == 0 { height * form } else if side.1 == 0 { width } else { width.max(height * form) };
-    let width = want.min(across).min(down * form).max(LEAST.max(LEAST * form)).min(1.0f32.min(form));
+    let width = want.min(across).min(down * form).max(least.max(least * form)).min(1.0f32.min(form));
     let height = width / form;
     let place = |side: i8, at: f32, old: f32, new: f32| {
         let a = match side { -1 => at + old - new, 1 => at, _ => at + (old - new) / 2.0 };
@@ -55,11 +54,66 @@ fn resized(c: Crop, side: (i8, i8), to: (f32, f32), form: Option<f32>) -> Crop {
 }
 
 /// The largest part of `c` in this form, with the same middle.
-fn fitted(c: Crop, form: f32) -> Crop {
-    let width = c.width.min(c.height * form).max(Crop::LEAST.max(Crop::LEAST * form)).min(1.0f32.min(form));
+pub(super) fn fitted(c: Crop, form: f32, least: f32) -> Crop {
+    let width = c.width.min(c.height * form).max(least.max(least * form)).min(1.0f32.min(form));
     let height = width / form;
     let place = |at: f32, old: f32, new: f32| (at + (old - new) / 2.0).clamp(0.0, 1.0 - new);
     Crop { x: place(c.x, c.width, width), y: place(c.y, c.height, height), width, height }
+}
+
+/// Lets the mouse move a part of the picture at `place`, and pull its edges and
+/// corners. Returns where it is on the screen. `names` are for the whole of it,
+/// if that has one, and for an edge.
+pub(super) fn handles(ui: &mut Ui, place: Rect, c: &mut Crop, form: Option<f32>, least: f32, names: (&str, &'static str)) -> Rect {
+    let part = |p: Pos2| ((p.x - place.left()) / place.width(), (p.y - place.top()) / place.height());
+    let rect = |c: Crop| Rect::from_min_size(place.min + vec2(c.x, c.y) * place.size(), vec2(c.width, c.height) * place.size());
+    let now = rect(*c);
+
+    // First the inside, so that the handles get the mouse before it.
+    let inside = ui.interact(now, ui.scope_id().with("inside"), if names.0.is_empty() { Sense::drag() } else { Sense::click_and_drag() }).on_hover_cursor(CursorIcon::Move);
+    if !names.0.is_empty() {
+        theme::named(&inside, names.0, None);
+    }
+    if let Some(p) = theme::pulled(&inside, now.min) {
+        let to = (p - place.min) / place.size();
+        (c.x, c.y) = (to.x.clamp(0.0, 1.0 - c.width), to.y.clamp(0.0, 1.0 - c.height));
+    }
+    let sides = [(0, -1), (0, 1), (-1, 0), (1, 0), (-1, -1), (1, 1), (1, -1), (-1, 1)];
+    for side in sides {
+        let at = |s: i8, from: f32, to: f32| match s { -1 => from, 1 => to, _ => (from + to) / 2.0 };
+        let middle = pos2(at(side.0, now.left(), now.right()), at(side.1, now.top(), now.bottom()));
+        // Half of a handle lies inside, but in a small one there must be room
+        // left to move it.
+        let reach = |s: i8, from: f32, to: f32| {
+            let out = 11.0;
+            let inner = 11.0f32.min((to - from) / 4.0);
+            match s {
+                -1 => from - out..=from + inner,
+                1 => to - inner..=to + out,
+                _ => from + inner..=to - inner,
+            }
+        };
+        let zone = Rect::from_x_y_ranges(reach(side.0, now.left(), now.right()), reach(side.1, now.top(), now.bottom()));
+        let look = match side {
+            (0, _) => CursorIcon::ResizeVertical,
+            (_, 0) => CursorIcon::ResizeHorizontal,
+            (a, b) if a == b => CursorIcon::ResizeNwSe,
+            _ => CursorIcon::ResizeNeSw,
+        };
+        let r = ui.interact(zone, ui.scope_id().with(side), Sense::drag()).on_hover_cursor(look);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, names.1));
+        if let Some(p) = theme::pulled(&r, middle) {
+            *c = resized(*c, side, part(p), form, least);
+        }
+    }
+    rect(*c)
+}
+
+/// White squares at the corners of what can be pulled.
+pub(super) fn squares(p: &Painter, r: Rect) {
+    for c in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
+        p.rect(Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, Color32::WHITE, Stroke::new(1.5, colors().accent), StrokeKind::Outside);
+    }
 }
 
 impl Cropping {
@@ -78,38 +132,9 @@ impl Cropping {
 
     /// The handles, over the picture at `place`. `size` is the recording's.
     pub fn over(&mut self, ui: &mut Ui, place: Rect, size: (f32, f32)) {
-        let to_screen = |x: f32, y: f32| pos2(place.left() + x * place.width(), place.top() + y * place.height());
-        let part = |p: Pos2| ((p.x - place.left()) / place.width(), (p.y - place.top()) / place.height());
-        let rect = |c: Crop| Rect::from_min_max(to_screen(c.x, c.y), to_screen(c.x + c.width, c.y + c.height));
-        let now = rect(self.crop);
         let form = self.form(size);
-
-        // First the inside, so that the handles get the mouse before it.
-        let inside = ui.interact(now, ui.scope_id().with("inside"), Sense::drag()).on_hover_cursor(CursorIcon::Move);
-        if let Some(p) = theme::pulled(&inside, now.min) {
-            let (to, c) = ((p - place.min) / place.size(), &mut self.crop);
-            (c.x, c.y) = (to.x.clamp(0.0, 1.0 - c.width), to.y.clamp(0.0, 1.0 - c.height));
-        }
-        let sides = [(0, -1), (0, 1), (-1, 0), (1, 0), (-1, -1), (1, 1), (1, -1), (-1, 1)];
-        for side in sides {
-            let at = |s: i8, from: f32, to: f32| match s { -1 => from, 1 => to, _ => (from + to) / 2.0 };
-            let middle = pos2(at(side.0, now.left(), now.right()), at(side.1, now.top(), now.bottom()));
-            let reach = |s: i8, size: f32| if s == 0 { (size - 28.0).max(12.0) } else { 22.0 };
-            let zone = Rect::from_center_size(middle, vec2(reach(side.0, now.width()), reach(side.1, now.height())));
-            let look = match side {
-                (0, _) => CursorIcon::ResizeVertical,
-                (_, 0) => CursorIcon::ResizeHorizontal,
-                (a, b) if a == b => CursorIcon::ResizeNwSe,
-                _ => CursorIcon::ResizeNeSw,
-            };
-            let r = ui.interact(zone, ui.scope_id().with(side), Sense::drag()).on_hover_cursor(look);
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, w().crop_edge));
-            if let Some(p) = theme::pulled(&r, middle) {
-                self.crop = resized(self.crop, side, part(p), form);
-            }
-        }
-
-        let (now, p) = (rect(self.crop), ui.painter());
+        let now = handles(ui, place, &mut self.crop, form, Crop::LEAST, ("", w().crop_edge));
+        let p = ui.painter();
         let dark = Color32::from_black_alpha(165);
         for r in [
             Rect::from_min_max(place.min, pos2(place.right(), now.top())),
@@ -153,7 +178,7 @@ impl Cropping {
             if self.shape != before
                 && let Some(f) = self.form(size)
             {
-                self.crop = fitted(self.crop, f);
+                self.crop = fitted(self.crop, f, Crop::LEAST);
             }
             heading(ui, w().in_pixels);
             self.numbers(ui, size);
@@ -209,7 +234,7 @@ impl Cropping {
             let [w, h, x, y] = now;
             if (w, h) != (old[0], old[1]) {
                 let side = (i8::from(w != old[0]), i8::from(h != old[1]));
-                self.crop = resized(c, side, (c.x + w / size.0, c.y + h / size.1), form);
+                self.crop = resized(c, side, (c.x + w / size.0, c.y + h / size.1), form, Crop::LEAST);
             } else {
                 (self.crop.x, self.crop.y) = ((x / size.0).min(1.0 - c.width), (y / size.1).min(1.0 - c.height));
             }
@@ -232,19 +257,19 @@ mod tests {
     #[test]
     fn e8_edges_move_alone_and_stop_at_the_picture() {
         let c = crop(0.2, 0.2, 0.6, 0.6);
-        assert!(near(resized(c, (-1, 0), (0.4, 0.9), None), crop(0.4, 0.2, 0.4, 0.6)));
-        assert!(near(resized(c, (1, 1), (1.7, 0.5), None), crop(0.2, 0.2, 0.8, 0.3)));
-        assert!(near(resized(c, (-1, -1), (-3.0, 0.99), None), crop(0.0, 0.75, 0.8, 0.05)));
+        assert!(near(resized(c, (-1, 0), (0.4, 0.9), None, Crop::LEAST), crop(0.4, 0.2, 0.4, 0.6)));
+        assert!(near(resized(c, (1, 1), (1.7, 0.5), None, Crop::LEAST), crop(0.2, 0.2, 0.8, 0.3)));
+        assert!(near(resized(c, (-1, -1), (-3.0, 0.99), None, Crop::LEAST), crop(0.0, 0.75, 0.8, 0.05)));
     }
 
     #[test]
     fn e8_a_fixed_shape_stays_fixed() {
         // A square on a wide screen.
         let form = 9.0 / 16.0;
-        let mut c = fitted(WHOLE, form);
+        let mut c = fitted(WHOLE, form, Crop::LEAST);
         assert!(near(c, crop(0.21875, 0.0, 0.5625, 1.0)));
         for (side, to) in [((1, 1), (0.6, 0.4)), ((-1, 0), (0.0, 0.0)), ((0, 1), (0.5, 1.5)), ((-1, -1), (0.9, 0.9)), ((1, -1), (2.0, -2.0)), ((0, -1), (0.1, 0.3))] {
-            c = resized(c, side, to, Some(form));
+            c = resized(c, side, to, Some(form), Crop::LEAST);
             assert!((c.width / c.height - form).abs() < 1e-3, "{side:?} {c:?}");
             assert!(c.x >= 0.0 && c.y >= 0.0 && c.x + c.width <= 1.0001 && c.y + c.height <= 1.0001, "{side:?} {c:?}");
             assert!(c.width >= Crop::LEAST * form && c.height >= Crop::LEAST - 1e-4, "{side:?} {c:?}");

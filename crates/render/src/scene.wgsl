@@ -14,6 +14,8 @@ struct Frame {
     counts: vec4i,        // weights per column and row, rings, copies of the pointer
     trail: vec4f,         // x and y of the pointer's way, its alpha, unused
     rings: array<vec4f, 16>, // x, y, radius, width; then colour and alpha
+    dim: vec4f,           // how dark the rest is, lights, unused, unused
+    lights: array<vec4f, 24>, // place; corner, softness, part, unused; line's width and alpha
 }
 
 @group(0) @binding(0) var<uniform> f: Frame;
@@ -55,6 +57,22 @@ fn sharp(at: vec2i) -> vec3f {
     return clamp(sum, vec3f(0.0), vec3f(1.0));
 }
 
+// The recording with everything dark but the lights.
+fn lit(c: vec3f, p: vec2f) -> vec3f {
+    let zoom = f.corners.z;
+    var light = 0.0;
+    var glow = 0.0;
+    for (var i = 0; i < i32(f.dim.y); i++) {
+        let l = f.lights[i * 3 + 1];
+        let line = f.lights[i * 3 + 2];
+        let d = edge(p, f.lights[i * 3], l.x);
+        let s = clamp(0.5 - d / l.y, 0.0, 1.0);
+        light = max(light, s * s * (3.0 - 2.0 * s) * l.z);
+        glow = max(glow, clamp(0.5 - (abs(d) - line.x * 0.5) * zoom, 0.0, 1.0) * line.y);
+    }
+    return mix(c * (1.0 - f.dim.x * (1.0 - light)), vec3f(1.0), glow);
+}
+
 fn dot_of(p: vec2i, size: vec2i) -> vec4f {
     if any(p < vec2i(0)) || any(p >= size) { return vec4f(0.0); }
     let c = textureLoad(pointer, p, 0);
@@ -85,7 +103,11 @@ fn paint(at: vec4f) -> vec4f {
     c = mix(c, f.inset_color.rgb, card);
     let picture = clamp(0.5 - edge(p, f.picture, f.corners.y) * zoom, 0.0, 1.0);
     if picture > 0.0 {
-        c = mix(c, sharp(vec2i(at.xy)), picture);
+        var screen = sharp(vec2i(at.xy));
+        if f.dim.y > 0.0 {
+            screen = lit(screen, p);
+        }
+        c = mix(c, screen, picture);
     }
     for (var i = 0; i < f.counts.z; i++) {
         let r = f.rings[i * 2];

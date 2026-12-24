@@ -35,7 +35,7 @@ const BACKGROUNDS: [Pair; 12] = [
 
 const CURSORS: [CursorStyle; 6] = [CursorStyle::Pop, CursorStyle::Comic, CursorStyle::Classic, CursorStyle::Dark, CursorStyle::Light, CursorStyle::Recorded];
 
-/// For click effects. The first one is this app's own.
+/// For click effects and covers. The first one is this app's own.
 const COLORS: [Color; 7] = [[255, 122, 69], [255, 205, 60], [70, 200, 120], [70, 140, 255], [235, 80, 150], [255, 255, 255], [20, 22, 28]];
 
 /// The height of the line at the top.
@@ -327,39 +327,44 @@ impl Panel {
     }
 }
 
+/// Colours to choose from. `name` is what each one is called.
+pub(super) fn swatches(ui: &mut Ui, color: &mut Color, name: fn(usize) -> String) {
+    // The last one is for any other colour.
+    tiles(ui, COLORS.len() + 1, COLORS.len() + 1, 27.0, |ui, i, r, b| {
+        let now = *color;
+        let (own, this) = (i == COLORS.len(), COLORS.get(i).copied().unwrap_or(now));
+        let on = this == now && (!own || !COLORS.contains(&now));
+        let ground = if own && !on { colors().raised } else { Color32::from_rgb(this[0], this[1], this[2]) };
+        ui.painter().circle(r.center(), 10.0, ground, Stroke::new(1.0, Color32::from_rgba_unmultiplied(127, 130, 150, 100)));
+        if own && !on {
+            icon(ui.painter(), Icon::Plus, r.center(), 14.0, colors().dim);
+        }
+        if on || b.hovered() || b.has_focus() {
+            ui.painter().circle_stroke(r.center(), 12.5, Stroke::new(2.0, if on { colors().accent } else { colors().dim }));
+        }
+        if !own {
+            named(&b, &name(i + 1), Some(on));
+            if b.clicked() {
+                *color = this;
+            }
+            return;
+        }
+        named(&b, w().other_colour, Some(on));
+        let b = b.on_hover_text(w().other_colour);
+        Popup::menu(&b).gap(6.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.spacing_mut().slider_width = 200.0;
+            let mut c = Color32::from_rgb(now[0], now[1], now[2]);
+            if color_picker::color_picker_color32(ui, &mut c, color_picker::Alpha::Opaque) {
+                *color = [c.r(), c.g(), c.b()];
+            }
+        });
+    });
+}
+
 fn clicks(ui: &mut Ui, edit: &mut Edit) {
     segments(ui, &mut edit.click.kind, &[(Effect::None, w().off), (Effect::Circle, w().circle), (Effect::Ripple, w().ripple), (Effect::Rings, w().rings)]);
     if edit.click.kind != Effect::None {
-        // The last one is for any other colour.
-        tiles(ui, COLORS.len() + 1, COLORS.len() + 1, 27.0, |ui, i, r, b| {
-            let now = edit.click.color;
-            let (own, color) = (i == COLORS.len(), COLORS.get(i).copied().unwrap_or(now));
-            let on = color == now && (!own || !COLORS.contains(&now));
-            let ground = if own && !on { colors().raised } else { Color32::from_rgb(color[0], color[1], color[2]) };
-            ui.painter().circle(r.center(), 10.0, ground, Stroke::new(1.0, Color32::from_rgba_unmultiplied(127, 130, 150, 100)));
-            if own && !on {
-                icon(ui.painter(), Icon::Plus, r.center(), 14.0, colors().dim);
-            }
-            if on || b.hovered() || b.has_focus() {
-                ui.painter().circle_stroke(r.center(), 12.5, Stroke::new(2.0, if on { colors().accent } else { colors().dim }));
-            }
-            if !own {
-                named(&b, &(w().click_colour)(i + 1), Some(on));
-                if b.clicked() {
-                    edit.click.color = color;
-                }
-                return;
-            }
-            named(&b, w().other_colour, Some(on));
-            let b = b.on_hover_text(w().other_colour);
-            Popup::menu(&b).gap(6.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                ui.spacing_mut().slider_width = 200.0;
-                let mut c = Color32::from_rgb(now[0], now[1], now[2]);
-                if color_picker::color_picker_color32(ui, &mut c, color_picker::Alpha::Opaque) {
-                    edit.click.color = [c.r(), c.g(), c.b()];
-                }
-            });
-        });
+        swatches(ui, &mut edit.click.color, w().click_colour);
         slider(ui, w().size, &mut edit.click.size, 0.5..=2.5, TIMES, None);
     }
     ui.add_enabled_ui(edit.cursor_style != CursorStyle::Recorded, |ui| switch(ui, &mut edit.click_dip, w().click_dip));

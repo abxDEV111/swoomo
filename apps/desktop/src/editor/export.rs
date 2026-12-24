@@ -221,6 +221,9 @@ impl Export {
                 ui.add(egui::Label::new(RichText::new(say(&crate::words::list(hidden, w().and))).size(12.0).color(colors().yellow)).wrap());
             });
         }
+        if edit.rows.items.hidden && edit.items.iter().any(|i| i.kind.hides()) {
+            ui.label(RichText::new(w().uncovered).size(12.0).color(colors().red));
+        }
         ui.horizontal(|ui| {
             if primary(ui, w().export_mp4).clicked() {
                 self.start(project, edit);

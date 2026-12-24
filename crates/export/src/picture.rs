@@ -37,6 +37,11 @@ impl SectionVideo {
         at(&self.frames, t)
     }
 
+    /// When a picture was recorded, after the section's start.
+    pub fn time(&self, i: usize) -> Option<i64> {
+        self.frames.get(i).map(|f| f.t)
+    }
+
     /// The number of the picture that is read now.
     pub fn shown(&self) -> Option<usize> {
         self.shown

@@ -2,13 +2,14 @@
 
 use super::super::camera;
 use super::super::chosen::Thing;
-use super::{Act, Lane, Now, Timeline, Track, clock, grips, id, snap, spans, times};
+use super::super::item;
+use super::{Act, BAR, GAP, Lane, Now, Timeline, Track, clock, grips, id, snap, spans, times};
 use crate::icons::{Icon, icon};
 use crate::theme::{colors, medium, mix, named, pulled};
 use crate::words::editor as w;
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::ops::Range;
-use swoomo_project::{CameraLook, View, ZoomPart};
+use swoomo_project::{CameraLook, Item, View, ZoomPart};
 
 const CORNERS: f32 = 7.0;
 /// From one line of a wave to the next.
@@ -198,6 +199,84 @@ impl Timeline {
             let text = if locked { w().no_zooms_locked } else if hidden { w().zooms_hidden } else { w().no_zooms };
             let text = crate::theme::cut_off(ui, text, FontId::proportional(11.5), c.dim, line.width() - 20.0);
             p.galley(line.left_center() + vec2(12.0, -text.size().y / 2.0), text, c.dim);
+        }
+        act
+    }
+
+    /// E9, E10. Highlights and masks. Two at the same time stand in two lines.
+    pub(super) fn items(&mut self, ui: &Ui, row: Rect, n: &Now) -> Option<Act> {
+        let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
+        let whole = g.cuts.length();
+        let locked = g.locked(Lane::Items);
+        let near = |t: i64| n.near(t, [g.now, whole].into_iter());
+        let mut act = None;
+        let mut busy = false;
+        for (i, place, line) in &g.items.shown {
+            let top = row.top() + *line as f32 * (BAR + GAP);
+            let b = Rect::from_x_y_ranges(s.x(place.start) + 0.5..=s.x(place.end) - 0.5, top..=top + BAR);
+            if !b.intersects(ui.clip_rect()) {
+                continue;
+            }
+            let (sign, name) = item::look(g.kinds[*i].kind);
+            let chosen = self.chosen.has(Thing::Item(*i));
+            let mut lit = chosen;
+            if !self.scissors {
+                let r = ui.interact(b, id(("item", i)), if locked { Sense::hover() } else { Sense::click_and_drag() });
+                named(&r, &(w().item_say)(name, i + 1, &clock(place.start)), Some(chosen));
+                lit |= !locked && (r.hovered() || r.dragged() || r.has_focus());
+                if r.clicked() && self.choose(ui, g, Thing::Item(*i)) {
+                    act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
+                }
+                let mut to = None;
+                if r.drag_started() {
+                    self.held_item = Some(place.clone());
+                }
+                busy |= r.dragged();
+                if let (Some(at), Some(was)) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held_item) {
+                    let (long, t) = (was.end - was.start, s.t(at.x));
+                    // Either end can snap, the nearer one wins.
+                    let by = [near(t).map(|v| v - t), near(t + long).map(|v| v - t - long)].into_iter().flatten().min_by_key(|v| v.abs()).unwrap_or(0);
+                    let start = (t + by).clamp(0, whole - long);
+                    to = Some(start..start + long);
+                }
+                if !locked {
+                    r.on_hover_cursor(CursorIcon::Grab);
+                }
+                let width = 9.0f32.min(b.width() / 4.0);
+                for start in [true, false].into_iter().filter(|_| !locked) {
+                    let x = if start { b.left() + width / 2.0 } else { b.right() - width / 2.0 };
+                    let grip = Rect::from_center_size(pos2(x, b.center().y), vec2(width, b.height()));
+                    if !grip.intersects(ui.clip_rect()) {
+                        continue;
+                    }
+                    let r = ui.interact(grip, id(("item end", i, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                    let name = if start { (w().item_start)(i + 1) } else { (w().item_end)(i + 1) };
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
+                    lit |= r.hovered() || r.dragged();
+                    if r.drag_started() {
+                        self.held_item = Some(place.clone());
+                    }
+                    busy |= r.dragged();
+                    if let (Some(at), Some(was)) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held_item) {
+                        let t = s.t(at.x);
+                        let t = near(t).unwrap_or(t);
+                        let least = Item::LEAST.min(was.end - was.start);
+                        to = Some(if start { t.clamp(0, was.end - least)..was.end } else { was.start..t.clamp(was.start + least, whole) });
+                    }
+                }
+                if let Some(to) = to {
+                    self.chosen.set(Thing::Item(*i));
+                    act = Some(Act::Item(*i, to));
+                }
+            }
+            let ink = bar(p, b, c.items, State { chosen, lit, faint: g.rows.items.hidden });
+            if lit {
+                grips(p, b, 12.0, c.ink);
+            }
+            label(p, b.intersect(ui.clip_rect()), if lit { 12.0 } else { 9.0 }, name, ink, |at, c| icon(p, sign, at, 14.0, c), 14.0);
+        }
+        if !busy {
+            self.held_item = None;
         }
         act
     }

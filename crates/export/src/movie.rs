@@ -1,6 +1,7 @@
 //! A recording with its settings: what the finished video shows at any
 //! moment. The preview and the export both ask here, so they match.
 
+use crate::item::Items;
 use crate::picture::{SectionFilm, SectionVideo};
 use crate::small::{Reader, Small};
 use crate::stage::{Framing, Layout, SmallBox, Stage, fit, mix_area};
@@ -14,10 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use swoomo_cursors::{Drawing, FRAMES, Shape, Style, Themes, draw};
-use swoomo_media::{Frame, FrameAt, MkvReader};
+use swoomo_media::{Frame, FrameAt, Mask, MkvReader};
 use swoomo_motion::{Camera, Click, HOLD, LEAD, Manner, Place, Pointer, Smoothing, Stretch, Zoom, from_clicks, from_rests, place_at};
 use swoomo_project::{ClickEffect, ClickSource, Color, Crop, Cuts, Edit, Effect, Event, Project, Rect, Section, State, Track, ZoomPart};
-use swoomo_render::{Area, CameraAt, CursorAt, CursorImage, FilmOf, Ring, Scene, Shadow};
+use swoomo_render::{Area, CameraAt, CursorAt, CursorImage, FilmOf, Light, Ring, Scene, Shadow};
 
 /// A section and where it starts in the video. Pauses are gone.
 pub(crate) struct Span {
@@ -271,7 +272,7 @@ impl Movie {
     }
 
     pub fn player(&self) -> Player<'_> {
-        Player { movie: self, video: None, film: None, small: None, ahead: None, last: None, playing: false, wanted: 0, late: 0 }
+        Player { movie: self, video: None, film: None, small: None, ahead: None, last: None, playing: false, wanted: 0, late: 0, masks: vec![], hidden: Frame::default() }
     }
 }
 
@@ -356,6 +357,9 @@ pub struct Player<'a> {
     /// The picture that was wanted last, and how often it came late.
     wanted: usize,
     late: u32,
+    /// E9. The masks of what was shown last, and that picture with them.
+    masks: Vec<Mask>,
+    hidden: Frame,
 }
 
 impl Player<'_> {
@@ -493,11 +497,29 @@ impl Player<'_> {
         }
         let video = self.video.as_ref().map(|v| &v.1);
         let id = (small.is_some(), span, if small.is_some() { want } else { video.and_then(|v| v.shown()).context("no picture")? });
-        let new = self.last.replace(id) != Some(id);
+        let mut new = self.last.replace(id) != Some(id);
         let (screen, k) = match (small, &mut self.small) {
             (Some(k), Some(r)) => (r.show(span, want).context("no picture")?.0, k as f32),
             _ => (video.context("no picture")?.picture(), 1.0),
         };
+        // E9. Nobody gets a picture without its masks. One that is only on the
+        // way to this moment has those of its own moment as well.
+        let own = video.filter(|v| small.is_none() && v.shown() != Some(want)).and_then(|v| v.time(v.shown()?));
+        let mut masks = look.masks(t, span, k as u32);
+        if let Some(own) = own {
+            masks.extend(look.masks(own + s.start, span, k as u32));
+        }
+        new |= masks != self.masks;
+        let screen = if masks.is_empty() {
+            screen
+        } else {
+            if new {
+                screen.copy_to(&mut self.hidden);
+                masks.iter().try_for_each(|m| self.hidden.hide(m))?;
+            }
+            &self.hidden
+        };
+        self.masks = masks;
         let a = scene.source;
         let source = Area::new(a.x / k, a.y / k, a.width / k, a.height / k);
         Ok(Shot { screen, source, new, film, there, small: small.is_some(), enough: there || alone && small.is_some() })
@@ -541,6 +563,17 @@ pub struct Look {
     click: ClickEffect,
     /// In video time, and only those inside the picture.
     clicks: Vec<Click>,
+    items: Items,
+}
+
+/// E9, E10. For choosing places in the picture by hand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Held {
+    /// Where the whole recorded picture stands at this moment, also what was
+    /// cropped away or lies outside a zoom. In parts of the video's size.
+    pub whole: Area,
+    /// The pointer, in parts of the recorded picture.
+    pub mouse: Option<(f32, f32)>,
 }
 
 /// Z7. The strongest blur covers this much time, whatever the frame rate, so
@@ -727,6 +760,7 @@ impl Look {
         let color = |c: Color| c.map(|v| f32::from(v) / 255.0);
         Ok(Self {
             canvas,
+            items: Items::new(edit, &cuts),
             pointers: Pointers::new(movie, edit, if edit.click_dip { pointer_clicks } else { vec![] }),
             cuts,
             background: frame.map_or([[0.0; 3]; 2], |f| [color(f.background.0), color(f.background.1)]),
@@ -792,6 +826,36 @@ impl Look {
         Some(Ground { whole: part(spread(self.whole[i], source, picture)), room: part(room) })
     }
 
+    /// None while the camera covers the recording.
+    pub fn held(&self, t: i64) -> Option<Held> {
+        let size = (self.canvas.0.round() as u32, self.canvas.1.round() as u32);
+        let s = self.scene(t, size);
+        if self.stage.as_ref().is_some_and(|l| l.at(t, self.card(t).2, 1.0).pointer < 0.5) {
+            return None;
+        }
+        let (i, source, card) = self.card(t);
+        let on = spread(self.whole[i], s.source, s.card.shrink(s.inset));
+        let whole = Area::new((on.x - s.view.x) / s.view.width, (on.y - s.view.y) / s.view.height, on.width / s.view.width, on.height / s.view.height);
+        let usual = spread(self.whole[i], source, card.shrink(self.inset));
+        let mouse = self.pointer.near(t).map(|(x, y)| ((x - usual.x) / usual.width, (y - usual.y) / usual.height));
+        Some(Held { whole, mouse })
+    }
+
+    /// The section at a moment of the video, the part of its picture that shows,
+    /// and where.
+    fn card(&self, t: i64) -> (usize, Area, Area) {
+        let i = self.cards.partition_point(|c| c.0 <= self.cuts.recording(t)).max(1) - 1;
+        (i, self.cards[i].1, self.cards[i].2)
+    }
+
+    /// E9. The masks at a moment of the recording, in a picture of a section that
+    /// is `k` times smaller than the original.
+    fn masks(&self, t: i64, span: usize, k: u32) -> Vec<Mask> {
+        // The edges of the small copy are less exact by one of its pixels.
+        let small = |r: Range<u32>| if k == 1 { r } else { (r.start / k).saturating_sub(1)..r.end.div_ceil(k) + 1 };
+        self.items.masks(t, self.whole[span]).into_iter().map(|m| Mask { x: small(m.x), y: small(m.y), how: m.how }).collect()
+    }
+
     /// Z2. The spot in the middle of what shows, in parts of the recorded
     /// picture, and how close the zoom is.
     pub fn looks_at(&self, t: i64) -> ((f32, f32), f32) {
@@ -818,7 +882,7 @@ impl Look {
         let k = (size.0 as f32 / self.canvas.0, size.1 as f32 / self.canvas.1);
         let scale = k.0.min(k.1);
         let grow = |a: Area| Area::new(a.x * k.0, a.y * k.1, a.width * k.0, a.height * k.1);
-        let (_, source, card) = self.cards[self.cards.partition_point(|c| c.0 <= recorded).max(1) - 1];
+        let (section, source, card) = self.card(t);
         let view = self.camera.at(t);
         let mut view = Area::new(view.x, view.y, view.width, view.height);
         let layout = self.stage.as_ref().map(|s| s.at(t, card, self.canvas.0 / view.width));
@@ -835,6 +899,12 @@ impl Look {
             view = mix_area(view, Area::new(0.0, 0.0, self.canvas.0, self.canvas.1), l.inside);
         }
         let moved = Moved { from: usual, part, to: place.shrink(self.inset) };
+        let (dim, lights) = self.items.lights(t, spread(self.whole[section], source, usual), self.pointer.near(t));
+        let lights = lights.into_iter().map(|l| {
+            let ((x, y), by) = (moved.point(l.area.x, l.area.y), moved.scale());
+            let line = (l.edge.0 * scale * by, l.edge.1);
+            Light { area: grow(Area::new(x, y, l.area.width * by, l.area.height * by)), corner: l.corner * scale * by, soft: l.soft * scale * by, edge: line, ..l }
+        }).collect();
         let source = Area::new(source.x + part.x * source.width, source.y + part.y * source.height, part.width * source.width, part.height * source.height);
         let (card, inset, view) = (grow(place), self.inset * scale, grow(view));
         let picture = card.shrink(inset);
@@ -869,6 +939,8 @@ impl Look {
             shadow: shadow_of(self.shadow * shade, scale),
             source,
             view,
+            dim,
+            lights,
             rings: if seen > 0.0 { self.rings(t, k, &moved, seen) } else { vec![] },
             cursor,
             camera: layout.filter(|l| l.alpha > 0.0).and_then(|l| self.film(&l, scale, &grow)),

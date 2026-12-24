@@ -55,7 +55,7 @@ mod tests {
     use super::*;
     use crate::editor::chosen::{Chosen, Thing};
     use crate::editor::zoom::Zooms;
-    use swoomo_project::{Crop, Cuts, Effect, Marker, ZoomPart};
+    use swoomo_project::{Crop, Cuts, Effect, Item, Kind, Marker, ZoomPart};
 
     #[test]
     fn e14_a_thousand_changes_can_be_undone_and_redone() {
@@ -76,7 +76,7 @@ mod tests {
             // The first change to a zoom takes over the automatic ones.
             let auto = || (0..9).map(|i| ZoomPart { start: i * 9_000_000_000, end: i * 9_000_000_000 + 4_000_000_000, exact: false, auto: true, ..ZoomPart::default() }).collect();
             let zooms = Zooms::new(edit.zooms.clone().unwrap_or_else(auto), edit.auto_zoom, &c);
-            match random(24) {
+            match random(28) {
                 0 | 1 => drop(c.cut(random(c.length()))),
                 2 => drop(c.remove(i)),
                 3 => c.set_speed(i, [0.5, 1.0, 2.0, 8.0][random(4) as usize]),
@@ -116,12 +116,22 @@ mod tests {
                     chosen.add((0..c.clips().len()).map(Thing::Clip).filter(|_| random(3) == 0));
                     chosen.add((0..edit.markers.len()).map(Thing::Marker).filter(|_| random(2) == 0));
                     chosen.add(zooms.shown.iter().map(|z| Thing::Zoom(z.0)).filter(|_| random(3) == 0));
+                    chosen.add((0..edit.items.len()).map(Thing::Item).filter(|_| random(2) == 0));
                     let before = (edit.clone(), c.clone());
                     if chosen.delete(&mut edit, &mut c, &zooms) {
                         together += usize::from(chosen.len() > 1);
                     } else {
                         assert_eq!((&edit, &c), (&before.0, &before.1));
                     }
+                }
+                23 | 24 => {
+                    let start = random(LENGTH - 5_000_000_000);
+                    let kind = [Kind::Highlight, Kind::Blur, Kind::Pixels, Kind::Cover][random(4) as usize];
+                    edit.items.push(Item { start, end: start + 3_000_000_000, kind, ..Item::default() });
+                }
+                25 if !edit.items.is_empty() => {
+                    let n = random(edit.items.len() as i64) as usize;
+                    (edit.items[n].x, edit.items[n].dim, edit.items[n].follow) = (random(70) as f32 / 100.0, random(100) as f32 / 100.0, random(2) == 0);
                 }
                 10 => edit.hide_idle = (random(2) > 0).then_some(random(10) as f32),
                 _ => {

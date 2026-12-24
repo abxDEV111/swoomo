@@ -182,6 +182,16 @@ impl Pointer {
         Some((a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part))
     }
 
+    /// The same, but while it is hidden, where it was last. None if it was never
+    /// there.
+    pub fn near(&self, t: i64) -> Option<(f32, f32)> {
+        let last = || Some(match self.seen.partition_point(|s| s.0 <= t) {
+            0 => self.seen.first()?.0,
+            i => self.seen[i - 1].1,
+        });
+        self.at(t).or_else(|| self.at(last()?))
+    }
+
     /// Where it is at each step, for the camera. The last place while hidden.
     pub(crate) fn step(&self, s: usize) -> Option<(f32, f32)> {
         self.at(time_of(s))

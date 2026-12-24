@@ -42,6 +42,7 @@ pub struct Colors {
     pub yellow: Color32,
     /// The rows of the timeline.
     pub zoom: Color32,
+    pub items: Color32,
     pub camera: Color32,
     pub microphone: Color32,
     pub sound: Color32,
@@ -85,6 +86,7 @@ const DARK: Colors = Colors {
     green: rgb(0x58c882),
     yellow: rgb(0xf0be50),
     zoom: rgb(0xff7a45),
+    items: rgb(0xf2c04c),
     camera: rgb(0x5fa8f5),
     microphone: rgb(0x5ccf92),
     sound: rgb(0x4fc4c9),
@@ -114,6 +116,7 @@ const LIGHT: Colors = Colors {
     green: rgb(0x157347),
     yellow: rgb(0x8a5a00),
     zoom: rgb(0xed5f27),
+    items: rgb(0xc08508),
     camera: rgb(0x2f7fe0),
     microphone: rgb(0x1fa262),
     sound: rgb(0x1595a0),
@@ -716,7 +719,7 @@ mod tests {
             texts.push(("on accent".into(), c.on_accent, c.accent));
             texts.extend([(c.lit, "lit"), (mix(c.ground, c.accent, 0.11), "lit ground")].map(|g| (format!("on {}", g.1), c.on_lit, g.0)));
             texts.push(("text on a clip".into(), c.text, c.clip));
-            for (n, row) in [("zoom", c.zoom), ("camera", c.camera), ("microphone", c.microphone), ("sound", c.sound)] {
+            for (n, row) in [("zoom", c.zoom), ("items", c.items), ("camera", c.camera), ("microphone", c.microphone), ("sound", c.sound)] {
                 texts.push((format!("text on {n}"), c.text, c.bar(row).0));
                 // An icon is no text: 3 is enough for it.
                 assert!(contrast(row, c.panel) >= 3.0, "{name}: the icon of {n} has {:.2}", contrast(row, c.panel));

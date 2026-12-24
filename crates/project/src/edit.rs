@@ -1,7 +1,7 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, Clip, Project, Rows, ZoomPart, write_atomic};
+use crate::{CameraLook, Clip, Item, Project, Rows, ZoomPart, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use swoomo_cursors::Style as CursorStyle;
@@ -14,7 +14,8 @@ use swoomo_motion::{Smoothing, Style};
 /// 5: `zooms`. Version 4 is the same without it.
 /// 6: `ZoomPart::auto`.
 /// 7: `rows`. Version 6 is the same without it.
-pub const EDIT_SCHEMA: u32 = 7;
+/// 8: `items` and `rows.items`. Version 7 is the same without them.
+pub const EDIT_SCHEMA: u32 = 8;
 
 const EDIT: &str = "project.json";
 
@@ -57,6 +58,8 @@ pub struct Edit {
     pub markers: Vec<Marker>,
     /// L5, L6. Counts only if a camera was recorded.
     pub camera: CameraLook,
+    /// E9, E10. Highlights and masks. A later one lies above the ones before.
+    pub items: Vec<Item>,
     /// U1. What is hidden or locked on the timeline.
     pub rows: Rows,
 }
@@ -133,6 +136,7 @@ impl Default for Edit {
             clips: vec![],
             markers: vec![],
             camera: CameraLook::default(),
+            items: vec![],
             rows: Rows::default(),
         }
     }
@@ -211,6 +215,7 @@ impl Edit {
             z.retain_mut(ZoomPart::repair);
             z.sort_by_key(|z| z.start);
         }
+        self.items.retain_mut(Item::repair);
         // `Cuts::new` looks after the clips, because it knows the length.
     }
 }
@@ -269,14 +274,14 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BoxShape, Row, View};
+    use crate::{BoxShape, Form, Kind, Row, View};
 
     #[test]
     fn settings_come_back_and_bad_ones_are_repaired() {
         let t = tempfile::tempdir().unwrap();
         let p = Project::create(t.path(), "Demo").unwrap();
         assert_eq!(p.load_edit().unwrap(), Edit::default());
-        let edit = Edit { style: Style::Smooth, clips: vec![Clip { start: 5, end: 90, speed: 2.0 }], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], zooms: Some(vec![ZoomPart { start: 5, end: 80, stay: true, ..ZoomPart::default() }]), rows: Rows { microphone: Row { hidden: true, locked: true }, ..Rows::default() }, ..Edit::plain() };
+        let edit = Edit { style: Style::Smooth, clips: vec![Clip { start: 5, end: 90, speed: 2.0 }], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], zooms: Some(vec![ZoomPart { start: 5, end: 80, stay: true, ..ZoomPart::default() }]), items: vec![Item { kind: Kind::Cover, x: 0.1, follow: true, ..Item::default() }], rows: Rows { microphone: Row { hidden: true, locked: true }, ..Rows::default() }, ..Edit::plain() };
         p.save_edit(&edit).unwrap();
         assert_eq!(p.load_edit().unwrap(), edit);
 
@@ -317,6 +322,13 @@ mod tests {
         write(r#"{"schema_version": 7, "rows": {"zoom": {"hidden": true}, "video": {"hidden": true, "locked": true}, "of_the_future": {}}}"#);
         let r = p.load_edit().unwrap().rows;
         assert_eq!((r.zoom.hidden, r.zoom.locked, r.video.hidden, r.video.locked, r.system.hidden), (true, false, false, true, false));
+        assert_eq!(p.load_edit().unwrap().items, []);
+        // E9. A mask with a broken place hides everything, and one without a
+        // time is nothing.
+        write(r#"{"schema_version": 8, "items": [{"end": 9, "kind": "blur", "x": 1e99, "blocks": 1}, {"start": 7, "end": 7}, {"end": 5, "x": 0.9, "width": 0.5, "height": 0, "dim": 4, "form": "circle"}]}"#);
+        let i = p.load_edit().unwrap().items;
+        assert_eq!(i.iter().map(|i| (i.kind, i.x, i.width, i.height)).collect::<Vec<_>>(), [(Kind::Blur, 0.0, 1.0, 1.0), (Kind::Highlight, 0.5, 0.5, Item::SMALLEST)]);
+        assert_eq!((i[0].blocks, i[1].dim, i[1].form), (*Item::BLOCKS.start(), 1.0, Form::Circle));
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));
         write("{");

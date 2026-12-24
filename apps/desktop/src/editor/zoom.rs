@@ -189,9 +189,7 @@ pub fn over(ui: &mut Ui, place: Rect, picture: &Response, ground: &Ground, z: &m
         p.rect_filled(r, 0.0, shade);
     }
     p.rect_stroke(at, 0.0, Stroke::new(2.0, colors().accent), StrokeKind::Middle);
-    for c in [at.left_top(), at.right_top(), at.left_bottom(), at.right_bottom()] {
-        p.rect(Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, Color32::WHITE, Stroke::new(1.5, colors().accent), StrokeKind::Outside);
-    }
+    super::crop::squares(&p, at);
     sign(&p, pos2(place.center().x, place.bottom() - 10.0), Align2::CENTER_BOTTOM, w().zoom_fills, 12.0);
 }
 

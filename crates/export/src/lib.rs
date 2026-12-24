@@ -1,6 +1,7 @@
 //! Turns a project into a finished MP4.
 
 mod glance;
+mod item;
 mod movie;
 mod picture;
 mod small;
@@ -10,7 +11,8 @@ mod stretch;
 mod wave;
 
 pub use glance::{Glance, Little};
-pub use movie::{Ground, Look, Movie, Player, Shot, in_video};
+pub use item::{COMES, item_in_video};
+pub use movie::{Ground, Held, Look, Movie, Player, Shot, in_video};
 pub use small::{LIMIT, Small, clean, copies_size, delete_copies, forget};
 pub use sound::Mixer;
 pub use stage::SmallBox;

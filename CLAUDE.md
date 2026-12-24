@@ -5,7 +5,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- Current phase: 3. Done: the editor's tools, the camera with x264 and AGPL, its strip, and zooms by hand. Now ten steps, listed under Phase 3 in `plan.md`. The first three, small helpers, the new design and fast editing, are done; the next is highlight and masks. Stop after each step. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
+- Current phase: 3. Done: the editor's tools, the camera with x264 and AGPL, its strip, and zooms by hand. Now ten steps, listed under Phase 3 in `plan.md`. The first four, small helpers, the new design, fast editing, and highlight and masks, are done; the next is text and shapes. Stop after each step. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - The approved look of the editor is in `docs/design/`: pictures, colours, sizes and the logo.
 - Colours only from `theme.rs`, texts only from `words/`: there will be other languages. Every control needs a name (`named`), for screen readers and for the tests.
 - For each check, show the command and its output. Record measurements in `docs/decisions.md`.
@@ -41,6 +41,7 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 - `scripts/sync-test.sh [seconds]` records flashes and beeps there and measures how far apart they end up in the MP4. `CAMERA=1` in front does it with the camera.
 - `scripts/real-test.sh [seconds]` does it on the real screen, speakers and camera, and measures the editor too. Ask the owner before every run, also to try the script itself: about 75 seconds of flashes and beeps. It starts only with `OWNER_SAID_YES=1`.
 - `scripts/export-speed.sh [seconds]` measures whole exports with zooms. Let the laptop rest first: it slows down after two minutes of load.
+- Masks change the recording's own pixels in `Player::approach` (`crates/export/src/movie.rs`). Whatever shows a picture outside the editor must get it from there, or secrets come out.
 - `swoomo-app --edit PROJECT` opens the editor. `SWOOMO_STATS=1` prints its pictures a second; `play` also starts playing.
 - `scripts/editor-sync.sh [x11|gnome]` measures sound against picture in the editor, with cuts. `cargo run --release -p swoomo-export --example preview-speed -- PROJECT` measures its drawing.
 - `scripts/gnome-box.sh scripts/editor-jumps.sh PROJECT [clicks]` measures jumps in the real editor: 95 of 100 must show the right picture within 20 ms. On mains power, and nothing else running. The example `fast-editing` of `swoomo-export` makes test recordings and measures the small copy alone.

@@ -61,6 +61,10 @@ pub struct Scene {
     pub source: Area,
     /// The part of the canvas that fills the output. Smaller means zoomed in.
     pub view: Area,
+    /// E10. How dark the recording gets where no light falls, from 0.0 to 1.0.
+    pub dim: f32,
+    /// At most `MOST_LIGHTS` are drawn.
+    pub lights: Vec<Light>,
     /// Around clicks, below the pointer. At most `MOST_RINGS` are drawn.
     pub rings: Vec<Ring>,
     pub cursor: Option<CursorAt>,
@@ -92,6 +96,20 @@ impl CameraAt {
 }
 
 pub const MOST_RINGS: usize = 8;
+pub const MOST_LIGHTS: usize = 8;
+
+/// E10. A part of the recording that stays as bright as it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Light {
+    pub area: Area,
+    pub corner: f32,
+    /// Over how many pixels it gets dark, half of them inside.
+    pub soft: f32,
+    /// How bright it is: 0.0 for as dark as the rest, up to 1.0.
+    pub part: f32,
+    /// The width of the bright line around it, and how much that shows.
+    pub edge: (f32, f32),
+}
 
 /// A ring, or a dot when it is twice as wide as its radius.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -247,6 +265,8 @@ fn check(scene: &Scene, recording: &Frame, cursors: usize) -> anyhow::Result<()>
     let (width, height) = recording.size();
     ensure!(width <= LARGEST && height <= LARGEST, "the recording is too large");
     ensure!(scene.cursor.is_none_or(|c| c.image < cursors && c.scale > 0.0 && c.trail.0.is_finite() && c.trail.1.is_finite()), "unknown cursor image");
+    let fine = |l: &Light| l.area.is_valid() && [l.corner, l.soft, l.part, l.edge.0, l.edge.1].iter().all(|v| v.is_finite());
+    ensure!(scene.dim.is_finite() && scene.lights.iter().all(fine), "a highlight has no place");
     if let Some(c) = &scene.camera {
         let inside = c.source.x >= 0.0 && c.source.y >= 0.0 && c.source.x + c.source.width <= 1.001 && c.source.y + c.source.height <= 1.001;
         ensure!(c.area.is_valid() && c.source.is_valid() && inside && c.corner.is_finite() && c.alpha.is_finite(), "the camera has no place");

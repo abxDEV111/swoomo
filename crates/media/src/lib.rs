@@ -6,12 +6,14 @@
 //! takes over when H.264 cannot keep up. `docs/decisions.md` has the numbers.
 
 mod h264;
+mod hide;
 mod jpeg;
 mod mkv;
 mod x264;
 mod yuv;
 
 pub use h264::{H264Decoder, H264Encoder, H264Settings};
+pub use hide::{Hide, Mask};
 pub use jpeg::{JpegDecoder, JpegEncoder};
 pub use mkv::{FrameAt, MkvReader, MkvWriter, TICK_NS};
 pub use x264::{X264, X264Settings};

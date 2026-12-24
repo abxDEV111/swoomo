@@ -1,7 +1,7 @@
 //! U1, U4. The row at the top of the window, and the row of tools above the
 //! timeline. In a small window, what has no room is in a menu.
 
-use super::{Editor, Message};
+use super::{Editor, Message, item};
 use super::timeline::{Lane, clock};
 use super::tools::{PICTURE, SECOND};
 use crate::icons::{Icon, icon};
@@ -11,6 +11,7 @@ use crate::words::editor as w;
 use eframe::egui::{self, Align, Layout, Popup, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use std::time::Duration;
 use swoomo_motion::LEAD;
+use swoomo_project::Kind;
 
 /// Between two buttons.
 const GAP: f32 = 2.0;
@@ -27,12 +28,14 @@ enum Tool {
     Scissors,
     Delete,
     Zoom,
+    Highlight,
+    Blur,
     Marker,
     Crop,
 }
 
 /// In groups, with a line between them. The last ones go into the menu first.
-const TOOLS: [(Tool, u8); 6] = [(Tool::Cut, 0), (Tool::Scissors, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
+const TOOLS: [(Tool, u8); 8] = [(Tool::Cut, 0), (Tool::Scissors, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Highlight, 1), (Tool::Blur, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
 
 impl Tool {
     fn look(self) -> (Icon, &'static str) {
@@ -41,6 +44,8 @@ impl Tool {
             Self::Scissors => (Icon::Scissors, w().scissors),
             Self::Delete => (Icon::Bin, w().delete),
             Self::Zoom => (Icon::Zoom, w().zoom),
+            Self::Highlight => item::look(Kind::Highlight),
+            Self::Blur => item::look(Kind::Blur),
             Self::Marker => (Icon::Flag, w().marker),
             Self::Crop => (Icon::Crop, w().crop),
         }
@@ -249,6 +254,8 @@ impl Editor {
             Tool::Scissors => (w().scissors_hint, self.timeline.scissors, ready),
             Tool::Delete => (w().delete_hint, false, ready && self.open.as_ref().is_some_and(|o| self.meant().can_go(&self.edit, &o.cuts))),
             Tool::Zoom => (w().zoom_hint, false, ready),
+            Tool::Highlight => (w().highlight_hint, false, ready),
+            Tool::Blur => (w().blur_hint, false, ready),
             Tool::Marker => (w().marker_hint, false, ready),
             Tool::Crop => (w().crop_hint, self.edit.crop.is_some() || !ready, ready),
         }
@@ -260,6 +267,8 @@ impl Editor {
             Tool::Scissors => self.timeline.scissors = !self.timeline.scissors,
             Tool::Delete => self.delete_chosen(),
             Tool::Zoom => self.add_zoom(now, LEAD),
+            Tool::Highlight => self.add_item(Kind::Highlight, now),
+            Tool::Blur => self.add_item(Kind::Blur, now),
             Tool::Marker => self.marker(true),
             Tool::Crop => self.crop(),
         }

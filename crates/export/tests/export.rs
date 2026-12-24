@@ -9,8 +9,8 @@ use swoomo_cursors::{Shape, Style, draw};
 use swoomo_export::{Glance, Look, Mixer, Movie, Quality, Settings, Small, Wave, in_video};
 use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, JpegEncoder, MkvReader, MkvWriter, Packet};
-use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Crop, Effect, Edit, Event, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, Track, View, ZoomPart};
-use swoomo_render::{Format, Renderer};
+use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Comes, Crop, Effect, Edit, Event, Form, Item, Kind, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, Track, View, ZoomPart};
+use swoomo_render::{Cpu, Format, Renderer};
 use swoomo_recorder::{DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Options, Recorder, Sound};
 
 const FPS: i64 = 60;
@@ -856,7 +856,7 @@ fn u1_hidden_rows_are_missing_in_the_video() {
     };
     let with = |rows: Rows| Edit { rows, ..all.clone() };
     let locked = Row { hidden: false, locked: true };
-    assert!(same(&all, &with(Rows { video: locked, zoom: locked, camera: locked, microphone: hidden, system: hidden })), "a lock changes nothing");
+    assert!(same(&all, &with(Rows { video: locked, zoom: locked, items: locked, camera: locked, microphone: hidden, system: hidden })), "a lock changes nothing");
     let (zoom, film) = (with(Rows { zoom: hidden, ..Rows::default() }), with(Rows { camera: hidden, ..Rows::default() }));
     assert!(same(&zoom, &Edit { zooms: Some(vec![]), ..all.clone() }) && !same(&zoom, &all));
     assert!(same(&film, &Edit { camera: CameraLook::hidden(), ..all.clone() }) && !same(&film, &all));
@@ -884,6 +884,194 @@ fn u1_hidden_rows_are_missing_in_the_video() {
     let ffmpeg: PathBuf = [env!("CARGO_MANIFEST_DIR"), "../../.deps/sw/bin/ffmpeg"].iter().collect();
     let told = String::from_utf8(Command::new(ffmpeg).args(["-nostdin", "-hide_banner", "-i"]).arg(&out).output().unwrap().stderr).unwrap();
     assert!(told.contains("Video:") && !told.contains("Audio:"), "{told}");
+}
+
+/// The secret is a pattern of magenta and green, so its middle colour is grey.
+/// Magenta has much blue and red, and little green.
+fn magenta(bgrx: &[u8]) -> i32 {
+    bgrx.as_chunks::<4>().0.iter().map(|p| i32::from(p[0].min(p[2])) - i32::from(p[1])).max().unwrap()
+}
+
+/// E9: what a mask hides is in no picture: not in the first or last one, not
+/// while it zooms, not after a jump, and not in the finished file.
+#[test]
+fn e9_a_secret_under_a_mask_never_shows() {
+    const S: i64 = 1_000_000_000;
+    const SIZE: (u32, u32) = (640, 360);
+    const FROM: i64 = 4 * S / 5;
+    const TO: i64 = 8 * S / 5;
+    let _alone = alone();
+    let (dir, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let p = Project::create(dir.path(), "Secret").unwrap();
+    let mut rec = Recording::new(Backend::Fake, source(None), 0);
+    rec.state = State::Finished;
+    let (w, h) = (1280, 720);
+    rec.sections.push(Section { start_ns: 0, end_ns: Some(5 * S / 2), width: w, height: h, screen: "a.mkv".into(), microphone: None, system: None, camera: None });
+    p.save(&rec).unwrap();
+    p.event_writer().unwrap().sync().unwrap();
+    // It is there from 0.8 to 1.6 seconds, and something else moves all the time.
+    // The capture times wobble as real ones do.
+    let secret = (301..701, 203..323);
+    let mut e = H264Encoder::new(H264Settings { width: w, height: h, fps: 60.0, qp: 16, threads: 4, careful: false }).unwrap();
+    let mut f: Option<MkvWriter> = None;
+    for n in 0..150 {
+        let t = n * S / 60 + (n * 7 % 11 - 5) * 700_000;
+        let there = (FROM..TO).contains(&t);
+        let mut img = Image { data: Vec::with_capacity((w * h * 4) as usize), width: w, height: h };
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let hidden = there && secret.0.contains(&x) && secret.1.contains(&y);
+                img.data.extend(match (hidden, (x / 4 + y / 4) % 2 == 0) {
+                    (true, true) => [255, 0, 255, 0],
+                    (true, false) => [0, 255, 0, 0],
+                    _ => [if (x + n as i32 * 8) % 200 < 20 { 200 } else { 90 }; 4],
+                });
+            }
+        }
+        let (data, key) = e.encode(&img.as_picture(), t.max(0)).unwrap();
+        let f = f.get_or_insert_with(|| MkvWriter::create(&p.media("a.mkv").unwrap(), Codec::H264, e.private(), w, h).unwrap());
+        f.write(&Packet { t: t.max(0), key, data }).unwrap();
+    }
+    f.unwrap().finish(5 * S / 2).unwrap();
+
+    let movie = Movie::open(&p).unwrap();
+    // The mask is exactly as large and as long as the secret.
+    let mask = |kind| Item { start: FROM, end: TO, x: 301.0 / 1280.0, y: 203.0 / 720.0, width: 400.0 / 1280.0, height: 120.0 / 720.0, kind, ..Item::default() };
+    let zoom = |start: i64, end: i64, x, y, level| ZoomPart { start: start * S / 10, end: end * S / 10, x, y, level, stay: true, ..ZoomPart::default() };
+    // One zoom looks at a corner of it, one is still moving at its end.
+    let zooms = Some(vec![zoom(3, 11, 0.24, 0.29, 4.0), zoom(12, 18, 0.54, 0.44, 2.3)]);
+    let clip = |start: i64, end: i64, speed| Clip { start: start * S / 10, end: end * S / 10, speed };
+    // The usual background has some magenta itself.
+    let mut grey = Edit::default();
+    grey.frame.as_mut().unwrap().background = ([60; 3], [110; 3]);
+    let all = [
+        ("plain", Edit::plain()),
+        ("zoomed", Edit { zooms: zooms.clone(), ..grey.clone() }),
+        ("cropped", Edit { zooms, crop: Some(Crop { x: 0.3, y: 0.1, width: 0.5, height: 0.4 }), ..grey.clone() }),
+        ("cut and fast", Edit { clips: vec![clip(3, 10, 1.7), clip(11, 19, 0.5)], ..grey.clone() }),
+    ];
+    let copy = Arc::new(Small::open(&movie, Some(cache.path())).unwrap());
+    copy.make(|| 0, || true);
+    let kinds = [None, Some(Kind::Cover), Some(Kind::Pixels), Some(Kind::Blur)];
+    let see = |plain: &Edit, kind: Option<Kind>| {
+        let look = Look::new(&movie, &Edit { items: kind.map(mask).into_iter().collect(), ..plain.clone() }).unwrap();
+        let (mut player, mut jumps) = (movie.player(), movie.player());
+        jumps.use_small(copy.clone());
+        let mut drawers = [Renderer::new(SIZE.0, SIZE.1, Format::Bgrx, look.cursors(SIZE)).unwrap(), Renderer::Cpu(Cpu::new(SIZE.0, SIZE.1, Format::Bgrx, look.cursors(SIZE)).unwrap())];
+        // In the video, and in the editor after a jump.
+        let (mut most, mut out) = ([(0, String::new()), (0, String::new())], vec![]);
+        let mut judge = |out: &[u8], what: &str, t: i64| {
+            let m = magenta(out);
+            let most = &mut most[usize::from(what == "jump")];
+            if m > most.0 {
+                let at = out.as_chunks::<4>().0.iter().position(|p| magenta(&p[..]) == m).unwrap() as u32;
+                *most = (m, format!("{what} at {} ms, {} {}", t / 1_000_000, at % SIZE.0, at / SIZE.0));
+            }
+        };
+        let frames = look.cuts().length() * 60 / S;
+        for n in 0..frames {
+            let t = n * S / 60;
+            let scene = look.scene(t, SIZE);
+            let shot = player.show(&look, t, &scene).unwrap();
+            // Both get the same picture, so the processor draws only some.
+            for (d, what) in drawers.iter_mut().zip(["card", "processor"]).take(1 + usize::from(n % 4 == 0)) {
+                d.draw(&scene, shot.screen, shot.new || what == "processor", None).unwrap();
+                d.take(&mut out).unwrap();
+                judge(&out, what, t);
+            }
+            // As in the editor: anywhere, with whatever can be shown at once.
+            if n % 3 != 0 {
+                continue;
+            }
+            let t = (n * 97 % frames) * S / 60;
+            let scene = look.scene(t, SIZE);
+            let shot = jumps.approach(&look, t, &scene, Some(Instant::now())).unwrap();
+            drawers[0].draw(&swoomo_render::Scene { source: shot.source, ..scene }, shot.screen, true, None).unwrap();
+            drawers[0].take(&mut out).unwrap();
+            judge(&out, "jump", t);
+        }
+        most
+    };
+    std::thread::scope(|scope| {
+        let see = &see;
+        let work: Vec<_> = all.iter().map(|(name, plain)| scope.spawn(move || (name, kinds.map(|k| see(plain, k))))).collect();
+        for w in work {
+            let (name, worst) = w.join().unwrap();
+            println!("{name}: most magenta without a mask {:?}, with a cover {:?}, pixels {:?}, blur {:?}", worst[0], worst[1], worst[2], worst[3]);
+            assert!(worst[0].iter().all(|w| w.0 > 150), "{name}");
+            // The small copy is compressed twice, which leaves a faint stain beside
+            // the mask, but not under it. It is never in a video.
+            assert!(worst[1][0].0 < 12 && worst[1][1].0 < 25, "{name}");
+            assert!(worst[2..].iter().flatten().all(|w| w.0 < 45), "{name}");
+        }
+    });
+    let edit = Edit { items: vec![mask(Kind::Cover)], ..all[1].1.clone() };
+    let mp4 = dir.path().join("secret.mp4");
+    swoomo_export::export(&p, &edit, &Settings { lines: Some(360), fps: 60, quality: Quality::High }, &mp4, |_| true).unwrap();
+    let mut most = 0;
+    assert_eq!(each_picture(&mp4, (640, 360), |_, f| most = most.max(magenta(f))), 150);
+    println!("in the finished file: {most}");
+    assert!(most < 12, "{most}");
+    // U1. The row can be hidden, and then the masks are gone. The export says so.
+    let hidden = Edit { rows: Rows { items: Row { hidden: true, locked: false }, ..Rows::default() }, ..edit };
+    let look = Look::new(&movie, &hidden).unwrap();
+    let scene = look.scene(6 * S / 5, SIZE);
+    let shot = movie.player().show(&look, 6 * S / 5, &scene).map(|s| s.screen.clone()).unwrap();
+    let swoomo_media::Frame::Yuv(y) = shot else { panic!() };
+    let mut i = Image::default();
+    y.to_image(&mut i).unwrap();
+    assert!(magenta(&i.data) > 150);
+}
+
+/// E10: the light is where it was put, also in zooms, in crops and beside the
+/// camera, and it goes along with the pointer.
+#[test]
+fn e10_the_light_stands_where_it_was_put() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let camera = swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, ..Default::default() });
+    let p = record_with(dir.path(), Fake::default(), None, &[3000], Some(camera));
+    let movie = Movie::open(&p).unwrap();
+    let ms = |v: i64| v * 1_000_000;
+    let light = Item { start: ms(500), end: ms(2500), x: 0.4, y: 0.3, width: 0.2, height: 0.25, form: Form::Box, comes: Comes::AtOnce, ..Item::default() };
+    let zooms = Some(vec![ZoomPart { start: ms(1000), end: ms(2200), level: 2.0, x: 0.5, y: 0.4, stay: true, ..ZoomPart::default() }]);
+    let crop = Some(Crop { x: 0.1, y: 0.2, width: 0.7, height: 0.7 });
+    let mut checked = 0;
+    for (crop, view) in [(None, View::Screen), (crop, View::Small), (None, View::Split), (crop, View::Split)] {
+        for follow in [false, true] {
+            let edit = Edit { crop, camera: views(&[(0, view)]), zooms: zooms.clone(), items: vec![Item { follow, ..light }], ..Edit::default() };
+            let look = Look::new(&movie, &edit).unwrap();
+            let size = movie.size(&edit, None);
+            let shape = movie.shape(None);
+            for n in 0..movie.length() * 60 / 1_000_000_000 {
+                let t = n * 1_000_000_000 / 60;
+                let s = look.scene(t, size);
+                if !(ms(500)..ms(2500)).contains(&t) {
+                    assert_eq!((s.dim, s.lights.len()), (0.0, 0));
+                    continue;
+                }
+                // Back from the video to the recording.
+                let (picture, l) = (s.card.shrink(s.inset), s.lights[0].area);
+                let k = s.source.width / picture.width;
+                let own = ((l.x - picture.x) * k + s.source.x, (l.y - picture.y) * k + s.source.y, l.width * k, l.height * k);
+                let held = look.held(t).unwrap();
+                let at = if follow { held.mouse.map(|m| (m.0 - 0.1, m.1 - 0.125)).unwrap() } else { (0.4, 0.3) };
+                let want = (at.0 * shape.0, at.1 * shape.1, 0.2 * shape.0, 0.25 * shape.1);
+                for (a, b) in [(own.0, want.0), (own.1, want.1), (own.2, want.2), (own.3, want.3)] {
+                    assert!((a - b).abs() < 0.6, "{view:?} {follow} {t}: {own:?} {want:?}");
+                }
+                if let (true, Some(c)) = (follow, s.cursor) {
+                    assert!((l.x + l.width / 2.0 - c.x).abs() < 1.0 && (l.y + l.height / 2.0 - c.y).abs() < 1.0);
+                }
+                // The handles in the editor lie on it.
+                let x = (held.whole.x + at.0 * held.whole.width) * s.view.width + s.view.x;
+                assert!((x - l.x).abs() < 0.6, "{view:?} {t}: {x} {l:?}");
+                checked += 1;
+            }
+        }
+    }
+    println!("{checked} pictures checked");
+    assert!(checked > 800);
 }
 
 /// R5: a damaged camera file costs the camera and nothing else.

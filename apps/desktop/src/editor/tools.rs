@@ -1,7 +1,7 @@
 //! What the tools do, and the keys for all of them. The buttons are in
 //! `buttons.rs`.
 
-use super::{Editor, Message};
+use super::{Editor, Message, item};
 use super::buttons::CLOSER;
 use super::camera::views;
 use super::chosen::{Chosen, Thing};
@@ -12,7 +12,7 @@ use crate::words::editor as w;
 use eframe::egui::{self, Event, Key, Modifiers, Popup};
 use std::mem::discriminant;
 use swoomo_motion::LEAD;
-use swoomo_project::{Cuts, Marker, Row, ZoomPart};
+use swoomo_project::{Cuts, Item, Kind, Marker, Row, ZoomPart};
 
 /// One picture, and one second.
 pub(super) const PICTURE: i64 = 16_666_667;
@@ -148,7 +148,7 @@ impl Editor {
         }
         let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
         let parts = if o.movie.has_camera() { &self.edit.camera.parts[..] } else { &[] };
-        let row = in_row(like, &o.cuts, &zooms, &self.edit.markers, parts);
+        let row = in_row(like, &o.cuts, &zooms, &self.items(), &self.edit.markers, parts);
         self.timeline.chosen.clear();
         self.timeline.chosen.add(row.into_iter().map(|r| r.0));
     }
@@ -198,6 +198,28 @@ impl Editor {
         let there = zoom::arrives(&place);
         let waits = self.open.as_ref().is_some_and(|o| !o.transport.playing() && o.transport.now() < there);
         if waits || lead == 0 {
+            self.jump(there);
+        }
+    }
+
+    /// E9, E10. Adds a highlight or a mask in the middle of what shows, and stops
+    /// there, because the next step is to pull it to its place.
+    pub(super) fn add_item(&mut self, kind: Kind, now: i64) {
+        if self.locked(Lane::Items) {
+            return;
+        }
+        let Some(o) = &self.open else { return };
+        if self.edit.rows.items.hidden {
+            self.message = Some(Message::note((w().is_hidden)(Lane::Items.name())));
+        }
+        o.transport.pause();
+        let place = item::new_place(kind, now.min(o.cuts.length()), o.cuts.length());
+        let (start, end) = (o.cuts.recording(place.start), o.cuts.recording_end(place.end));
+        self.edit.items.push(Item { start, end, kind, ..item::in_view(self.looks_at.unwrap_or(((0.5, 0.5), 1.0))) });
+        self.timeline.leave();
+        self.timeline.chosen.set(Thing::Item(self.edit.items.len() - 1));
+        let there = item::arrives(kind, &place);
+        if now < there {
             self.jump(there);
         }
     }
@@ -268,7 +290,7 @@ impl Editor {
 
     /// Undo and redo.
     pub(super) fn step(&mut self, back: bool) {
-        let kinds = [Thing::Clip(0), Thing::Marker(0), Thing::Zoom(0), Thing::Part(0)];
+        let kinds = [Thing::Clip(0), Thing::Marker(0), Thing::Zoom(0), Thing::Part(0), Thing::Item(0)];
         let before = kinds.map(|k| self.many(k));
         if if back { self.history.undo(&mut self.edit) } else { self.history.redo(&mut self.edit) } {
             if let Some(cuts) = self.open.as_ref().map(|o| o.movie.cuts(&self.edit)) {
@@ -288,16 +310,17 @@ impl Editor {
             Thing::Marker(_) => self.edit.markers.len(),
             Thing::Zoom(_) => self.zooms().all.len(),
             Thing::Part(_) => self.edit.camera.parts.len(),
+            Thing::Item(_) => self.edit.items.len(),
         }
     }
 
     /// Goes to the cut or marker before or after the white line.
     fn next_edge(&mut self, back: bool) {
-        let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
+        let (zooms, items, Some(o)) = (self.zooms(), self.items(), &self.open) else { return };
         let (now, c) = (o.transport.now(), &o.cuts);
         let all = (0..c.clips().len()).map(|i| c.place(i).end).chain([0]).chain(self.edit.markers.iter().filter_map(|m| c.video(m.t)));
         let parts = self.edit.camera.parts.iter().filter(|_| o.movie.has_camera()).filter_map(|v| c.video(v.start));
-        let all = all.chain(parts).chain(zooms.shown.iter().map(|z| z.1.start));
+        let all = all.chain(parts).chain(zooms.shown.iter().map(|z| z.1.start)).chain(items.shown.iter().map(|i| i.1.start));
         let to = if back { all.filter(|t| *t < now - 1_000_000).max() } else { all.filter(|t| *t > now + 1_000_000).min() };
         if let Some(t) = to {
             self.jump(t);
@@ -404,6 +427,11 @@ impl Editor {
         }
         if pressed(Key::Z) {
             self.add_zoom(now, LEAD);
+        }
+        for (key, kind) in [(Key::H, Kind::Highlight), (Key::B, Kind::Blur)] {
+            if pressed(key) {
+                self.add_item(kind, now);
+            }
         }
         // L5.
         for (key, (view, ..)) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().zip(views()) {
