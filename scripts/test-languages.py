@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""U5. Goes through the editor and the bar like a person does, and shows every
+state in every language, on invisible desktops. It finds each text that nobody can
+read as a whole: cut off, ended with dots, wider than its button, or lying on
+another one. It also finds what stayed English.
+
+Needs `cargo build --release --workspace` first. Takes about four minutes.
+
+test-languages.py [PART...]   only these parts, such as editor-1024x600-dark
+PICTURES=1 test-languages.py  also keeps a picture of everything, for looking at
+
+Results are in target/languages/. How the app finds such texts stands at the top of
+apps/desktop/src/places.rs.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "target/languages"
+# What, its size, its colours. The tall ones show all settings without scrolling.
+PARTS = [
+    "editor-1024x600-light",
+    "editor-1024x600-dark",
+    "editor-720x480-dark",
+    "editor-1024x1900-light",
+    "editor-1280x1900-dark",
+    "bar-1920x1080-light",
+    "bar-1920x1080-dark",
+    "bar-720x480-dark",
+]
+# A word that each language has on the screen, to know that it speaks.
+LANGUAGES = ["english", "german", "french", "italian", "russian", "chinese"]
+EXPORT = ["Export", "Exportieren", "Exporter", "Esporta", "Экспорт", "导出"]
+RECORD = ["Record", "Aufnehmen", "Enregistrer", "Registra", "Записать", "录制"]
+PAUSE = ["Pause", "Pause", "Pause", "Pausa", "Пауза", "暂停"]
+CANCEL = ["Cancel", "Abbrechen", "Annuler", "Annulla", "Отмена", "取消"]
+KEEP = ["Keep", "Behalten", "Garder", "Conserva", "Оставить", "保留"]
+PAGES = ["General", "Recording", "Editor", "Shortcuts", "Storage", "About"]
+# Names are the same everywhere, and so is what a person has written.
+SAME = r"Swoomo|Recording \d|English|Deutsch|Français|Italiano|Ctrl|Shift|Esc$|Inter|/|x264|FFmpeg|egui|wgpu|MIT|BSD|GPL|OFL|OpenH264|cosmic-text|libjpeg|Made-up camera|Your (text|title)"
+
+
+class Walk:
+    """A program, and somebody who uses it. Its settings, recordings and all else are
+    in a folder of their own."""
+
+    def __init__(self, part, words, ending):
+        self.part, self.words = part, words
+        _, size, theme = part.split("-")
+        self.width, self.height = map(int, size.split("x"))
+        self.home = Path(tempfile.mkdtemp())
+        self.file = f"{self.home}/places{ending}"
+        self.app, self.shown, self.before = None, 0, None
+        os.environ.update(HOME=str(self.home), SWOOMO_PLACES=f"{self.home}/places")
+        for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+            os.environ.pop(name, None)
+        self.settings = self.home / ".config/swoomo/settings.json"
+        self.settings.parent.mkdir(parents=True)
+        (self.home / "Videos/Swoomo").mkdir(parents=True)
+        self.settings.write_text(json.dumps({"theme": theme, "language": "english"}))
+
+    def set(self, **values):
+        """Changes the settings, as another window of Swoomo would."""
+        new = self.settings.with_suffix(".new")
+        new.write_text(json.dumps(json.loads(self.settings.read_text()) | values))
+        new.rename(self.settings)
+
+    def start(self, *arguments):
+        for old in self.home.glob("places*"):
+            old.unlink()
+        self.app = subprocess.Popen([ROOT / "target/release/swoomo-app", *arguments])
+        self.until(lambda: self.controls(), 20)
+
+    def stop(self):
+        if self.app:
+            self.app.terminate()
+            self.app.wait()
+        subprocess.run(["pkill", "-f", "--", f"--edit {self.home}"])
+
+    # What is on the screen.
+
+    def lines(self, ending):
+        try:
+            return Path(self.file + ending).read_text().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def controls(self):
+        """The name of everything that is there."""
+        return [l.split("\t")[6] for l in self.lines(".screen")]
+
+    def count(self, pattern):
+        return sum(bool(re.match(pattern, name)) for name in self.controls())
+
+    def until(self, test, seconds=4.0):
+        """Waits for something."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if test():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def rest(self):
+        """Waits until nothing changes any more."""
+        last = None
+        while (now := [self.lines(e) for e in (".screen", ".cut", ".texts")]) != last:
+            last = now
+            time.sleep(0.08)
+
+    # What a person does.
+
+    def x(self, *words):
+        return subprocess.run(["docker", "exec", os.environ["BOX"], "xdotool", *map(str, words)], capture_output=True, text=True).stdout
+
+    def key(self, *keys):
+        self.x("key", "--delay", 80, *keys)
+        time.sleep(0.2)
+
+    def press(self, name, wait=0.3):
+        if spot := self.spot(name):
+            self.x("mousemove", *self.window(), *spot, "sleep", 0.1, "click", 1)
+            time.sleep(wait)
+
+    def window(self):
+        return []
+
+    def picture(self, name):
+        """Of the editor's window, or of the whole screen."""
+        what = ["-window_id", self.window()[1], "-video_size", f"{self.width}x{self.height}"] if self.window() else ["-video_size", os.environ["SCREEN"]]
+        command = ["ffmpeg", "-nostdin", "-v", "quiet", "-y", "-f", "x11grab", "-draw_mouse", "0", *what, "-i", os.environ["DISPLAY"], "-frames:v", "1", OUT / f"{self.part}-{name}.png"]
+        subprocess.run(command)
+
+    # The test.
+
+    def wrong(self, *what):
+        print("WRONG", *what, flush=True)
+
+    def show(self, state, words=None, names=False):
+        """Shows this state in every language, and at last in English again. With
+        `names`, there are many names, which are the same everywhere."""
+        words, texts = words or self.words, {}
+        for language in [*LANGUAGES[1:], "english"]:
+            word = words[LANGUAGES.index(language)]
+            self.set(language=language)
+            if not self.until(lambda: word in self.controls()):
+                self.wrong(f"{state}: no {word} in {language}")
+                continue
+            self.rest()
+            if self.lines(".cut"):
+                # Some things take their place in the next picture.
+                time.sleep(0.5)
+            for line in self.lines(".cut"):
+                what, text, other, window = line.split("\t")
+                self.wrong(f"{state} in {language}: {what} “{text}”", f"({other})" if other else "", "" if window == "root" else f"in “{window}”")
+            texts[language] = set(self.lines(".texts")) | set(self.controls()) | self.others(language)
+            if os.environ.get("PICTURES"):
+                self.picture(f"{state}-{language}")
+        for language in () if names else ("russian", "chinese"):
+            for text in sorted(texts.get(language, set()) & texts.get("english", set())):
+                if re.search("[A-Za-z]{3}", text) and not re.search(SAME, text):
+                    self.wrong(f"{state} in {language}: “{text}” is English")
+        # Without this, a click that did nothing would look like a good result.
+        now = self.lines(".screen")
+        if now == self.before:
+            self.wrong(f"{state} looks exactly like the state before it")
+        self.before = now
+        self.shown += 1
+
+    def others(self, _language):
+        """What else can be read, outside of the windows."""
+        return set()
+
+
+class Editor(Walk):
+    def __init__(self, part):
+        super().__init__(part, EXPORT, "")
+        self.id = None
+        self.set(setup_seen=True)
+        make = ["record", "--fake", "--system", "--camera", "--seconds", "8", "--name", "Recording 1", "--folder", self.home]
+        subprocess.run([ROOT / "target/release/swoomo", *make], check=True)
+        self.start("--edit", self.home / "Recording 1.swoomo")
+        self.until(lambda: self.count("Segment 1 of"), 20)
+        self.id = self.x("search", "--onlyvisible", "--name", "Swoomo").split()[-1]
+        self.x("windowsize", self.id, self.width, self.height, "sleep", 0.8, "windowfocus", "--sync", self.id)
+
+    def window(self):
+        return ["--window", self.id] if self.id else []
+
+    def spot(self, name):
+        """Where its middle is. If it is scrolled away, this turns the wheel."""
+        for _ in range(12):
+            answer = subprocess.run(["python3", ROOT / "scripts/places.py", self.file, "spot", name], capture_output=True, text=True).stdout
+            x, y, turns = map(int, answer.split())
+            if (x, y) == (0, 0):
+                time.sleep(0.1)
+            elif turns == 0:
+                return x, y
+            else:
+                self.x("mousemove", *self.window(), x, y, "sleep", 0.05, "click", "--repeat", abs(turns), "--delay", 20, 5 if turns > 0 else 4, "sleep", 0.3)
+        self.wrong(f"there is no “{name}”")
+
+    def show(self, state, **more):
+        # Without the explanations below the pointer.
+        self.x("mousemove", *self.window(), self.width // 3, 5)
+        super().show(state, **more)
+
+    def undo(self, times=1):
+        self.key("Escape", *["ctrl+z"] * times)
+
+    def write(self, *keys):
+        """A new text. It gets the keyboard in the next picture, and an Escape
+        before that would leave nothing chosen."""
+        self.key(*keys)
+        self.until(lambda: self.count("Font"))
+        self.rest()
+        self.key("Escape")
+
+    def also(self, name):
+        """Clicks it with Ctrl."""
+        self.x("keydown", "ctrl")
+        self.press(name)
+        self.x("keyup", "ctrl")
+
+    def tool(self, name):
+        """In a small window, some tools are in a menu."""
+        if not self.count(name + "$"):
+            self.press("More tools")
+        self.press(name)
+
+    def shapes(self):
+        self.press("Shapes" if self.count("Shapes$") else "More tools")
+
+    def menu(self, name):
+        """A click on the recording's name opens it. A small window has one button."""
+        self.press("This recording" if self.count("This recording$") else "Menu")
+        if name:
+            self.press(name)
+
+    def walk(self):
+        self.show("start")
+        for group in ("Cursor", "Clicks", "Zoom", "Camera", "Background"):
+            self.press(f"{group}: settings")
+            if group == "Clicks":
+                self.press("Ripple")
+            self.show(group.lower())
+        self.press("Zoom 2 from")
+        self.show("one-zoom")
+        self.press("Stay at a spot")
+        self.show("zoom-at-a-spot")
+        self.key("Escape")
+        self.press("Zoom: settings")
+        self.show("changed-zooms")
+        self.undo()
+        self.key("shift+z", "Home")
+        self.press("Zoom: settings")
+        self.show("hidden-zooms")
+        self.key("z")
+        self.show("a-message")
+        self.key("Escape", "shift+z")
+
+        self.key("Home", "h")
+        self.show("highlight")
+        self.undo()
+        self.key("b")
+        self.show("blur")
+        self.press("Pixels")
+        self.show("pixels")
+        self.press("Cover")
+        self.show("cover")
+        self.undo(3)
+        self.write("t")
+        self.show("text")
+        self.press("Font", 1)
+        self.show("fonts", names=True)
+        self.key("Escape")
+        self.undo()
+        self.write("Home", "shift+t")
+        self.show("title-card")
+        self.undo()
+        self.shapes()
+        self.show("menu-of-shapes")
+        for shape in ("Box", "Arrow", "Step"):
+            if shape != "Box":
+                self.shapes()
+            self.press(shape)
+            self.show(shape.lower())
+            self.undo()
+        self.shapes()
+        self.press("Free drawing")
+        self.show("free-drawing")
+        self.key("Escape", "Escape")
+
+        self.press("Segment 1 of")
+        self.show("segment")
+        self.key("Escape", "Home", "Right", "Right", "Right", "c", "Escape")
+        self.press("Segment 2 of")
+        self.press("2×")
+        self.also("Segment 1 of")
+        self.show("two-segments")
+        self.undo(2)
+        self.press("Camera part 1")
+        self.show("camera-part")
+        self.key("c")
+        self.press("Camera part 2")
+        self.show("second-camera-part")
+        self.press("Screen and camera side by side (3)")
+        self.show("side-by-side")
+        self.press("Only the screen (4)")
+        self.show("without-camera")
+        self.undo(3)
+        self.key("Home", "m")
+        self.press("Marker at 0:00")
+        self.show("marker")
+        self.key("Right", "Right", "Right", "Right", "m")
+        self.press("Marker at 0:00")
+        self.show("two-markers")
+        self.also("Segment 1 of")
+        self.show("several-things")
+        self.undo(2)
+
+        self.menu(None)
+        self.show("menu")
+        self.key("Escape")
+        if self.count("More tools"):
+            self.press("More tools")
+            self.show("more-tools")
+            self.key("Escape")
+        for row in ("Video", "Zoom", "Computer sound"):
+            if self.count(f"{row}: row"):
+                self.press(f"{row}: row")
+                self.show(f"row-{row}")
+                self.key("Escape")
+        self.tool("Crop")
+        self.show("crop")
+        self.key("Escape", "ctrl+slash")
+        self.show("keys")
+        self.key("Escape")
+        self.press("Settings") if self.count("Settings$") else self.menu("Settings")
+        for page in PAGES:
+            self.press(page)
+            self.show(f"settings-{page}")
+        self.key("Escape")
+        self.menu("Delete this recording")
+        self.show("delete")
+        self.key("Escape")
+        self.press("Export", 1.5)
+        self.show("export")
+        for choice in ("720p", "24", "Small file"):
+            self.press(choice)
+        self.press("Export MP4")
+        self.until(lambda: self.count("Play the video"), 120)
+        self.show("exported")
+
+
+class Bar(Walk):
+    def __init__(self, part):
+        super().__init__(part, RECORD, ".bar")
+        # The desktop, which also shows the menu of the icon in its top bar.
+        self.desktop = subprocess.Popen([ROOT / "target/release/test-portal", "dark"])
+        subprocess.run(["docker", "exec", "-d", os.environ["BOX"], "xcompmgr"])
+        time.sleep(0.5)
+        self.start()
+
+    def spot(self, name):
+        def find():
+            # Texts that only stand there come last.
+            all = sorted((l.split("\t") for l in self.lines(".screen")), key=lambda c: c[7] == "Label")
+            return [c for c in all if c[6] == name] or [c for c in all if c[6].startswith(name)]
+
+        if self.until(find, 2):
+            x, y, width, height = map(int, find()[0][:4])
+            return x + width // 2, y + height // 2
+        self.wrong(f"there is no “{name}”")
+
+    def others(self, language):
+        menu = lambda: subprocess.run([ROOT / "target/release/test-portal", "menu"], capture_output=True, text=True).stdout
+        # The desktop asks for it again in its own time.
+        time.sleep(0.2)
+        return set(re.findall(r"\[(.*?)\]", menu()))
+
+    def again(self):
+        subprocess.run([ROOT / "target/release/test-portal", "press", "Open Swoomo"])
+        time.sleep(1.5)
+
+    def walk(self):
+        self.show("welcome")
+        self.stop()
+        self.set(setup_seen=True, countdown=3, camera=False)
+        self.start()
+        self.show("bar")
+        self.press("Window", 1)
+        self.show("pointing", CANCEL)
+        self.press("Show a list", 1)
+        self.show("windows")
+        self.key("Escape")
+        self.press("Area", 1)
+        self.show("area", CANCEL)
+        self.press("Size")
+        self.show("sizes", CANCEL)
+        self.key("Escape", "Escape")
+        time.sleep(0.5)
+        self.press("Screen")
+        self.key("Escape")
+        for list in ("Choose a microphone", "Choose a camera", "Countdown", "Recent recordings", "Settings"):
+            self.press(list)
+            self.show(list)
+            if list != "Settings":
+                self.key("Escape")
+        for page in PAGES[1:]:
+            self.press(page)
+            self.show(f"settings-{page}")
+        self.press("General")
+        self.press("Language: ")
+        self.show("languages")
+        self.key("Escape", "Escape")
+        self.press("Mic")
+        self.press("Sound")
+        self.show("without-sound")
+        self.press("Mic")
+        self.press("Sound")
+        self.set(countdown=10)
+        self.press("Record", 0.6)
+        self.show("countdown", CANCEL)
+        self.press("Cancel", 1)
+        self.set(countdown=0)
+        self.press("Record", 3)
+        # The bar hides, and comes back with this entry of the icon's menu.
+        self.again()
+        self.show("recording", PAUSE)
+        self.press("Delete this recording")
+        self.show("delete", KEEP)
+        self.press("Keep")
+        self.press("Stop", 4)
+        self.again()
+        self.press("Recent recordings")
+        self.show("one-recording")
+
+
+def walk(part):
+    """One part, inside of its box."""
+    one = (Editor if part.startswith("editor") else Bar)(part)
+    try:
+        one.walk()
+        print(f"finished, {one.shown} states in {len(LANGUAGES)} languages")
+    finally:
+        one.stop()
+        shutil.rmtree(one.home, ignore_errors=True)
+
+
+def start_all(parts):
+    """Starts the parts, each on its own desktop, and shows what they have found."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    for part in parts:
+        what, size, _ = part.split("-")
+        width, height = map(int, size.split("x"))
+        # The editor has room around it. The bar gets a screen of this size.
+        screen = f"{max(width, 1920)}x{max(height, 1080) + 60}" if what == "editor" else size
+        log = open(OUT / f"{part}.log", "w")
+        jobs.append((part, subprocess.Popen(["scripts/x11-box.sh", __file__, part], cwd=ROOT, env=os.environ | {"SCREEN": screen}, stdout=log, stderr=log)))
+    failed = False
+    for part, job in jobs:
+        job.wait()
+        lines = (OUT / f"{part}.log").read_text().splitlines()
+        done = [l for l in lines if l.startswith("finished")]
+        wrong = [l for l in lines if l.startswith("WRONG")]
+        print(f"{part}:", done[0] if done else f"has failed, see target/languages/{part}.log", *wrong, sep="\n" if wrong else " ", flush=True)
+        failed |= not done or bool(wrong)
+    sys.exit(failed)
+
+
+if __name__ == "__main__":
+    if "BOX" in os.environ:
+        walk(sys.argv[1])
+    else:
+        start_all(sys.argv[1:] or PARTS)

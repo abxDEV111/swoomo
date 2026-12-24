@@ -14,7 +14,7 @@ use super::little::Little;
 use super::zoom::Zooms;
 use crate::icons::Icon;
 use crate::theme::{colors, keys_held};
-use crate::words::editor as w;
+use crate::words::{editor as w, numbers};
 use eframe::egui::{self, Color32, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -339,18 +339,18 @@ impl Default for Timeline {
 /// "0:08.3"
 pub fn clock(ns: i64) -> String {
     let tenths = ns.max(0) / 100_000_000;
-    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+    format!("{}:{:02}{}{}", tenths / 600, tenths / 10 % 60, numbers().point, tenths % 10)
 }
 
 /// "8.1 s" or "2:05"
 pub fn length(ns: i64) -> String {
     let s = ns as f64 / 1e9;
-    if s < 59.95 { format!("{s:.1} s") } else { let s = s.round() as i64; format!("{}:{:02}", s / 60, s % 60) }
+    if s < 59.95 { numbers().seconds(s) } else { let s = s.round() as i64; format!("{}:{:02}", s / 60, s % 60) }
 }
 
 pub fn times(speed: f32) -> String {
     let s = format!("{speed:.2}");
-    format!("{}×", s.trim_end_matches('0').trim_end_matches('.'))
+    s.trim_end_matches('0').trim_end_matches('.').replace('.', numbers().point) + "×"
 }
 
 /// Between seconds and pixels.
@@ -491,7 +491,7 @@ impl Timeline {
     /// Fills the place that `ui` has.
     pub fn show(&mut self, ui: &mut Ui, g: &Given) -> Option<Act> {
         let all = ui.max_rect();
-        let head = if g.small { heads::SMALL } else { heads::width(ui, g.lanes) };
+        let head = if g.small { heads::SMALL } else { heads::width(ui, g.lanes, g.automatic) };
         let field = all.with_min_x(all.left() + head);
         let line = Rect::from_x_y_ranges(field.left() + BEGIN..=field.right() - RIGHT, field.y_range());
         let rows = Rect::from_min_max(pos2(all.left(), all.top() + RULER), all.max - vec2(0.0, FOOT));

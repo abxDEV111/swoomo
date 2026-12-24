@@ -173,7 +173,7 @@ impl Chosen {
         let count = |kind: Kind| self.numbers(kind).len();
         let all: [(usize, Say); 7] = [(clips.len() - cards, w().segments), (cards, w().titles), (count(Thing::Zoom), w().zooms), (count(Thing::Note), w().notes), (count(Thing::Item), w().items), (count(Thing::Marker), w().markers), (count(Thing::Part), w().camera_parts)];
         let all: Vec<String> = all.into_iter().filter(|(n, _)| *n > 0).map(|(n, say)| say(n)).collect();
-        crate::words::list(&all, w().and)
+        crate::words::numbers().list(&all)
     }
 }
 

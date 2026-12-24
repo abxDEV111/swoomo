@@ -216,11 +216,12 @@ impl Picker {
     }
 
     fn tools(&mut self, ui: &mut Ui, room: egui::Rect, sel: egui::Rect) -> Option<Answer> {
-        const SIZE: Vec2 = vec2(582.0, 54.0);
-        let y = if sel.bottom() + SIZE.y + 16.0 < room.bottom() { sel.bottom() + 14.0 } else { (sel.top() - SIZE.y - 14.0).max(room.top() + 14.0) };
-        let x = (sel.center().x - SIZE.x / 2.0).clamp(room.left() + 14.0, (room.right() - SIZE.x - 14.0).max(room.left() + 14.0));
+        const HIGH: f32 = 54.0;
+        let y = if sel.bottom() + HIGH + 16.0 < room.bottom() { sel.bottom() + 14.0 } else { (sel.top() - HIGH - 14.0).max(room.top() + 14.0) };
         let mut answer = None;
-        egui::Area::new(ui.scope_id().with("tools")).fixed_pos(pos2(x, y)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+        // Its width depends on the words, so egui centres it.
+        let under = egui::Area::new(ui.scope_id().with("tools")).pivot(egui::Align2::CENTER_TOP).fixed_pos(pos2(sel.center().x, y));
+        under.constrain_to(room.shrink(14.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
             let frame = egui::Frame::new().fill(colors().panel).stroke(Stroke::new(1.0, colors().line)).corner_radius(12.0).inner_margin(10.0);
             frame.show(ui, |ui| {
                 ui.horizontal_centered(|ui| {

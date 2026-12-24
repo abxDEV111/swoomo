@@ -3,7 +3,7 @@
 use crate::engine::{free_name, lock};
 use crate::icons::{Icon, icon};
 use crate::theme::{button, colors, dim, heading, primary, segments, sheet, title};
-use crate::words::editor as w;
+use crate::words::{editor as w, numbers, why};
 use eframe::egui::{self, RichText, ScrollArea, Sense, Ui, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -57,11 +57,8 @@ impl Drop for Export {
 }
 
 pub fn size_text(bytes: u64) -> String {
-    match bytes as f64 / 1e6 {
-        mb if mb >= 1000.0 => format!("{:.1} GB", mb / 1000.0),
-        mb if mb >= 10.0 => format!("{mb:.0} MB"),
-        mb => format!("{mb:.1} MB"),
-    }
+    let (n, b) = (numbers(), bytes as f64);
+    if b >= 1e9 { n.gigabytes(b, 1) } else { n.megabytes(b, usize::from(b < 1e7)) }
 }
 
 pub fn time_text(seconds: f64) -> String {
@@ -110,7 +107,7 @@ impl Export {
             match estimate(&movie, &edit, &settings, &|| !cancel.load(Relaxed)) {
                 Ok(Some(e)) => *lock(&result) = Some(Ok(e)),
                 Ok(None) => {}
-                Err(e) => *lock(&result) = Some(Err(format!("{e:#}"))),
+                Err(e) => *lock(&result) = Some(Err(why(&e))),
             }
             ctx.request_repaint();
         });
@@ -127,11 +124,11 @@ impl Export {
                 p.store((v * 10_000.0) as u32, Relaxed);
                 !c.load(Relaxed)
             });
-            let _ = tx.send(r.map(|()| out).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(r.map(|()| out).map_err(|e| why(&e)));
         });
         self.stage = match started {
             Ok(_) => Stage::Working(Running { progress, cancel, result, since: Instant::now() }),
-            Err(e) => Stage::Failed(e.to_string()),
+            Err(e) => Stage::Failed(why(&e.into())),
         };
     }
 
@@ -184,11 +181,11 @@ impl Export {
         title(ui, w().export);
         let before = self.settings;
         heading(ui, w().lines);
-        segments(ui, &mut self.settings.lines, &[(Some(720), "720p"), (Some(1080), "1080p"), (Some(2160), "4K"), (None, w().original)]);
+        segments(ui, &mut self.settings.lines, &[(Some(720), "720p"), (Some(1080), "1080p"), (Some(2160), "4K"), (None, w().original_size)]);
         heading(ui, w().fps);
         segments(ui, &mut self.settings.fps, &[(24, "24"), (30, "30"), (60, "60")]);
         heading(ui, w().quality);
-        segments(ui, &mut self.settings.quality, &[(Quality::High, w().high), (Quality::Medium, w().medium), (Quality::Small, w().small_file)]);
+        segments(ui, &mut self.settings.quality, &[(Quality::High, w().high), (Quality::Medium, w().quality_medium), (Quality::Small, w().small_file)]);
         if self.settings != before {
             self.stop_guess();
             self.changed = Some(Instant::now());
@@ -210,7 +207,7 @@ impl Export {
             ui.label(dim(format!("{width} × {height}")));
             match known {
                 Some(Ok(e)) => drop(ui.label((w().about)(&size_text(e.bytes), &time_text(e.seconds)))),
-                Some(Err(why)) => drop(ui.label(RichText::new(why).color(colors().red))),
+                Some(Err(why)) => drop(ui.add(egui::Label::new(RichText::new(why).color(colors().red)).wrap())),
                 None => {
                     ui.add(egui::Spinner::new().size(12.0).color(colors().dim));
                     ui.label(dim(w().measuring));
@@ -223,7 +220,7 @@ impl Export {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                 icon(ui.painter(), Icon::EyeOff, r.center(), 16.0, colors().yellow);
-                ui.add(egui::Label::new(RichText::new(say(&crate::words::list(hidden, w().and))).size(12.0).color(colors().yellow)).wrap());
+                ui.add(egui::Label::new(RichText::new(say(&numbers().list(hidden))).size(12.0).color(colors().yellow)).wrap());
             });
         }
         for m in &self.missing {
@@ -253,7 +250,7 @@ impl Export {
         // Beside the line: on its orange, no colour is easy to read.
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_sized([36.0, 20.0], egui::Label::new(dim(format!("{:.0}%", part * 100.0))));
+                ui.add_sized([40.0, 20.0], egui::Label::new(dim(numbers().percent(part))));
                 ui.add(egui::ProgressBar::new(part).desired_height(8.0).fill(colors().accent));
             });
         });
@@ -277,7 +274,8 @@ impl Export {
         });
         let size = std::fs::metadata(&path).map_or(String::new(), |m| format!(" ({})", size_text(m.len())));
         ui.add(egui::Label::new(dim(format!("{}{size}", path.display()))).wrap());
-        ui.horizontal(|ui| {
+        // Three buttons can need two lines in some languages.
+        ui.horizontal_wrapped(|ui| {
             if primary(ui, w().play_video).clicked() {
                 let _ = crate::desktop::open(&path);
             }

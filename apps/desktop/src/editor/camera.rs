@@ -1,7 +1,7 @@
 //! L5, L6. The camera in the editor: its views, its settings, and moving the
 //! small box with the mouse.
 
-use crate::theme::{PERCENT, Unit, button, colors, dim, fitted, heading, named, pulled, segments, slider, switch};
+use crate::theme::{MILLISECONDS, PERCENT, Unit, button, colors, dim, fitted, heading, named, pulled, segments, slider, switch};
 use crate::words::editor as w;
 use eframe::egui::{self, Color32, CursorIcon, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use swoomo_export::{Movie, SmallBox};
@@ -58,7 +58,7 @@ fn buttons(ui: &mut Ui, now: View) -> Option<View> {
             }
             let color = if on { colors().text } else { colors().dim };
             pictogram(p, r.center() - vec2(0.0, 7.0), view, color);
-            let name = fitted(ui, name, &[11.0, 10.5, 10.0, 9.5], color, width - 4.0);
+            let name = fitted(ui, name, &[11.0, 10.5, 10.0, 9.5].map(egui::FontId::proportional), color, width - 4.0);
             p.galley(pos2(r.center().x - name.size().x / 2.0, r.bottom() - 11.0 - name.size().y / 2.0), name, color);
             named(&b, hint, Some(on));
             if b.on_hover_text(hint).clicked() {
@@ -119,7 +119,7 @@ pub fn whole(ui: &mut Ui, look: &mut CameraLook) {
     switch(ui, &mut look.mirror, w().mirror);
     let mut delay = look.delay as f32;
     let most = CameraLook::MOST_DELAY as f32;
-    slider(ui, w().delay, &mut delay, -most..=most, Unit { by: 1.0, digits: 0, sign: " ms", zero: Some(w().off) }, None);
+    slider(ui, w().delay, &mut delay, -most..=most, Unit { zero: Some(w().off), ..MILLISECONDS }, None);
     if delay != look.delay as f32 {
         look.delay = (delay / 10.0).round() as i32 * 10;
     }

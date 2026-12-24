@@ -6,7 +6,7 @@ use super::item::{self, Items};
 use super::note;
 use super::chosen::{Chosen, Thing};
 use super::panel::{Ask, Panel, body, thing_head};
-use super::timeline::{clock, length};
+use super::timeline::{clock, length, times};
 use super::title;
 use super::zoom::{self, Zooms};
 use crate::icons::Icon;
@@ -170,7 +170,8 @@ fn speed(ui: &mut Ui, cuts: &mut Cuts, which: &[usize]) {
     // If they differ, no button is lit.
     let now = same.then_some(first);
     let mut to = now;
-    segments(ui, &mut to, &[(Some(0.5), "0.5×"), (Some(1.0), "1×"), (Some(1.5), "1.5×"), (Some(2.0), "2×"), (Some(4.0), "4×"), (Some(8.0), "8×")]);
+    let all = [0.5, 1.0, 1.5, 2.0, 4.0, 8.0].map(|v| (Some(v), times(v)));
+    segments(ui, &mut to, &all.each_ref().map(|(v, name)| (*v, name.as_str())));
     let mut pulled = first;
     slider(ui, w().speed, &mut pulled, SPEEDS, Unit { digits: 2, ..TIMES }, (!same).then_some(w().mixed));
     if pulled != first {

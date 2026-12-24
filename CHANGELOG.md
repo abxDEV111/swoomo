@@ -10,6 +10,20 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.13.0 (24 December 2026)
+
+### New
+
+- Six languages: English, German, French, Italian, Russian and Simplified Chinese. Swoomo starts in the language of the computer, and Settings › General has a list to choose another one. All open windows change at once.
+
+### Changed
+
+- Messages, buttons and hints that are too long for one line take a second one, or get smaller letters.
+
+### Fixed
+
+- A recording that could not be recovered is no longer called recovered.
+
 ## 0.12.0 (24 December 2026)
 
 ### New

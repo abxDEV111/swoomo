@@ -5,7 +5,7 @@ use crate::engine::lock;
 use crate::icons::Icon;
 use crate::settings_window::{Folders, waiting};
 use crate::theme::{button, colors, dim, entry, medium, sheet, small_button, title};
-use crate::words::editor as w;
+use crate::words::{editor as w, why};
 use eframe::egui::{self, Label, RichText, ScrollArea};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,7 +42,7 @@ fn ask(movie: &Arc<Movie>, ctx: &egui::Context, path: Option<PathBuf>) -> Stage 
         let _ = tx.send(match chosen {
             None => Answer::NoWindow,
             Some(None) => Answer::Cancelled,
-            Some(Some(p)) => movie.notes().add_picture(&p).map_or_else(|e| Answer::Failed(format!("{e:#}")), Answer::Added),
+            Some(Some(p)) => movie.notes().add_picture(&p).map_or_else(|e| Answer::Failed(why(&e)), Answer::Added),
         });
         ctx.request_repaint();
     });

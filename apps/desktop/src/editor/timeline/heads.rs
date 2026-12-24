@@ -16,10 +16,15 @@ const BUTTON: f32 = 24.0;
 const NAME: f32 = 36.0;
 const RIGHT: f32 = 6.0;
 
-/// Wide enough for the longest name, within reason.
-pub fn width(ui: &Ui, lanes: &[Lane]) -> f32 {
-    let name = |l: &Lane| ui.painter().layout_no_wrap(l.name().into(), medium(12.0), colors().text).size().x;
-    (NAME + lanes.iter().map(name).fold(0.0, f32::max) + 6.0 + 2.0 * BUTTON + RIGHT).clamp(180.0, 230.0)
+/// The switch for the automatic zooms, without its name.
+const SWITCH: f32 = 27.0;
+
+/// Wide enough for the longest name, within reason. The row for zooms has a switch
+/// too, if there are automatic ones.
+pub fn width(ui: &Ui, lanes: &[Lane], automatic: bool) -> f32 {
+    let wide = |text: &str, size: f32| ui.painter().layout_no_wrap(text.into(), medium(size), colors().text).size().x;
+    let row = |l: &Lane| wide(l.name(), 12.0) + if *l == Lane::Zoom && automatic { 6.0 + wide(w().auto, 11.0) + 7.0 + SWITCH } else { 0.0 };
+    (NAME + lanes.iter().map(row).fold(0.0, f32::max) + 6.0 + 2.0 * BUTTON + RIGHT).clamp(180.0, 230.0)
 }
 
 pub fn show(ui: &mut Ui, g: &Given, placed: &[(Lane, Rect)], strip: &mut Lane) -> Option<Act> {
@@ -113,7 +118,7 @@ fn wide(ui: &mut Ui, g: &Given, lane: Lane, r: Rect, strip: &mut Lane) -> Option
         act = Some(Act::Row(lane, Row { hidden: !row.hidden, ..row }));
     }
     if lane == Lane::Zoom && g.automatic {
-        let body = Rect::from_center_size(pos2(right - 15.0, r.center().y), vec2(24.0, 14.0));
+        let body = Rect::from_center_size(pos2(right - SWITCH + 12.0, r.center().y), vec2(24.0, 14.0));
         let on = g.zooms.auto;
         let text = ui.painter().layout_no_wrap(w().auto.into(), medium(11.0), colors().dim);
         let b = toggle_at(ui, body.expand2(vec2(3.0, 5.0)).union(Rect::from_min_size(pos2(body.left() - 6.0 - text.size().x, body.top()), text.size())), body, id("auto"), on, !row.locked, w().auto);

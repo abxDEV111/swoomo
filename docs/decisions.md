@@ -626,6 +626,21 @@ Found on the way, and older than this step:
 
 Commands: `scripts/test-bar.sh x11-settings gnome-settings`, `scripts/test-editor.sh x11-several gnome-several`, and the tests with `r16_`, `u1_the_gear`, `u7_` and `e22_` in their names.
 
+## Phase 3, step 8 of 11: languages
+
+English, German, French, Italian, Russian and Simplified Chinese (U5), in the editor, the bar, the settings, the menu in the top bar, notifications and the entry in the desktop's list of programs. The command line, names of files and the change log stay English.
+
+- **Every language is a file with the same table of texts** (`apps/desktop/src/words/`). Nothing builds while one text is missing in one language. A text with something in it is a function, so each language puts the words in its own order and counts in its own way: Russian has three forms.
+- **Reasons come in English from the recorder and the export**, and are translated where they are shown. A test reads the sources and fails when a new message has no translation. What only a programmer can use stays English, and is on a list.
+- **Swoomo follows the language of the computer** (`LC_ALL`, `LC_MESSAGES`, `LANG`, then the list in `LANGUAGE`), or the one chosen in the settings. All windows notice a change of the settings and speak the new language at once. Traditional Chinese gets English, not simplified characters.
+- **Inter has no Chinese letters**, so the packages have Noto Sans SC (OFL-1.1) with only the letters of our own texts: 560 letters, 241 kB instead of 17 MB. A test fails if one is missing, and `scripts/chinese-font.py` puts it in. Names of files and own texts use the fonts of the computer.
+- **The bar is measured, not guessed.** In English it is as wide as before (1032, 632 and 430); in German it is 1128, 656 and 492.
+- **Test: every state in every language.** `scripts/test-languages.py` goes through about 47 states of the editor and 22 of the bar. The app itself writes down each text that is cut off, ends with dots, is wider than its button or lies on another one, and the script also finds what stayed English. The first runs found eleven texts that were cut, and two places that kept the old language: what works on the welcome page, and the dates of old recordings.
+- **Checks of 0.13.0** (24 December 2026): nothing is cut off at 1024×600 in any language and both themes, nor in the four other sizes. `scripts/check.sh x11`: 269 tests passed. `scripts/test-bar.sh`: 231 checks. `scripts/test-editor.sh`: 713 checks. The packages install and start on CentOS 7, Ubuntu 16.04 and 18.04, and Debian 10.
+- **Typographic rules are a test as well**: French spaces before : ; ! and ?, the right quotation marks, and full-width signs in Chinese.
+- **The shortcuts in GNOME's settings keep the names they got when they were added.** Changing them would mean changing the owner's settings without a question.
+- **The translations were not read by native speakers yet.** That should happen before the public version.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

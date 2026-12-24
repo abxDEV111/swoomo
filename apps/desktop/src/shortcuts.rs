@@ -5,7 +5,7 @@
 //! has none, so the app offers to add a shortcut to GNOME's own settings.
 
 use crate::engine::{Do, Handle, on_x11};
-use crate::words::settings as w;
+use crate::words::{numbers, settings as w, why};
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
@@ -161,10 +161,10 @@ impl Shortcuts {
         let stop = Arc::new(AtomicBool::new(false));
         let keys = Keys::parse(toggle).and_then(|t| Ok((t, Keys::parse(pause)?)));
         let (way, grab) = match keys {
-            Err(e) => (Way::Failed(format!("{e:#}")), None),
+            Err(e) => (Way::Failed(why(&e)), None),
             Ok((t, p)) if on_x11() => match grab(me.clone(), t, p, stop.clone()) {
                 Ok(thread) => (Way::Working, Some(thread)),
-                Err(e) => (Way::Failed(format!("{e:#}")), None),
+                Err(e) => (Way::Failed(why(&e)), None),
             },
             Ok((t, p)) if portal(me.clone(), t, p, stop.clone()) => (Way::Working, None),
             Ok(_) => (without_portal(), None),
@@ -209,12 +209,12 @@ fn grab(me: Handle, toggle: Keys, pause: Keys, stop: Arc<AtomicBool>) -> anyhow:
     let code = |k: Keys| map.keysyms.chunks(per).position(|s| s.contains(&k.keysym())).map(|i| low + i as u8);
     let mut wanted = vec![];
     for (keys, action) in [(toggle, Do::Toggle), (pause, Do::TogglePause)] {
-        let code = code(keys).with_context(|| (w().not_on_keyboard)(&keys.to_string()))?;
+        let code = code(keys).with_context(|| (w().not_on_keyboard)(&numbers().keys(&keys.to_string())))?;
         // Caps Lock and Num Lock count as modifiers, but should not matter.
         for lock in [0, u16::from(ModMask::LOCK), u16::from(ModMask::M2), u16::from(ModMask::LOCK | ModMask::M2)] {
             let mask = ModMask::from(keys.mask() | lock);
             let taken = conn.grab_key(true, root, mask, code, GrabMode::ASYNC, GrabMode::ASYNC)?.check();
-            ensure!(taken.is_ok(), (w().taken)(&keys.to_string()));
+            ensure!(taken.is_ok(), (w().taken)(&numbers().keys(&keys.to_string())));
         }
         wanted.push((code, keys.mask(), action));
     }

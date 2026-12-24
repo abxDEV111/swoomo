@@ -2,16 +2,36 @@
 Type=Application
 Name=Swoomo
 GenericName=Screen Recorder
+GenericName[de]=Bildschirmrekorder
+GenericName[fr]=Enregistreur d’écran
+GenericName[it]=Registratore dello schermo
+GenericName[ru]=Запись экрана
+GenericName[zh_CN]=屏幕录制工具
 Comment=Record your screen, a window or an area
+Comment[de]=Den Bildschirm, ein Fenster oder einen Bereich aufnehmen
+Comment[fr]=Enregistrer l’écran, une fenêtre ou une zone
+Comment[it]=Registra lo schermo, una finestra o un’area
+Comment[ru]=Запись экрана, окна или области
+Comment[zh_CN]=录制屏幕、窗口或区域
 Exec=swoomo-app
 Icon=swoomo
 Terminal=false
 Categories=AudioVideo;Video;Recorder;
 Keywords=screen;record;capture;screencast;video;zoom;
+Keywords[de]=Bildschirm;aufnehmen;aufzeichnen;Aufnahme;Bildschirmvideo;Video;Zoom;screen;record;
+Keywords[fr]=écran;enregistrer;enregistrement;capture;vidéo;zoom;screen;record;
+Keywords[it]=schermo;registrare;registrazione;cattura;video;zoom;screen;record;
+Keywords[ru]=экран;записать;запись;захват;скринкаст;видео;зум;screen;record;
+Keywords[zh_CN]=屏幕;录制;录屏;录像;视频;缩放;screen;record;
 StartupNotify=true
 StartupWMClass=swoomo
 Actions=record;
 
 [Desktop Action record]
 Name=Start or Stop Recording
+Name[de]=Aufnahme starten oder stoppen
+Name[fr]=Démarrer ou arrêter l’enregistrement
+Name[it]=Avvia o ferma la registrazione
+Name[ru]=Начать или остановить запись
+Name[zh_CN]=开始或停止录制
 Exec=swoomo-app --record

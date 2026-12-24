@@ -286,6 +286,8 @@ fn sources() -> anyhow::Result<()> {
 }
 
 fn recover(path: Option<PathBuf>) -> anyhow::Result<()> {
+    // For one recording, the app has to know whether that worked.
+    let only_one = path.as_ref().is_some_and(|p| Project::open(p).is_ok());
     let places = path.map_or_else(recordings_folders, |p| vec![p]);
     ensure!(!places.is_empty(), "HOME is not set");
     let mut found = vec![];
@@ -305,6 +307,7 @@ fn recover(path: Option<PathBuf>) -> anyhow::Result<()> {
         }
         match swoomo_recorder::recover(&p) {
             Ok(ns) => println!("recovered {:.1} s: {}", ns as f64 / 1e9, p.dir().display()),
+            Err(e) if only_one => return Err(e),
             Err(e) => println!("not recovered, {e:#}: {}", p.dir().display()),
         }
     }

@@ -77,6 +77,7 @@ fn main() -> std::process::ExitCode {
             return 2.into();
         }
     };
+    words::follow(settings::Settings::load().language);
     desktop::follow_scheme(theme::repaint);
     if let Some(p) = a.edit {
         return start(|gl| edit(&p, gl));

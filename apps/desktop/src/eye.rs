@@ -2,9 +2,9 @@
 //! the recording begins, or it would be in the video.
 
 use crate::app::App;
-use crate::engine::{Shared, lock};
+use crate::engine::{Shared, lock, sentence};
 use crate::theme::colors;
-use crate::words::bar as w;
+use crate::words::{bar as w, why};
 use anyhow::ensure;
 use eframe::egui::{self, Color32, ColorImage, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
 use std::sync::{Arc, Mutex, Weak};
@@ -112,7 +112,7 @@ impl Watcher {
                     match end {
                         Ok(()) => self.show(Sight::Waiting),
                         Err(e) => {
-                            self.show(Sight::Blind(format!("{e:#}")));
+                            self.show(Sight::Blind(why(&e)));
                             std::thread::sleep(Duration::from_secs(2));
                         }
                     }
@@ -209,11 +209,7 @@ fn face(ui: &mut Ui, r: Rect, eye: &mut Eye, composited: bool) -> bool {
         p.galley(r.center() - g.size() / 2.0, g, color);
     };
     match (&look.sight, &eye.picture) {
-        (Sight::Blind(why), _) => {
-            let mut c = why.chars();
-            let first: String = c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect();
-            text(&format!("{first}."), colors().text);
-        }
+        (Sight::Blind(why), _) => text(&sentence(why), colors().text),
         (Sight::Shown | Sight::New(_), Some(t)) => {
             // Fills the frame, and left stays left, as in a mirror.
             let size = t.resolution_vec2();

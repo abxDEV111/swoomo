@@ -5,9 +5,9 @@
 use crate::desktop::{Notifier, this_app};
 use crate::settings::{self, Settings, Source};
 use crate::settings_window::place_name;
-use crate::shortcuts::{Shortcuts, Taken};
+use crate::shortcuts::{Shortcuts, Taken, Way};
 use crate::tray::Tray;
-use crate::words::bar as w;
+use crate::words::{self, bar as w, numbers, reason, why};
 use anyhow::{Context, bail};
 use eframe::egui::{self, ViewportCommand, ViewportId};
 use serde_json::Value;
@@ -171,6 +171,8 @@ struct Engine {
     shortcuts: Option<Shortcuts>,
     /// When to take them back.
     free_until: Option<Instant>,
+    /// U5. The one of the menu in the top bar.
+    language: usize,
     quit: bool,
 }
 
@@ -202,6 +204,7 @@ pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
         notifier: None,
         shortcuts: None,
         free_until: None,
+        language: words::number(),
         quit: false,
     };
     let spawned = std::thread::Builder::new().name("engine".into()).spawn(move || {
@@ -230,7 +233,7 @@ pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
         e.run(&rx);
     });
     if let Err(e) = spawned {
-        me.fail(&(w().cannot_start)(&e.to_string()));
+        me.fail(&(w().cannot_start)(&why(&e.into())));
     }
     me
 }
@@ -242,6 +245,7 @@ fn follow_settings(ctx: egui::Context, me: Handle) {
             // Read again under the lock: this window may just be changing them.
             let mut now = lock(&me.settings);
             *now = Settings::load();
+            words::follow(now.language);
         }
         me.ask(Do::Settings);
         ctx.request_repaint();
@@ -456,8 +460,14 @@ impl Engine {
                 Ok(())
             }
             (Do::Settings, _) => {
+                let new = std::mem::replace(&mut self.language, words::number()) != self.language;
+                if new {
+                    self.tell();
+                }
                 let (toggle, pause) = self.wanted_keys();
-                if lock(&self.me.keys).as_ref().is_some_and(|k| (&k.toggle, &k.pause) != (&toggle, &pause)) {
+                // What went wrong with them was said in the other language.
+                let old = |k: &Taken| (&k.toggle, &k.pause) != (&toggle, &pause) || new && matches!(k.way, Way::Failed(_));
+                if lock(&self.me.keys).as_ref().is_some_and(old) {
                     self.take_keys();
                 }
                 Ok(())
@@ -475,7 +485,7 @@ impl Engine {
             _ => Ok(()),
         };
         if let Err(e) = result {
-            self.fail(&format!("{e:#}"));
+            self.fail(&why(&e));
         }
     }
 
@@ -649,7 +659,7 @@ impl Engine {
         }
         match send(Who::Recorder, "begin") {
             Ok(_) => self.stage(Stage::Recording { paused: false }),
-            Err(e) => self.fail(&format!("{e:#}")),
+            Err(e) => self.fail(&why(&e)),
         }
     }
 
@@ -676,7 +686,7 @@ impl Engine {
             // Killed or crashed, without a last word.
             if project.join("recording.json").is_file() {
                 if let Err(e) = self.recover(&project) {
-                    self.fail(&(w().recorder_gone_why)(&format!("{e:#}")));
+                    self.fail(&(w().recorder_gone_why)(&why(&e)));
                 }
             } else {
                 self.stage(Stage::Ready);
@@ -684,13 +694,13 @@ impl Engine {
             }
             return;
         };
-        let why = match r.ended.as_str() {
-            "source_gone" => Some(w().window_closed),
-            "disk_full" => Some(w().disk_full),
-            "failed" => r.error.as_deref(),
+        let end = match r.ended.as_str() {
+            "source_gone" => Some(w().window_closed.into()),
+            "disk_full" => Some(w().disk_full.into()),
+            "failed" => r.error.as_deref().map(reason),
             _ => None,
         };
-        let all: Vec<String> = why.into_iter().map(sentence).chain(r.warnings.iter().map(|w| short(w))).collect();
+        let all: Vec<String> = end.iter().map(|e| sentence(e)).chain(r.warnings.iter().map(|w| short(w))).collect();
         let note = Some(all.join("\n")).filter(|n| !n.is_empty());
         match r.ended.as_str() {
             "discarded" | "cancelled" => {}
@@ -725,7 +735,7 @@ impl Engine {
     /// Everything went well: the editor takes over, and the bar makes room.
     fn edit(&mut self, project: PathBuf, seconds: f64) {
         if let Err(e) = crate::editor::open(&project) {
-            return self.done(project, seconds, Some(format!("{e:#}")));
+            return self.done(project, seconds, Some(why(&e)));
         }
         {
             let mut v = self.view();
@@ -793,7 +803,8 @@ impl Engine {
     fn recover(&mut self, project: &Path) -> anyhow::Result<()> {
         let o = Command::new(program("swoomo")).arg("recover").arg(project).output().context(w().no_recovery)?;
         if !o.status.success() {
-            bail!((w().not_recovered)(String::from_utf8_lossy(&o.stderr).trim()));
+            let said = String::from_utf8_lossy(&o.stderr);
+            bail!((w().not_recovered)(&reason(said.trim().trim_start_matches("swoomo: "))));
         }
         self.view().unfinished.retain(|p| p != project);
         self.prepare(project);
@@ -815,7 +826,7 @@ impl Engine {
                 p.store((v * 1000.0) as u32, Relaxed);
                 !c.load(Relaxed)
             });
-            let _ = tx.send(r.map(|()| out).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(r.map(|()| out).map_err(|e| why(&e)));
         })?;
         self.export = Some(Export { progress, cancel, result });
         self.mp4(Mp4::Working(0.0));
@@ -851,29 +862,24 @@ impl Drop for Engine {
     }
 }
 
-/// Error messages are written to follow other words, so they start small. The
-/// numbers of the system's errors help nobody, and "~" is easier to read than
-/// the path of the home folder.
-fn sentence(s: &str) -> String {
+/// Error messages are written to follow other words, so they start small. And "~"
+/// is easier to read than the path of the home folder.
+pub fn sentence(s: &str) -> String {
     let mut c = s.chars();
     let mut out: String = c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect();
-    while let Some(a) = out.find(" (os error ") {
-        let end = out[a..].find(')').map_or(out.len(), |n| a + n + 1);
-        out.replace_range(a..end, "");
-    }
     if let Some(home) = std::env::var("HOME").ok().filter(|h| h.len() > 1) {
         out = out.replace(&home, "~");
     }
-    if !out.ends_with(['.', '!', '?', ')']) {
-        out.push('.');
+    if !out.ends_with(['.', '!', '?', ')', '。', '！', '？', '）']) {
+        out += numbers().full_stop;
     }
     out
 }
 
 /// What happened and why, but not what lies behind that: there is room for one
-/// line.
+/// line. The recorder says it in English.
 fn short(s: &str) -> String {
-    sentence(s.match_indices(": ").nth(1).map_or(s, |(n, _)| &s[..n]))
+    sentence(&reason(s.match_indices(": ").nth(1).map_or(s, |(n, _)| &s[..n])))
 }
 
 /// Removes a recording for good. Refuses anything that is not a project.
@@ -958,8 +964,9 @@ mod tests {
     fn errors_read_as_sentences() {
         assert_eq!(sentence("cannot reach the sound server"), "Cannot reach the sound server.");
         assert_eq!(sentence("Choose a window first."), "Choose a window first.");
-        assert_eq!(sentence("éteint (os error 13)"), "Éteint.");
-        assert_eq!(sentence("no (os error 2): why"), "No: why.");
+        assert_eq!(sentence("éteint"), "Éteint.");
+        assert_eq!(sentence("没有权限"), "没有权限.");
+        assert_eq!(sentence("无法打开（错误 5）"), "无法打开（错误 5）");
         let home = std::env::var("HOME").unwrap();
         assert_eq!(sentence(&format!("cannot open {home}/a.b")), "Cannot open ~/a.b.");
         assert_eq!(short("recording without microphone: no sound server found: refused (os error 111)"), "Recording without microphone: no sound server found.");

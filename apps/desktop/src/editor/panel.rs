@@ -5,7 +5,7 @@ use super::camera;
 use super::rail::Group;
 use super::timeline::{Lane, clock};
 use crate::icons::{Icon, icon};
-use crate::theme::{PERCENT, PIXELS, SECONDS, TIMES, Unit, button, colors, cut_off, dim, gradient, heading, named, segments, slider, small_button, strong, switch, toggle};
+use crate::theme::{PERCENT, PIXELS, SECONDS, TIMES, Unit, button, colors, cut_off, dim, fitted, gradient, heading, named, segments, slider, small_button, strong, switch, toggle};
 use crate::words::editor as w;
 use eframe::egui::{self, Align, Color32, ColorImage, FontId, Layout, Margin, Popup, PopupCloseBehavior, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, color_picker, pos2, vec2};
 use std::fmt::Debug;
@@ -102,14 +102,14 @@ pub(super) fn head(ui: &mut Ui, begin: impl FnOnce(&mut Ui), end: impl FnOnce(&m
 /// it does.
 pub(super) fn thing_head(ui: &mut Ui, i: Icon, color: Color32, name: &str, bin: Option<&str>, can: bool) -> Option<Ask> {
     let (mut back, mut gone) = (false, false);
-    let room = ui.available_width() - 120.0;
+    let room = ui.available_width() - if bin.is_some() { 122.0 } else { 84.0 };
     head(ui, |ui| {
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.x = 6.0;
         back = small_button(ui, Icon::Back, w().back, 28.0, 18.0).clicked();
         let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         icon(ui.painter(), i, r.center(), 18.0, color);
-        let g = cut_off(ui, name, strong(14.0), colors().text, room);
+        let g = fitted(ui, name, &[14.0, 13.0, 12.0].map(strong), colors().text, room);
         ui.add_space(2.0);
         ui.label(g);
     }, |ui| {

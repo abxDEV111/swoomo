@@ -12,7 +12,7 @@ use crate::settings::{Settings, Source};
 use crate::settings_window::{Page, SettingsWindow};
 use crate::theme::{self, colors};
 use crate::wayland::Region;
-use crate::words::bar as w;
+use crate::words::{self, bar as w, numbers, why};
 use eframe::egui::{self, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -344,7 +344,7 @@ impl App {
     pub fn change(&self, f: impl FnOnce(&mut Settings)) {
         let saved = lock(&self.me.settings).change(f);
         if let Err(e) = saved {
-            self.me.fail(&(w().not_saved)(&format!("{e:#}")));
+            self.me.fail(&(w().not_saved)(&why(&e)));
         }
     }
 
@@ -426,8 +426,14 @@ impl eframe::App for App {
 
     /// Also runs while the window is minimised.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        let wish = lock(&self.me.settings).theme;
-        theme::follow(ctx, wish);
+        let (theme, language) = {
+            let s = lock(&self.me.settings);
+            (s.theme, s.language)
+        };
+        theme::follow(ctx, theme);
+        if words::follow(language) {
+            ctx.request_repaint();
+        }
         let v = lock(&self.me.view).clone();
         self.away = v.away.is_some() || ctx.input(|i| i.viewport().minimized == Some(true));
         // The meters go on until the recorder listens itself. When nobody does,
@@ -669,7 +675,7 @@ impl App {
             Source::Screen if self.monitors.len() > 1 => self.monitors.iter().find(|m| s.monitor.as_ref().map_or(m.primary, |n| *n == m.name)).map(|m| m.name.clone()),
             Source::Screen => None,
         };
-        let keys = self.shortcut_works().then_some(s.toggle_key.as_str());
+        let keys = self.shortcut_works().then(|| numbers().keys(&s.toggle_key));
         let b = Bar {
             narrow: self.narrow,
             source: s.source,
@@ -679,7 +685,7 @@ impl App {
             camera: s.camera,
             countdown: s.countdown,
             open: self.panel,
-            keys,
+            keys: keys.as_deref(),
         };
         bar::bar(ui, r, &b)
     }
@@ -702,7 +708,7 @@ impl App {
     fn how_to_stop(&self, hidden: bool) -> String {
         match (hidden, self.shortcut_works()) {
             (false, _) => w().press_stop.into(),
-            (true, true) => (w().hides_keys)(&lock(&self.me.settings).toggle_key),
+            (true, true) => (w().hides_keys)(&numbers().keys(&lock(&self.me.settings).toggle_key)),
             (true, false) => w().hides.into(),
         }
     }
@@ -877,7 +883,7 @@ impl App {
                         match result.unwrap_or_else(|_| Err(anyhow::anyhow!(w().no_picture))) {
                             Ok(seen) => self.show_stills(aim, seen, ctx),
                             Err(e) if e.is::<NotChosen>() => {}
-                            Err(e) => self.me.fail(&format!("{e:#}")),
+                            Err(e) => self.me.fail(&why(&e)),
                         }
                     }
                 },

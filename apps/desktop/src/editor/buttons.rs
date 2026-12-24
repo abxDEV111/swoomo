@@ -7,7 +7,7 @@ use super::tools::{PICTURE, SECOND};
 use crate::icons::{Icon, icon};
 use crate::logo;
 use crate::theme::{TOOL_SPARE, button, colors, cut_off, digits, dim, divider, entry, focus_ring, icon_button, medium, named, primary, rail, repeats, small_button, strong, tool};
-use crate::words::editor as w;
+use crate::words::{editor as w, numbers, why};
 use eframe::egui::{self, Align, Layout, Popup, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use std::time::Duration;
 use swoomo_motion::LEAD;
@@ -123,15 +123,21 @@ fn name(ui: &mut Ui, text: &str, room: f32, menu: bool) -> Response {
 /// E21. The width of the bar in a narrow window.
 const SMALL_BAR: f32 = 64.0;
 
+/// How much room `progress` needs with its name. As much as with the longest
+/// number, so that nothing moves.
+fn progress_width(p: &egui::Painter) -> f32 {
+    let wide = |t: &str| p.layout_no_wrap(t.into(), egui::FontId::proportional(11.5), colors().dim).size().x;
+    wide(w().copying) + 12.0 + wide(&numbers().percent(1.0))
+}
+
 /// E21. How far the small copy is. Nobody has to wait for it, so it only takes a
 /// place in the row at the top.
 fn progress(ui: &mut Ui, done: f32, names: bool) {
     let p = ui.painter().clone();
     let text = |t: String| p.layout_no_wrap(t, egui::FontId::proportional(11.5), colors().dim);
     let name = text(if names { w().copying.into() } else { String::new() });
-    let number = text((w().percent)((done * 100.0) as u32));
-    // As wide as with the longest number, so that nothing moves.
-    let width = if names { name.size().x + 12.0 + text((w().percent)(100)).size().x } else { SMALL_BAR };
+    let number = text(numbers().percent((done * 100.0).floor() / 100.0));
+    let width = if names { progress_width(&p) } else { SMALL_BAR };
     let (all, r) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
     r.widget_info(|| egui::WidgetInfo { value: Some(f64::from(done)), ..egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, w().copying) });
     p.galley(all.min, name, colors().dim);
@@ -148,7 +154,7 @@ impl Editor {
         match crate::desktop::this_app().spawn() {
             // Not waiting for it leaves a trace in the process list.
             Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
-            Err(e) => self.message = Some(Message::error((w().not_opened)(&e.to_string()))),
+            Err(e) => self.message = Some(Message::error((w().not_opened)(&why(&e.into())))),
         }
     }
 
@@ -157,7 +163,7 @@ impl Editor {
         if entry(ui, Icon::Folder, w().show_in_folder, colors().text).clicked()
             && let Some(Err(e)) = self.project.dir().parent().map(crate::desktop::open)
         {
-            self.message = Some(Message::error(format!("{e:#}")));
+            self.message = Some(Message::error(why(&e)));
         }
         if entry(ui, Icon::Bin, w().delete_recording, colors().red).clicked() {
             self.deleting = true;
@@ -232,7 +238,11 @@ impl Editor {
                         });
                         return;
                     }
-                    let b = name(ui, &text, (ui.available_width() - TWO - if copying.is_some() { 320.0 } else { 130.0 }).min(420.0), true);
+                    // The name must leave room for the words behind it.
+                    let wide = |t: &str| ui.painter().layout_no_wrap(t.into(), egui::FontId::proportional(12.0), colors().dim).size().x;
+                    let state = (45.0 + wide(w().saved).max(wide(w().saving))).max(130.0);
+                    let copy = if copying.is_some() { progress_width(ui.painter()) + 32.0 } else { 0.0 };
+                    let b = name(ui, &text, (ui.available_width() - TWO - state - copy).min(420.0), true);
                     Popup::menu(&b).gap(6.0).show(|ui| {
                         ui.set_min_width(220.0);
                         ui.spacing_mut().item_spacing.y = 2.0;

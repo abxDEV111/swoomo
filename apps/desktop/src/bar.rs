@@ -3,9 +3,10 @@
 
 use crate::settings::Source;
 use crate::icons::{Icon, icon};
-use crate::theme::{colors, focus_ring, named, strong};
-use crate::words::bar as w;
+use crate::theme::{colors, cut_off, focus_ring, measured, named, strong};
+use crate::words::{self, Words, bar as w};
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use std::sync::OnceLock;
 
 pub const HEIGHT: f32 = 52.0;
 /// See-through room around the bar, for its shadow.
@@ -24,13 +25,87 @@ pub enum Form {
     Small,
 }
 
+/// U5. How wide the parts with words are. The approved look is made for English.
+/// Where another language has longer words, their parts grow, and the bar too.
+struct Widths {
+    sources: [f32; 3],
+    microphone: f32,
+    camera: f32,
+    sound: f32,
+    /// With names, and with icons alone.
+    countdown: [f32; 2],
+    record: [f32; 2],
+    cancel: f32,
+    keep: f32,
+    delete: f32,
+    stop: f32,
+    /// The whole small bar.
+    small: f32,
+}
+
+/// What one of three choices needs around its name.
+const AROUND: f32 = 36.0;
+/// How much wider the chosen one is.
+const WIDER: f32 = 34.0;
+/// Where the texts of the small bar begin.
+const WAITING: f32 = 67.0;
+const COUNTING: f32 = 78.0;
+const ASKING: f32 = 36.0;
+
+impl Widths {
+    fn of(words: &Words) -> Self {
+        let (w, usual) = (&words.bar, crate::settings::Settings::default());
+        measured(|p| {
+            let wide = |text: &str, font: FontId| p.layout_no_wrap(text.into(), font, Color32::WHITE).size().x.ceil();
+            let plain = |text: &str| wide(text, FontId::proportional(13.0));
+            let main = |text: &str| 17.0 + wide(text, strong(13.5));
+            let level = |on: &str, off: &str| 32.0 + (plain(on) + 37.0).max(plain(off) + 8.0);
+            let seconds = [(w.seconds)(10), w.none.into()].iter().map(|t| plain(t)).fold(0.0, f32::max);
+            let keys = 20.0 + wide(&words.numbers.keys(&usual.toggle_key), strong(10.5));
+            let (cancel, keep) = (70f32.max(plain(w.cancel) + 22.0), 60f32.max(plain(w.keep) + 22.0));
+            let (delete, stop) = (86f32.max(main(w.delete) + 22.0), 80f32.max(main(w.stop) + 22.0));
+            // The end of each text, and what stands at the right of it.
+            let waiting = WAITING + [w.opening, w.may_ask, w.saving].into_iter().map(plain).fold(0.0, f32::max);
+            let with_keys = (w.hides_keys)(&words.numbers.keys(&usual.toggle_key));
+            let how = [w.press_stop, w.hides, &with_keys].into_iter().map(|t| wide(t, FontId::proportional(11.5)));
+            let counting = COUNTING + how.fold(wide(w.get_ready, strong(13.5)), f32::max);
+            let asking = ASKING + wide(w.delete_question, strong(13.5));
+            let small = [waiting.max(counting) + 12.0 + cancel + 8.0, asking + 12.0 + keep + 6.0 + delete + 8.0, 350.0 + stop, 430.0];
+            Self {
+                sources: [84f32.max(plain(w.screen) + AROUND + 1.0), 88f32.max(plain(w.window) + AROUND + 1.0), 72f32.max(plain(w.area) + AROUND + 1.0)],
+                microphone: 94f32.max(level(w.mic, w.mic_off)),
+                camera: 80f32.max(31.0 + plain(w.cam).max(plain(w.cam_off))),
+                sound: 112f32.max(level(w.sound, w.sound_off)),
+                countdown: [56f32.max(34.0 + seconds), 52f32.max(31.0 + seconds)],
+                record: [156f32.max(main(w.record) + keys + 14.0), 92f32.max(main(w.record) + 18.0)],
+                cancel,
+                keep,
+                delete,
+                stop,
+                small: small.into_iter().fold(0.0, f32::max),
+            }
+        })
+    }
+
+    fn size(&self, form: Form) -> Vec2 {
+        // The first number is everything without words.
+        let width = match form {
+            Form::Full => 290.0 + self.sources.iter().sum::<f32>() + self.microphone + self.camera + self.sound + self.countdown[0] + self.record[0],
+            Form::Narrow => 488.0 + self.countdown[1] + self.record[1],
+            Form::Small => self.small,
+        };
+        vec2(width, HEIGHT)
+    }
+}
+
+/// In the language of now. Measured once for each one.
+fn widths() -> &'static Widths {
+    static ALL: [OnceLock<Widths>; words::ALL.len()] = [const { OnceLock::new() }; words::ALL.len()];
+    ALL[words::number()].get_or_init(|| Widths::of(&words::ALL[words::number()]))
+}
+
 pub fn size(form: Form) -> Vec2 {
-    let width = match form {
-        Form::Full => 1032.0,
-        Form::Narrow => 632.0,
-        Form::Small => 430.0,
-    };
-    vec2(width, HEIGHT)
+    widths().size(form)
 }
 
 /// The window around a bar, and the bar's place in it.
@@ -114,15 +189,27 @@ fn stronger(color: Color32, k: f32) -> Color32 {
 /// A hint above the bar, near `x`. Returns its place.
 pub fn pill(ui: &Ui, bar: Rect, x: f32, text: &str, color: Color32) -> Rect {
     let room = bar.expand2(vec2(MARGIN - 6.0, 0.0));
-    let rich = egui::WidgetText::from(egui::RichText::new(text).font(FontId::proportional(12.0)).color(color));
-    let g = rich.into_galley(ui, Some(egui::TextWrapMode::Truncate), room.width() - 20.0, egui::TextStyle::Body);
-    let size = g.size() + vec2(20.0, 11.0);
+    let widest = room.width() - 20.0;
+    let lay = |width: f32| {
+        let mut job = egui::text::LayoutJob::simple(text.into(), FontId::proportional(12.0), color, width);
+        job.wrap.max_rows = 2;
+        job.halign = egui::Align::Center;
+        ui.painter().layout_job(job)
+    };
+    let mut g = lay(widest);
+    if g.rows.len() > 1 {
+        // Two lines of nearly the same length look best.
+        let half = lay(widest.min(g.rows.iter().map(|r| r.size.x).sum::<f32>() / 2.0 + 30.0));
+        g = if half.elided { g } else { half };
+    }
+    let (around, gap) = if g.rows.len() > 1 { (7.0, 5.0) } else { (11.0, 8.0) };
+    let size = g.size() + vec2(20.0, around);
     let x = x.clamp(room.left() + size.x / 2.0, room.right() - size.x / 2.0);
-    let r = Rect::from_center_size(pos2(x, bar.top() - 8.0 - size.y / 2.0), size);
+    let r = Rect::from_center_size(pos2(x, bar.top() - gap - size.y / 2.0), size);
     ui.interact(r, ui.scope_id().with("pill"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     let p = ui.painter();
     p.rect(r, 8.0, colors().raised, Stroke::new(1.0, colors().line), StrokeKind::Inside);
-    p.galley(r.center() - g.size() / 2.0, g, color);
+    p.galley(r.center() - g.rect.center().to_vec2(), g, color);
     r
 }
 
@@ -215,7 +302,8 @@ impl<'a> Row<'a> {
             p.rect_stroke(r.shrink(2.0), 8.0, Stroke::new(2.0, colors().on_accent), StrokeKind::Inside);
         }
         let text = p.layout_no_wrap(name.into(), strong(13.5), colors().on_accent);
-        let cap = keys.map(|k| p.layout_no_wrap(k.into(), strong(10.5), colors().on_accent));
+        // Someone's own keys can have a longer name than there is room for.
+        let cap = keys.map(|k| p.layout_no_wrap(k.into(), strong(10.5), colors().on_accent)).filter(|c| 17.0 + text.size().x + 20.0 + c.size().x + 8.0 <= r.width());
         let width = 17.0 + text.size().x + cap.as_ref().map_or(0.0, |c| c.size().x + 20.0);
         let mut x = r.center().x - width / 2.0;
         mark(p, pos2(x + 5.0, r.center().y));
@@ -257,7 +345,7 @@ impl<'a> Row<'a> {
             p.line_segment([c - d + vec2(1.4, 1.4), c + d + vec2(1.4, 1.4)], Stroke::new(2.6, behind));
             p.line_segment([c - d, c + d], Stroke::new(1.5, color));
         }
-        p.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
+        p.text(pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
         focus_ring(self.ui, &b, 9);
         if b.clicked() {
             self.out.press = Some((press, r));
@@ -312,6 +400,7 @@ pub fn bar(ui: &mut Ui, whole: Rect, b: &Bar) -> Out {
     let mut row = Row::new(ui, whole, b.narrow);
     // A width with names, and one for icons alone.
     let wide = |full: f32, narrow: f32| if b.narrow { narrow } else { full };
+    let widths = widths();
     // On an icon alone, the name shows as a hint.
     let says = |text: &'static str| if b.narrow { "" } else { text };
     // Made last, so that the keyboard reaches it last.
@@ -322,13 +411,13 @@ pub fn bar(ui: &mut Ui, whole: Rect, b: &Bar) -> Out {
     row.line();
 
     let is_open = |p: Panel| b.open == Some(p);
-    let r = row.next(wide(94.0, 60.0));
+    let r = row.next(wide(widths.microphone, 60.0));
     let mic = row.sound(r, Icon::Microphone, w().mic, says(if b.microphone.is_some() { w().mic } else { w().mic_off }), b.microphone, Press::Microphone);
     row.more(w().choose_microphone, is_open(Panel::Microphones), Panel::Microphones);
-    let r = row.next(wide(80.0, 36.0));
+    let r = row.next(wide(widths.camera, 36.0));
     let camera = row.switch(r, Icon::Camera, w().camera, says(if b.camera { w().cam } else { w().cam_off }), b.camera, Press::Camera);
     row.more(w().choose_camera, is_open(Panel::Cameras), Panel::Cameras);
-    let r = row.next(wide(112.0, 60.0));
+    let r = row.next(wide(widths.sound, 60.0));
     let sound = row.sound(r, Icon::Speaker, w().sound, says(if b.system.is_some() { w().sound } else { w().sound_off }), b.system, Press::System);
     if b.narrow {
         for (b, name) in [(mic, w().microphone), (camera, w().camera), (sound, w().computer_sound)] {
@@ -337,7 +426,7 @@ pub fn bar(ui: &mut Ui, whole: Rect, b: &Bar) -> Out {
     }
     row.line();
 
-    let r = row.next(wide(56.0, 52.0));
+    let r = row.next(widths.countdown[usize::from(b.narrow)]);
     let (timer, color) = row.button(r, w().countdown, Some(is_open(Panel::Countdown)), Press::Open(Panel::Countdown));
     icon(row.ui.painter(), Icon::Timer, pos2(r.left() + 17.0, r.center().y), 16.0, color);
     let text = if b.countdown == 0 { w().none.into() } else { (w().seconds)(b.countdown) };
@@ -361,10 +450,8 @@ pub fn bar(ui: &mut Ui, whole: Rect, b: &Bar) -> Out {
 /// Three choices, of which one is on. With names, that one is wider and says
 /// what was picked.
 fn sources(row: &mut Row, b: &Bar) {
-    const WIDER: f32 = 34.0;
-    const AROUND: f32 = 36.0;
-    let all = [(Source::Screen, Icon::Screen, w().screen, 84.0), (Source::Window, Icon::Window, w().window, 88.0), (Source::Area, Icon::Area, w().area, 72.0)];
-    let width = |i: usize| if b.narrow { 36.0 } else { all[i].3 + if all[i].0 == b.source { WIDER } else { 0.0 } };
+    let all = [(Source::Screen, Icon::Screen, w().screen), (Source::Window, Icon::Window, w().window), (Source::Area, Icon::Area, w().area)];
+    let width = |i: usize| if b.narrow { 36.0 } else { widths().sources[i] + if all[i].0 == b.source { WIDER } else { 0.0 } };
     let track = row.next(width(0) + width(1) + width(2) + 6.0);
     row.ui.painter().rect_filled(track, 11.0, colors().field);
     let mut x = track.left() + 3.0;
@@ -380,7 +467,7 @@ fn sources(row: &mut Row, b: &Bar) {
         let (left, right) = (slide("left", spots[n].left()), slide("right", spots[n].right()));
         row.ui.painter().rect(Rect::from_x_y_ranges(left..=right, spots[n].y_range()), 8.0, colors().pick, Stroke::new(1.0, colors().line), StrokeKind::Inside);
     }
-    for ((source, i, name, _), r) in all.into_iter().zip(spots) {
+    for ((source, i, name), r) in all.into_iter().zip(spots) {
         let on = source == b.source;
         let b2 = row.ui.interact(r, row.ui.scope_id().with(name), Sense::click());
         named(&b2, name, Some(on));
@@ -427,13 +514,15 @@ pub fn small(ui: &mut Ui, r: Rect, now: &Now) -> Out {
     let mut row = Row::new(ui, r, false);
     row.grip(false);
     let y = r.center().y;
+    let widths = widths();
     let button = |right: f32, w: f32| Rect::from_min_size(pos2(r.right() - 8.0 - right - w, y - BUTTON / 2.0), vec2(w, BUTTON));
+    let before_cancel = r.right() - 8.0 - widths.cancel - 8.0;
     match *now {
         Now::Opening(text) => {
-            waiting(&mut row, text);
-            cancel(&mut row, button(0.0, 70.0));
+            waiting(&mut row, text, before_cancel);
+            cancel(&mut row, button(0.0, widths.cancel));
         }
-        Now::Saving => waiting(&mut row, w().saving),
+        Now::Saving => waiting(&mut row, w().saving, r.right() - 8.0),
         Now::Countdown(left, all, how) => {
             let c = pos2(row.x + 24.0, y);
             let p = row.ui.painter();
@@ -442,16 +531,17 @@ pub fn small(ui: &mut Ui, r: Rect, now: &Now) -> Out {
             let arc = (0..=40).map(|n| c + Vec2::angled(-std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * part * n as f32 / 40.0) * 16.0);
             p.add(egui::Shape::line(arc.collect(), Stroke::new(3.0, colors().accent)));
             p.text(c, Align2::CENTER_CENTER, (left.ceil() as u32).max(1), strong(15.0), colors().text);
-            p.text(pos2(c.x + 28.0, y - 8.5), Align2::LEFT_CENTER, w().get_ready, strong(13.5), colors().text);
-            p.text(pos2(c.x + 28.0, y + 8.5), Align2::LEFT_CENTER, how, FontId::proportional(11.5), colors().dim);
-            cancel(&mut row, button(0.0, 70.0));
+            let left = r.left() + COUNTING;
+            text(row.ui, pos2(left, y - 8.5), w().get_ready, strong(13.5), colors().text, before_cancel);
+            text(row.ui, pos2(left, y + 8.5), how, FontId::proportional(11.5), colors().dim, before_cancel);
+            cancel(&mut row, button(0.0, widths.cancel));
         }
         Now::Recording { sure: true, .. } => {
-            row.ui.painter().text(pos2(row.x + 10.0, y), Align2::LEFT_CENTER, w().delete_question, strong(13.5), colors().text);
-            row.main(button(0.0, 86.0), w().delete, colors().red, Press::DeleteForGood, None, |p, c| icon(p, Icon::Bin, c, 15.0, colors().on_accent));
-            let r = button(92.0, 60.0);
-            let (_, color) = row.button(r, w().keep, None, Press::Keep);
-            row.ui.painter().text(r.center(), Align2::CENTER_CENTER, w().keep, FontId::proportional(13.0), color.lerp_to_gamma(colors().text, 0.7));
+            let keep = button(widths.delete + 6.0, widths.keep);
+            text(row.ui, pos2(r.left() + ASKING, y), w().delete_question, strong(13.5), colors().text, keep.left());
+            row.main(button(0.0, widths.delete), w().delete, colors().red, Press::DeleteForGood, None, |p, c| icon(p, Icon::Bin, c, 15.0, colors().on_accent));
+            let (_, color) = row.button(keep, w().keep, None, Press::Keep);
+            row.ui.painter().text(keep.center(), Align2::CENTER_CENTER, w().keep, FontId::proportional(13.0), color.lerp_to_gamma(colors().text, 0.7));
         }
         Now::Recording { seconds, paused, microphone, system, camera, .. } => {
             let c = pos2(row.x + 14.0, y);
@@ -478,28 +568,91 @@ pub fn small(ui: &mut Ui, r: Rect, now: &Now) -> Out {
             if let Some(works) = camera {
                 icon(row.ui.painter(), Icon::Camera, pos2(row.x + 11.0, y), 14.0, if works { colors().dim } else { colors().red });
             }
-            row.x = r.right() - 8.0 - 80.0 - 6.0 - 2.0 * (BUTTON - 2.0);
+            row.x = r.right() - 8.0 - widths.stop - 6.0 - 2.0 * (BUTTON - 2.0);
             let (i, hint) = if paused { (Icon::Play, w().resume) } else { (Icon::Pause, w().pause) };
             row.small(i, hint, None, Press::Pause);
             row.small(Icon::Bin, w().delete_this, None, Press::Delete);
-            row.main(button(0.0, 80.0), w().stop, colors().red, Press::Stop, None, |p, c| icon(p, Icon::Stop, c, 16.0, colors().on_accent));
+            row.main(button(0.0, widths.stop), w().stop, colors().red, Press::Stop, None, |p, c| icon(p, Icon::Stop, c, 16.0, colors().on_accent));
         }
     }
     row.out
 }
 
-fn waiting(row: &mut Row, text: &str) {
+/// One line that starts at the left and stands in the middle of the height.
+fn text(ui: &Ui, at: Pos2, text: &str, font: FontId, color: Color32, end: f32) {
+    let g = cut_off(ui, text, font, color, end - at.x);
+    ui.painter().galley(at - vec2(0.0, g.size().y / 2.0), g, color);
+}
+
+fn waiting(row: &mut Row, say: &str, end: f32) {
     let c = pos2(row.x + 20.0, row.middle);
     let turn = (row.ui.input(|i| i.time) * 5.0 % std::f64::consts::TAU) as f32;
     let arc = (0..=24).map(|n| c + Vec2::angled(turn + 4.2 * n as f32 / 24.0) * 8.0);
     let p = row.ui.painter();
     p.circle_stroke(c, 8.0, Stroke::new(2.2, colors().raised));
     p.add(egui::Shape::line(arc.collect(), Stroke::new(2.2, colors().accent)));
-    p.text(pos2(c.x + 21.0, row.middle), Align2::LEFT_CENTER, text, FontId::proportional(13.0), colors().text);
+    text(row.ui, pos2(c.x + 21.0, row.middle), say, FontId::proportional(13.0), colors().text, end);
     row.ui.ctx().request_repaint();
 }
 
 fn cancel(row: &mut Row, r: Rect) {
     let (_, color) = row.button(r, w().cancel, None, Press::Cancel);
     row.ui.painter().text(r.center(), Align2::CENTER_CENTER, w().cancel, FontId::proportional(13.0), color.lerp_to_gamma(colors().text, 0.7));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The approved widths, and what longer words need.
+    #[test]
+    fn u5_the_bar_has_room_for_every_language() {
+        for (i, l) in words::ALL.iter().enumerate() {
+            let all = Widths::of(l);
+            let [full, narrow, small] = [Form::Full, Form::Narrow, Form::Small].map(|f| all.size(f).x);
+            if i == 0 {
+                assert_eq!([full, narrow, small], [1032.0, 632.0, 430.0]);
+            }
+            println!("{}: {full}, {narrow}, {small}", l.own);
+            // Screens of 1280 and of 720 are the smallest ones for each.
+            assert!(window(all.size(Form::Full)).0.x <= 1280.0, "{}: {full}", l.own);
+            assert!([narrow, small].iter().all(|w| w + 2.0 * MARGIN <= 720.0), "{}: {narrow}, {small}", l.own);
+        }
+    }
+
+    /// What often stands above the small bar. Rare ones may take two lines.
+    #[test]
+    fn u5_usual_warnings_fit_on_one_line() {
+        let usual = [
+            "clicks cannot be recorded here, so zooms will be estimated",
+            "only 1500 MB of disk space left",
+            "the desktop sound stopped sending sound",
+            "the microphone stopped sending sound",
+            "the camera sends no more pictures. The rest is not affected",
+            "the camera was unplugged. The rest is not affected",
+        ];
+        for l in &words::ALL {
+            let room = Widths::of(l).small + 2.0 * (MARGIN - 6.0) - 20.0;
+            for english in usual {
+                let text = words::reasons::translate(english, l) + l.numbers.full_stop;
+                let wide = measured(|p| p.layout_no_wrap(text.clone(), FontId::proportional(12.0), Color32::WHITE).size().x);
+                assert!(wide <= room, "{}: {wide} of {room}: {text}", l.own);
+                assert!(l.own == "English" || !text.starts_with(english), "{}: {text}", l.own);
+            }
+        }
+    }
+
+    /// The names are also how egui knows the buttons.
+    #[test]
+    fn u5_no_two_buttons_have_the_same_name() {
+        for l in &words::ALL {
+            let w = &l.bar;
+            let large = [w.quit, w.move_bar, w.screen, w.window, w.area, w.mic, w.choose_microphone, w.camera, w.choose_camera, w.sound, w.countdown, w.recent, w.settings, w.record];
+            let small = [w.move_bar, w.cancel, w.keep, w.delete, w.pause, w.resume, w.delete_this, w.stop];
+            for all in [&large[..], &small] {
+                let different: std::collections::HashSet<_> = all.iter().collect();
+                assert_eq!(different.len(), all.len(), "{}: {all:?}", l.own);
+            }
+        }
+    }
 }

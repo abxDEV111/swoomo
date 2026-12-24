@@ -227,6 +227,11 @@ for p in "Recording:What works on this desktop" "Editor:Side panel and timeline"
   press "${p%%:*}" .6 Swoomo; is "the page ${p%%:*}, and nothing jumps" "$(has "${p#*:}")$(piled) $(panel)" "yes $at"; shot "${p%%:*}"
 done
 
+# U5. By hand, and everything changes at once.
+press "Language: "; press Deutsch 1; shot german
+is "German is chosen" "$(key language) $(has Allgemein) $(has Aufnehmen) $(portal menu)" "german yes yes [Aufnahme starten] [Swoomo öffnen] [Beenden]"
+press "Sprache: "; press English 1; is "and English again" "$(key language) $(has Record) $(portal menu)" "english yes [Start recording] [Open Swoomo] [Quit]"
+
 portal folder "$home/My videos"; press Change 1.5
 is "the desktop's own window chooses a folder" "$(grep -c 'a folder$' "$home/portal") $(key folder)" "1 $home/My videos"
 is "and the settings stay open" "$(panel)" "$at"

@@ -13,9 +13,18 @@
 //! Its last word is not the free part, but the window's title, or `root` for the
 //! main one, which comes first.
 //!
-//! The bar can open the editor, so its two files have `.bar` before that.
+//! U5. A third file, with `.cut`, has every text of all windows that nobody can
+//! read as a whole, one in each line: what is wrong, the text, and what is in its
+//! way. `dots`: it ends with them. `edge`: something cuts it off at the side.
+//! `behind`: something small covers a part of it. `out`: it is wider than its button.
+//! `over`: it lies on another text. A fourth file, with `.texts`, has every text
+//! that is there, to find the ones that stay English.
+//!
+//! The bar can open the editor, so its files have `.bar` before that.
 
-use eframe::egui::{Context, FullOutput, Plugin, Rect, Ui, Vec2, ViewportId, pos2};
+use eframe::egui::accesskit::Role;
+use eframe::egui::{Context, FullOutput, Plugin, Rect, Shape, Ui, Vec2, ViewportId, pos2};
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +33,9 @@ struct Window {
     /// On the screen, in pixels.
     corner: Vec2,
     lines: Vec<String>,
+    /// U5.
+    cut: Vec<String>,
+    texts: Vec<String>,
 }
 
 struct Places {
@@ -31,8 +43,82 @@ struct Places {
     windows: Vec<Window>,
     /// The one that is being drawn.
     now: usize,
-    /// What the two files have now.
-    last: [String; 2],
+    /// What the files have now.
+    last: [String; 4],
+}
+
+/// U5. A text as it was drawn.
+struct Drawn {
+    text: String,
+    letters: Rect,
+    /// The part of the window where it could be drawn.
+    clip: Rect,
+    dots: bool,
+    /// Something lies on a part of it, such as a dialog.
+    behind: bool,
+    /// Something small does, such as a field with a number.
+    covered: bool,
+}
+
+impl Drawn {
+    fn seen(&self) -> Rect {
+        self.letters.intersect(self.clip)
+    }
+
+    fn cut(&self) -> bool {
+        self.letters.left() < self.clip.left() - 1.0 || self.letters.right() > self.clip.right() + 1.0
+    }
+}
+
+/// Finds all texts, from the lowest to the highest. What something covers is gone.
+fn texts(shape: &Shape, clip: Rect, all: &mut Vec<Drawn>) {
+    match shape {
+        Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, clip, all)),
+        Shape::Rect(r) if r.fill.is_opaque() => {
+            let r = r.rect.intersect(clip);
+            all.retain(|t| !r.contains_rect(t.seen()));
+            for t in all.iter_mut().filter(|t| r.intersects(t.seen().shrink(1.0))) {
+                // Not what lies on the dialog.
+                t.covered |= !t.behind && r.height() < 40.0;
+                t.behind = true;
+            }
+        }
+        Shape::Text(t) if t.angle == 0.0 && t.opacity_factor > 0.0 => {
+            let new = Drawn { text: t.galley.text().into(), letters: t.galley.mesh_bounds.translate(t.pos.to_vec2()), clip, dots: t.galley.elided, behind: false, covered: false };
+            if new.seen().is_positive() {
+                all.push(new);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What nobody can read. `controls` are the places of all buttons.
+fn unread(all: &[Drawn], controls: &[(Rect, String)]) -> Vec<String> {
+    let mut found = vec![];
+    for (i, t) in all.iter().enumerate() {
+        let mut add = |what: &str, other: &str| found.push([what, &t.text, other].map(|t| t.replace(['\n', '\t'], " ")).join("\t"));
+        // The white line may lie on the times of the ruler.
+        let covered = t.covered && t.text.contains(char::is_alphabetic);
+        for (what, wrong) in [("dots", t.dots), ("edge", t.cut()), ("behind", covered)] {
+            if wrong {
+                add(what, "");
+            }
+        }
+        if t.behind {
+            continue;
+        }
+        // It lies in the middle of a button, or starts at its left.
+        let points = [t.letters.center(), t.letters.left_center()];
+        let around = controls.iter().filter(|(r, _)| points.iter().any(|p| r.contains(*p))).min_by(|a, b| a.0.area().total_cmp(&b.0.area()));
+        if let Some((r, name)) = around.filter(|(r, _)| t.seen().left() < r.left() - 1.0 || t.seen().right() > r.right() + 1.0) {
+            add("out", &format!("{name} ({:.0} in {:.0})", t.letters.width(), r.width()));
+        }
+        for other in all[..i].iter().filter(|o| !o.behind && o.seen().shrink(1.0).intersects(t.seen().shrink(1.0))) {
+            add("over", &other.text);
+        }
+    }
+    found
 }
 
 /// What is left of a control where it scrolls: both its sides are still there, or
@@ -65,7 +151,7 @@ impl Plugin for Places {
         self.now = self.windows.iter().position(|w| w.id == id).unwrap_or_else(|| {
             // The main one ends after the others, but it comes first.
             let at = if id == ViewportId::ROOT { 0 } else { self.windows.len() };
-            self.windows.insert(at, Window { id, corner, lines: vec![] });
+            self.windows.insert(at, Window { id, corner, lines: vec![], cut: vec![], texts: vec![] });
             at
         });
         self.windows[self.now].corner = corner;
@@ -76,9 +162,11 @@ impl Plugin for Places {
         let k = f64::from(out.pixels_per_point);
         let main = window.id == ViewportId::ROOT;
         let free = if main { ctx.interactive_rects_last_pass() } else { vec![] };
+        let layers: HashMap<_, _> = ctx.viewport(|v| v.prev_pass.widgets.layers().flat_map(|(l, all)| all.iter().map(|w| (w.id.accesskit_id(), *l))).collect());
         let mut own = String::new();
+        let mut controls = vec![];
         window.lines.clear();
-        for (_, n) in &tree.nodes {
+        for (id, n) in &tree.nodes {
             let (Some(name), Some(b)) = (n.label().or(n.value()), n.bounds()) else { continue };
             let on = n.toggled().map_or("-", |t| if format!("{t:?}") == "True" { "on" } else { "off" });
             let ready = if n.is_disabled() { "grey" } else { "ready" };
@@ -86,23 +174,47 @@ impl Plugin for Places {
             let (x, y) = (b.x0 * k + f64::from(window.corner.x), b.y0 * k + f64::from(window.corner.y));
             window.lines.push(format!("{x:.0}\t{y:.0}\t{rest}"));
             let _ = write!(own, "{:.0}\t{:.0}\t{rest}", b.x0 * k, b.y0 * k);
-            let _ = match reached(Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)), &free) {
+            let whole = Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32));
+            let found = reached(whole, &free);
+            // Not the ones behind a dialog or a menu, and not the places that are as
+            // large as a part of the picture.
+            let button = matches!(n.role(), Role::Button | Role::Link | Role::TextInput | Role::CheckBox | Role::RadioButton | Role::ComboBox | Role::SpinButton);
+            let low = whole.height() < 60.0;
+            let in_front = layers.get(id).is_none_or(|l| [whole.left_center(), whole.center(), whole.right_center()].iter().all(|p| ctx.layer_id_at(*p) == Some(*l)));
+            if button && low && in_front && (found.is_some_and(|f| f.area() > whole.area() * 0.9) || !main) {
+                controls.push((whole, name.to_owned()));
+            }
+            let _ = match found {
                 Some(r) => writeln!(own, "\t{:.0} {:.0} {:.0} {:.0}", f64::from(r.left()) * k, f64::from(r.top()) * k, f64::from(r.width()) * k, f64::from(r.height()) * k),
                 None => writeln!(own, "\t-"),
             };
         }
+        let mut drawn = vec![];
+        for s in &out.shapes {
+            texts(&s.shape, s.clip_rect, &mut drawn);
+        }
+        window.cut = unread(&drawn, &controls);
+        window.texts = drawn.iter().map(|t| t.text.replace(['\n', '\t'], " ")).collect();
         // The others are drawn inside of its turn.
         if main {
             self.windows.retain(|w| w.id == ViewportId::ROOT || out.viewport_output.contains_key(&w.id));
-            let mut all = String::new();
+            let (mut all, mut cut, mut texts) = (String::new(), String::new(), String::new());
             for w in &self.windows {
                 let title = out.viewport_output.get(&w.id).and_then(|v| v.builder.title.as_deref()).filter(|_| w.id != ViewportId::ROOT);
                 for l in &w.lines {
                     let _ = writeln!(all, "{l}\t{}", title.unwrap_or("root"));
                 }
+                for l in &w.cut {
+                    let _ = writeln!(cut, "{l}\t{}", title.unwrap_or("root"));
+                }
+                for l in &w.texts {
+                    let _ = writeln!(texts, "{l}");
+                }
             }
-            save(&self.file, own, &mut self.last[0]);
+            save(&with(&self.file, ".cut"), cut, &mut self.last[2]);
+            save(&with(&self.file, ".texts"), texts, &mut self.last[3]);
             save(&with(&self.file, ".screen"), all, &mut self.last[1]);
+            save(&self.file, own, &mut self.last[0]);
         }
     }
 }
@@ -143,6 +255,40 @@ fn start(ctx: &Context, end: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn u5_it_finds_every_text_that_nobody_can_read() {
+        use eframe::egui::{Align2, Color32, FontId, Painter};
+        let place = |x: f32, y: f32, width: f32| Rect::from_min_size(pos2(x, y), Vec2::new(width, 20.0));
+        let mut out = Context::default().run_ui(Default::default(), |ui| {
+            let put = |p: &Painter, y: f32, text: &str| p.text(pos2(10.0, y), Align2::LEFT_TOP, text, FontId::proportional(14.0), Color32::WHITE);
+            let p = ui.painter();
+            put(p, 0.0, "all of it can be read");
+            put(p, 30.0, "below");
+            put(p, 33.0, "above");
+            put(p, 60.0, "gone");
+            p.rect_filled(place(0.0, 60.0, 200.0), 0.0, Color32::BLACK);
+            put(p, 60.0, "in front");
+            put(p, 90.0, "with something on it");
+            p.rect_filled(place(60.0, 90.0, 20.0), 0.0, Color32::BLACK);
+            put(p, 120.0, "behind a dialog");
+            p.rect_filled(place(60.0, 120.0, 90.0).with_max_y(170.0), 0.0, Color32::BLACK);
+            put(&p.with_clip_rect(place(10.0, 180.0, 30.0)), 180.0, "cut off at its end");
+            put(p, 210.0, "too long for its button");
+            put(p, 240.0, "short");
+            let mut long = eframe::egui::text::LayoutJob::simple_singleline("it ends with dots".into(), FontId::proportional(14.0), Color32::WHITE);
+            long.wrap = eframe::egui::text::TextWrapping::truncate_at_width(50.0);
+            p.galley(pos2(10.0, 270.0), p.layout_job(long), Color32::WHITE);
+        });
+        out.textures_delta.clear();
+        let mut drawn = vec![];
+        for s in &out.shapes {
+            texts(&s.shape, s.clip_rect, &mut drawn);
+        }
+        let found = unread(&drawn, &[(place(8.0, 208.0, 60.0), "Button".into()), (place(8.0, 238.0, 60.0), "Other".into())]);
+        let found: Vec<_> = found.iter().map(|f| f.split(" (").next().unwrap()).collect();
+        assert_eq!(found, ["over\tabove\tbelow", "behind\twith something on it\t", "edge\tcut off at its end\t", "out\ttoo long for its button\tButton", "dots\tit ends with dots\t"]);
+    }
 
     #[test]
     fn u4_the_part_that_a_click_reaches() {

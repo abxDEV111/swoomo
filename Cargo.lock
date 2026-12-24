@@ -3049,7 +3049,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-cli"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "lexopt",
@@ -3089,7 +3089,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-desktop"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3141,7 +3141,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-input"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "input",

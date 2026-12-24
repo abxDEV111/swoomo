@@ -2,6 +2,7 @@
 //! It asks `swoomo_export` what to draw, just as the export does.
 
 use crate::engine::lock;
+use crate::words::why;
 use eframe::egui;
 use eframe::wgpu;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -90,13 +91,13 @@ impl Preview {
         let shared = Shared::default();
         let s = shared.clone();
         let _ = std::thread::Builder::new().name("preview".into()).spawn(move || {
-            let movie = Movie::open(&project).map(Arc::new).map_err(|e| format!("{e:#}"));
+            let movie = Movie::open(&project).map(Arc::new).map_err(|e| why(&e));
             lock(&s.0).movie = Some(movie.clone());
             ctx.request_repaint();
             if let Ok(m) = movie
                 && let Err(e) = work(&m, &s, card, &ctx)
             {
-                lock(&s.0).error = Some(format!("{e:#}"));
+                lock(&s.0).error = Some(why(&e));
                 ctx.request_repaint();
             }
         });

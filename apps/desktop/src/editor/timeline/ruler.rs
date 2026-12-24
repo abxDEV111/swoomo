@@ -49,7 +49,7 @@ pub fn numbers(ui: &Ui, field: Rect, n: &Now, flags: &[Flag]) {
     for i in first..=(seconds / step) as u32 {
         let at = i as f32 * step;
         let x = s.x((f64::from(i) * f64::from(step) * 1e9) as i64);
-        let text = if step < 1.0 { format!("{}:{:04.1}", at as u32 / 60, at % 60.0) } else { format!("{}:{:02}", at as u32 / 60, at as u32 % 60) };
+        let text = if step < 1.0 { clock((f64::from(at) * 1e9).round() as i64) } else { format!("{}:{:02}", at as u32 / 60, at as u32 % 60) };
         let text = p.layout_no_wrap(text, FontId::proportional(10.5), colors().dim);
         // The first one would leave the row.
         let left = if i == 0 { x } else { x - text.size().x / 2.0 };

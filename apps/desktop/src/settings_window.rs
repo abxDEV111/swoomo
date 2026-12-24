@@ -5,11 +5,11 @@
 use crate::desktop::{self, Check, Level};
 use crate::engine::{Shared, lock, on_x11};
 use crate::icons::{Icon, icon};
-use crate::settings::{Settings, Theme};
+use crate::settings::{Language, Settings, Theme};
 use crate::shortcuts::{self, Keys, Way, gnome};
-use crate::theme::{button, colors, dim, entry, focus_ring, heading, icon_button, labelled, medium, mix, named, primary, segments, sheet, small_button, strong, title, toggle};
-use crate::words::{bar, settings as w};
-use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Key, Label, Layout, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
+use crate::theme::{button, choice, colors, dim, entry, focus_ring, heading, icon_button, labelled, medium, mix, named, opener, primary, segments, sheet, small_button, strong, title, toggle};
+use crate::words::{self, bar, numbers, settings as w, why};
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Key, Label, Layout, Margin, Popup, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -66,11 +66,13 @@ pub struct SettingsWindow {
     kept: Option<Shared<Option<Found>>>,
     /// Something the user has to know about the last change.
     wrong: Option<String>,
+    /// The one of the texts that are kept here.
+    language: usize,
 }
 
 impl SettingsWindow {
     pub fn new(page: Page) -> Self {
-        Self { page, room: SIZE, round: 0, checks: Checks::default(), keys: GlobalKeys::default(), choosing: Choosing::No, kept: None, wrong: None }
+        Self { page, room: SIZE, round: 0, checks: Checks::default(), keys: GlobalKeys::default(), choosing: Choosing::No, kept: None, wrong: None, language: words::number() }
     }
 
     pub fn page(&self) -> Page {
@@ -92,6 +94,7 @@ impl SettingsWindow {
     /// The list of pages and the open page. Returns true when it should close.
     pub fn show(&mut self, ui: &mut Ui, settings: &Shared<Settings>) -> bool {
         self.follow_folder(ui.ctx(), settings);
+        self.follow_language();
         let (all, _) = ui.allocate_exact_size(SIZE.min(self.room).floor(), Sense::hover());
         let narrow = all.width() < SIZE.x;
         let (list, page) = all.split_left_right_at_x(all.left() + if narrow { ICONS } else { LIST });
@@ -102,8 +105,16 @@ impl SettingsWindow {
         ui.scope_builder(UiBuilder::new().max_rect(page), |ui| self.open_page(ui, settings)).inner
     }
 
+    /// Asks again for the texts that are kept here.
+    fn follow_language(&mut self) {
+        if self.language != words::number() {
+            (self.language, self.checks, self.keys, self.wrong) = (words::number(), Checks::default(), GlobalKeys::default(), None);
+        }
+    }
+
     /// The first thing that someone new sees. Returns true when it should close.
     pub fn welcome(&mut self, ui: &mut Ui, settings: &Shared<Settings>) -> bool {
+        self.follow_language();
         ui.horizontal(|ui| {
             crate::logo::show(ui, 26.0, None);
             ui.label(RichText::new(bar().welcome).font(strong(18.0)));
@@ -190,7 +201,7 @@ impl SettingsWindow {
     }
 
     fn change(&mut self, settings: &Shared<Settings>, f: impl FnOnce(&mut Settings)) {
-        self.wrong = lock(settings).change(f).err().map(|e| (w().not_saved)(&format!("{e:#}")));
+        self.wrong = lock(settings).change(f).err().map(|e| (w().not_saved)(&why(&e)));
     }
 
     fn general(&mut self, ui: &mut Ui, settings: &Shared<Settings>) {
@@ -205,6 +216,10 @@ impl SettingsWindow {
             self.change(settings, |s| s.theme = theme);
         }
         line(ui);
+        if let Some(l) = language(ui, now.language) {
+            self.change(settings, |s| s.language = l);
+        }
+        ui.add_space(6.0);
         let usual = default_folder().unwrap_or_default();
         let folder = now.folder.clone().unwrap_or_else(|| usual.clone());
         let (mut ask, mut back) = (false, false);
@@ -361,17 +376,17 @@ impl SettingsWindow {
         for k in &found.folders {
             let mut text = (w().recordings)(k.recordings.0);
             if k.recordings.0 > 0 {
-                text += &format!(", {}", amount(k.recordings.1));
+                text = (w().with_size)(&text, &amount(k.recordings.1));
             }
             if k.videos.0 > 0 {
-                text += &format!("\n{}, {}", (w().videos)(k.videos.0), amount(k.videos.1));
+                text += &format!("\n{}", (w().with_size)(&(w().videos)(k.videos.0), &amount(k.videos.1)));
             }
             if let Some(free) = k.free {
                 text += &format!("\n{}", (w().free)(&amount(free)));
             }
             let open = row(ui, &place_name(&k.folder), &text, |ui| ui.add_enabled_ui(k.folder.is_dir(), |ui| labelled(ui, Icon::Folder, w().open_folder).clicked()).inner);
             if open {
-                self.wrong = desktop::open(&k.folder).err().map(|e| format!("{e:#}"));
+                self.wrong = desktop::open(&k.folder).err().map(|e| why(&e));
             }
             line(ui);
         }
@@ -382,7 +397,7 @@ impl SettingsWindow {
         drop(kept);
         if delete {
             let done = cache_folder().and_then(|c| swoomo_export::delete_copies(&c));
-            self.wrong = done.err().map(|e| format!("{e:#}"));
+            self.wrong = done.err().map(|e| why(&e));
             self.kept = None;
         }
     }
@@ -426,6 +441,21 @@ fn row<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mut Ui) ->
         ui.ctx().request_discard("the text beside a control has another width");
     }
     shown.inner
+}
+
+/// U5. Each language calls itself what its speakers call it. Returns another one
+/// when somebody chooses it.
+fn language(ui: &mut Ui, now: Language) -> Option<Language> {
+    let name = |l: Language| if l == Language::System { w().system } else { words::own_name(l) };
+    row(ui, w().language, &words::LANGUAGES.map(words::own_name).join(", "), |ui| {
+        let b = opener(ui, name(now), &(bar().chosen)(w().language, name(now)));
+        let menu = Popup::menu(&b).gap(6.0).show(|ui| {
+            ui.set_width(196.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            [Language::System].into_iter().chain(words::LANGUAGES).filter(|l| choice(ui, name(*l), *l == now).clicked()).last()
+        });
+        menu.and_then(|m| m.inner).filter(|l| *l != now)
+    })
 }
 
 /// U2. Three small pictures of a window to choose from.
@@ -678,7 +708,7 @@ fn talk(inbox: &Receiver<Word>, heard: &Shared<Heard>, ctx: &egui::Context) {
         // Without an open bar, nobody has taken them yet.
         let told = send(Who::App, if word == Word::Look { "keys" } else { "take-keys" });
         let way = told.map_or_else(|_| Some(shortcuts::expected()), |v| serde_json::from_value(v["way"].clone()).ok());
-        *lock(heard) = Heard { way, wrong: result.err().map(|e| format!("{e:#}")) };
+        *lock(heard) = Heard { way, wrong: result.err().map(|e| why(&e)) };
         ctx.request_repaint();
     }
     if free {
@@ -718,7 +748,7 @@ impl GlobalKeys {
             ui.horizontal(|ui| {
                 column(ui, name, vec2(wide, 32.0));
                 let waiting = self.waiting == Some(which);
-                let text = if waiting { RichText::new(w().press_keys).color(colors().accent) } else { RichText::new(keys) };
+                let text = if waiting { RichText::new(w().press_keys).color(colors().accent) } else { RichText::new(numbers().keys(keys)) };
                 let b = ui.add(egui::Button::new(text).min_size(vec2(130.0, 32.0))).on_hover_text(w().click_to_change);
                 if b.clicked() && waiting {
                     self.leave(&ctx);
@@ -792,8 +822,8 @@ impl GlobalKeys {
         let other = Keys::parse(if which == Which::Toggle { &s.pause_key } else { &s.toggle_key }).ok();
         let new = Keys::parse(&keys).and_then(|k| if other == Some(k) { Err(anyhow::anyhow!(w().same_keys)) } else { Ok(k) });
         let saved = match new {
-            Ok(k) => s.change(|s| *(if which == Which::Toggle { &mut s.toggle_key } else { &mut s.pause_key }) = k.to_string()).map_err(|e| (w().not_saved)(&format!("{e:#}"))),
-            Err(e) => Err((w().not_keys)(&keys, &format!("{e:#}"))),
+            Ok(k) => s.change(|s| *(if which == Which::Toggle { &mut s.toggle_key } else { &mut s.pause_key }) = k.to_string()).map_err(|e| (w().not_saved)(&why(&e))),
+            Err(e) => Err((w().not_keys)(&numbers().keys(&keys), &why(&e))),
         };
         drop(s);
         self.wrong = saved.err();
@@ -865,22 +895,23 @@ fn bytes(path: &Path) -> u64 {
 
 /// "3.4 GB", as file managers write it.
 fn amount(bytes: u64) -> String {
+    let n = numbers();
     match bytes as f64 {
-        b if b >= 99.95e9 => format!("{:.0} GB", b / 1e9),
-        b if b >= 0.9995e9 => format!("{:.1} GB", b / 1e9),
-        b if b >= 1e6 => format!("{:.0} MB", b / 1e6),
-        b => format!("{:.0} kB", b / 1e3),
+        b if b >= 99.95e9 => n.gigabytes(b, 0),
+        b if b >= 0.9995e9 => n.gigabytes(b, 1),
+        b if b >= 1e6 => n.megabytes(b, 0),
+        b => n.kilobytes(b),
     }
 }
 
-/// What is inside, with its licence.
+/// What is inside, with its licence. These names are the same in all languages.
 const PARTS: [(&str, &str); 6] = [
-    ("FFmpeg, x264", "GPL 2.0 or later"),
-    ("OpenH264, Cisco", "BSD 2-Clause"),
-    ("egui, wgpu, zbus", "MIT, Apache 2.0"),
-    ("cosmic-text, tiny-skia, image", "MIT, Apache 2.0, BSD 3-Clause"),
-    ("Inter", "SIL Open Font License 1.1"),
-    ("libjpeg-turbo", "IJG, BSD 3-Clause"),
+    ("FFmpeg, x264", "GPL-2.0-or-later"),
+    ("OpenH264, Cisco", "BSD-2-Clause"),
+    ("egui, wgpu, zbus", "MIT, Apache-2.0"),
+    ("cosmic-text, tiny-skia, image", "MIT, Apache-2.0, BSD-3-Clause"),
+    ("Inter, Noto Sans SC", "OFL-1.1"),
+    ("libjpeg-turbo", "IJG, BSD-3-Clause"),
 ];
 
 fn about(ui: &mut Ui) {

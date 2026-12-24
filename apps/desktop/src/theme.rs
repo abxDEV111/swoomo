@@ -3,6 +3,7 @@
 
 use crate::icons::{Icon, icon};
 use crate::settings::Theme;
+use crate::words::numbers;
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontData, FontFamily, FontId, FontTweak, Painter, Pos2, Rect, Response, RichText, Sense, Shadow, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock};
@@ -168,23 +169,39 @@ pub fn repaint() {
     }
 }
 
+/// U5. Noto Sans SC, but only the letters of our own texts. What someone writes
+/// themselves comes from the fonts of the system. Made by `scripts/chinese-font.py`.
+const CHINESE: &[u8] = include_bytes!("../assets/NotoSansSC.ttf");
+
 /// One font file holds every weight.
-fn inter(weight: f32) -> Arc<FontData> {
+fn face(font: &'static [u8], weight: f32) -> Arc<FontData> {
     let coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
-    Arc::new(FontData::from_static(INTER).tweak(FontTweak { coords, ..FontTweak::default() }))
+    Arc::new(FontData::from_static(font).tweak(FontTweak { coords, ..FontTweak::default() }))
 }
 
 fn fonts(ctx: &egui::Context) {
     let mut f = egui::FontDefinitions::default();
-    // The built-in fonts stay behind it, for letters that Inter lacks.
+    // The built-in fonts stay behind them, for signs that these lack.
     let rest = f.families.entry(FontFamily::Proportional).or_default().clone();
     for (name, weight) in [("inter", 450.0), ("medium", 540.0), ("strong", 620.0)] {
-        f.font_data.insert(name.into(), inter(weight));
-        let mut all = rest.clone();
-        all.insert(0, name.into());
+        let chinese = format!("{name} chinese");
+        f.font_data.insert(name.into(), face(INTER, weight));
+        f.font_data.insert(chinese.clone(), face(CHINESE, weight));
+        let all = [name.into(), chinese].into_iter().chain(rest.clone()).collect();
         f.families.insert(if name == "inter" { FontFamily::Proportional } else { FontFamily::Name(name.into()) }, all);
     }
     ctx.set_fonts(f);
+}
+
+/// For measuring words before there is a window, in the same fonts.
+pub fn measured<T>(work: impl Fn(&Painter) -> T) -> T {
+    let ctx = egui::Context::default();
+    fonts(&ctx);
+    let mut found = None;
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| found = Some(work(ui.painter())));
+    // Nobody will draw these letters.
+    out.textures_delta.clear();
+    found.expect("egui has asked for the content")
 }
 
 /// For what can be pressed.
@@ -378,6 +395,18 @@ pub fn labelled(ui: &mut Ui, i: Icon, text: &str) -> Response {
     r
 }
 
+/// A button that opens a list, with what is chosen in it now.
+pub fn opener(ui: &mut Ui, text: &str, name: &str) -> Response {
+    let g = ui.painter().layout_no_wrap(text.into(), medium(12.5), colors().text);
+    let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + 44.0, 32.0), Sense::click());
+    ui.painter().rect_filled(rect, 9.0, colors().under(&r));
+    ui.painter().galley(rect.left_center() + vec2(13.0, -g.size().y / 2.0), g, colors().text);
+    icon(ui.painter(), Icon::Down, rect.right_center() - vec2(18.0, 0.0), 14.0, colors().text);
+    named(&r, name, None);
+    focus_ring(ui, &r, 9);
+    r
+}
+
 /// One line of a menu.
 pub fn entry(ui: &mut Ui, i: Icon, text: &str, color: Color32) -> Response {
     let g = ui.painter().layout_no_wrap(text.into(), medium(12.5), color);
@@ -440,13 +469,12 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]
 pub fn segments_called<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)], full: impl Fn(&str) -> String) {
     let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     ui.painter().rect(rect, 9.0, colors().field, Stroke::new(1.0, colors().line), StrokeKind::Inside);
-    let width = (rect.width() - 6.0) / all.len() as f32;
     let layout = |size: f32| all.iter().map(|(_, text)| ui.painter().layout_no_wrap((*text).into(), medium(size), colors().text)).collect::<Vec<_>>();
-    // Smaller letters where a long word would not fit.
-    let sizes = [12.5, 11.5, 10.5];
-    let texts = sizes.into_iter().map(layout).find(|t| t.iter().all(|g| g.size().x <= width - 8.0)).unwrap_or_else(|| layout(sizes[2]));
-    for (i, ((value, name), text)) in all.iter().zip(texts).enumerate() {
-        let part = Rect::from_min_size(rect.min + vec2(3.0 + width * i as f32, 3.0), vec2(width, rect.height() - 6.0));
+    let (texts, widths) = shares(rect.width() - 6.0, layout);
+    let mut left = rect.left() + 3.0;
+    for (i, (((value, name), text), width)) in all.iter().zip(texts).zip(widths).enumerate() {
+        let part = Rect::from_min_size(pos2(left, rect.top() + 3.0), vec2(width, rect.height() - 6.0));
+        left += width;
         let r = ui.interact(part, row.id.with(i), Sense::click());
         let on = now == value;
         let p = ui.painter().with_clip_rect(part.expand(3.0).intersect(ui.clip_rect()));
@@ -463,6 +491,26 @@ pub fn segments_called<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T,
             *now = *value;
         }
     }
+}
+
+/// How wide each one of several texts gets, and in which size they fit. Equal
+/// parts look calm. Where a language has one long word, that one gets more room,
+/// and only then all letters get really small.
+fn shares(room: f32, layout: impl Fn(f32) -> Vec<Arc<egui::Galley>>) -> (Vec<Arc<egui::Galley>>, Vec<f32>) {
+    const AROUND: f32 = 8.0;
+    let mut best = Default::default();
+    for (size, equal) in [(12.5, true), (11.5, true), (12.5, false), (11.5, false), (10.5, false)] {
+        let texts = layout(size);
+        let count = texts.len() as f32;
+        let spare = (room - texts.iter().map(|g| g.size().x).sum::<f32>()) / count;
+        let widths: Vec<f32> = texts.iter().map(|g| if equal { room / count } else { g.size().x + spare }).collect();
+        let fits = texts.iter().zip(&widths).all(|(g, w)| g.size().x + AROUND <= *w);
+        best = (texts, widths);
+        if fits {
+            break;
+        }
+    }
+    best
 }
 
 /// Only the switch, for places that show its name themselves.
@@ -510,21 +558,32 @@ pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> bool {
     r.clicked()
 }
 
+/// What stands behind a number.
+#[derive(Clone, Copy)]
+pub enum Sign {
+    None,
+    Percent,
+    Times,
+    Seconds,
+    Milliseconds,
+}
+
 /// How a number shows and is typed.
 #[derive(Clone, Copy)]
 pub struct Unit {
     /// Shown for each one of the value.
     pub by: f32,
     pub digits: usize,
-    pub sign: &'static str,
+    pub sign: Sign,
     /// What stands there for zero.
     pub zero: Option<&'static str>,
 }
 
-pub const PIXELS: Unit = Unit { by: 1.0, digits: 0, sign: "", zero: None };
-pub const PERCENT: Unit = Unit { by: 100.0, digits: 0, sign: "%", zero: None };
-pub const TIMES: Unit = Unit { by: 1.0, digits: 1, sign: "×", zero: None };
-pub const SECONDS: Unit = Unit { by: 1.0, digits: 1, sign: " s", zero: None };
+pub const PIXELS: Unit = Unit { by: 1.0, digits: 0, sign: Sign::None, zero: None };
+pub const PERCENT: Unit = Unit { by: 100.0, digits: 0, sign: Sign::Percent, zero: None };
+pub const TIMES: Unit = Unit { by: 1.0, digits: 1, sign: Sign::Times, zero: None };
+pub const SECONDS: Unit = Unit { by: 1.0, digits: 1, sign: Sign::Seconds, zero: None };
+pub const MILLISECONDS: Unit = Unit { by: 1.0, digits: 0, sign: Sign::Milliseconds, zero: None };
 
 impl Unit {
     /// As exact as it shows.
@@ -536,8 +595,18 @@ impl Unit {
     pub fn say(&self, v: f32) -> String {
         match self.zero {
             Some(zero) if self.round(v) == 0.0 => zero.into(),
-            // Adding zero turns -0 into 0.
-            _ => format!("{:.*}{}", self.digits, self.round(v) * self.by + 0.0, self.sign),
+            _ => {
+                let n = numbers();
+                let sign = match self.sign {
+                    Sign::None => "",
+                    Sign::Percent => n.percent,
+                    Sign::Times => "×",
+                    Sign::Seconds => n.seconds,
+                    Sign::Milliseconds => n.milliseconds,
+                };
+                // Adding zero turns -0 into 0.
+                n.number(f64::from(self.round(v) * self.by + 0.0), self.digits) + sign
+            }
         }
     }
 
@@ -628,11 +697,16 @@ pub fn digits(p: &Painter, at: Pos2, text: &str, font: &FontId, color: Color32) 
     x - at.x
 }
 
-/// Text in the largest of these sizes that fits. If none does, it is cut off.
-pub fn fitted(ui: &Ui, text: &str, sizes: &[f32], color: Color32, room: f32) -> Arc<egui::Galley> {
-    let one = |size: f32| cut_off(ui, text, FontId::proportional(size), color, room);
-    let last = sizes.last().copied().unwrap_or(12.0);
-    sizes.iter().map(|s| one(*s)).find(|g| !g.elided).unwrap_or_else(|| one(last))
+/// Text in the first of these fonts that fits. If none does, it is cut off.
+pub fn fitted(ui: &Ui, text: &str, fonts: &[FontId], color: Color32, room: f32) -> Arc<egui::Galley> {
+    let mut all = fonts.iter().map(|f| cut_off(ui, text, f.clone(), color, room)).peekable();
+    loop {
+        match all.next() {
+            Some(g) if !g.elided || all.peek().is_none() => return g,
+            Some(_) => {}
+            None => return cut_off(ui, text, FontId::proportional(12.0), color, room),
+        }
+    }
 }
 
 /// Text at a place, cut off with dots where the room ends.
@@ -679,11 +753,25 @@ pub fn on_background((first, last): (swoomo_project::Color, swoomo_project::Colo
     if light / 2.0 > 170.0 { [28, 29, 37] } else { [255; 3] }
 }
 
+/// What someone can do now, at the lower end of the picture. In a small window it
+/// can take several lines.
+pub fn advice(p: &Painter, picture: Rect, text: &str) {
+    let mut job = egui::text::LayoutJob::simple(text.into(), medium(12.0), Color32::WHITE, picture.width() - 34.0);
+    job.halign = Align::Center;
+    let g = p.layout_job(job);
+    let r = Align2::CENTER_BOTTOM.anchor_size(picture.center_bottom() - vec2(0.0, 10.0), g.size() + vec2(14.0, 6.0));
+    p.rect_filled(r, 6.0, ON_PICTURE);
+    p.galley(r.center() - g.rect.center().to_vec2(), g, Color32::WHITE);
+}
+
+/// Behind white letters on any picture.
+const ON_PICTURE: Color32 = Color32::from_rgba_unmultiplied_const(14, 14, 20, 200);
+
 /// A dark sign with white text, on a picture or a segment.
 pub fn sign(p: &Painter, at: Pos2, anchor: Align2, text: &str, size: f32) -> Rect {
     let g = p.layout_no_wrap(text.into(), medium(size), Color32::WHITE);
     let r = anchor.anchor_size(at, g.size() + vec2(14.0, 6.0));
-    p.rect_filled(r, 6.0, Color32::from_rgba_unmultiplied(14, 14, 20, 200));
+    p.rect_filled(r, 6.0, ON_PICTURE);
     p.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
     r
 }
@@ -739,6 +827,22 @@ mod tests {
         assert_eq!(held(vec![], ctrl), ctrl);
     }
 
+    /// Otherwise there would be boxes in place of letters, but only on computers
+    /// that have no font of their own for them.
+    #[test]
+    fn u5_our_fonts_have_every_letter_of_our_texts() {
+        let files = [include_str!("words/mod.rs"), include_str!("words/bar.rs"), include_str!("words/editor.rs"), include_str!("words/settings.rs"), include_str!("words/german.rs"), include_str!("words/french.rs"), include_str!("words/italian.rs"), include_str!("words/russian.rs"), include_str!("words/chinese.rs")];
+        let lines = files.iter().flat_map(|f| f.lines()).filter(|l| !l.trim_start().starts_with("//"));
+        let mut all: Vec<char> = lines.flat_map(str::chars).filter(|c| !c.is_ascii()).chain(['\u{a0}', '\u{202f}']).collect();
+        all.sort_unstable();
+        all.dedup();
+        assert!(all.len() > 600, "{}", all.len());
+        for font in [FontId::proportional(13.0), medium(13.0), strong(13.0)] {
+            let missing: String = measured(|p| p.fonts_mut(|f| all.iter().filter(|c| !f.has_glyph(&font, **c)).collect()));
+            assert_eq!(missing, "", "run scripts/chinese-font.py");
+        }
+    }
+
     /// How well a colour can be read on another one, from 1 to 21.
     fn contrast(a: Color32, b: Color32) -> f32 {
         let light = |c: Color32| {
@@ -783,7 +887,7 @@ mod tests {
     fn u1_numbers_show_and_can_be_typed() {
         let off = Unit { zero: Some("Off"), ..PERCENT };
         assert_eq!([PERCENT.say(0.5), PIXELS.say(59.6), TIMES.say(1.84), SECONDS.say(3.0), off.say(0.001), off.say(0.25)], ["50%", "60", "1.8×", "3.0 s", "Off", "25%"]);
-        assert_eq!(Unit { by: 1.0, digits: 0, sign: " ms", zero: None }.say(-0.2), "0 ms");
+        assert_eq!(MILLISECONDS.say(-0.2), "0 ms");
         assert_eq!((PERCENT.read("50 %"), PERCENT.read("7"), TIMES.read("1,5×"), SECONDS.read("abc")), (Some(0.5), Some(0.07), Some(1.5), None));
         assert_eq!((PERCENT.round(0.504), TIMES.round(1.849)), (0.5, 1.8));
     }

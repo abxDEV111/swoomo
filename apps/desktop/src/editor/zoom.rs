@@ -1,9 +1,9 @@
 //! Z2, Z3, Z4. Zooms in the editor: changing the list, the settings of one, and
 //! choosing in the picture what it shows.
 
-use crate::theme::{TIMES, colors, dim, named, pulled, segments, sign, slider, switch};
+use crate::theme::{TIMES, advice, colors, dim, named, pulled, segments, slider, switch};
 use crate::words::editor as w;
-use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::ops::Range;
 use swoomo_export::{Ground, in_video};
 use swoomo_motion::LEAD;
@@ -195,7 +195,7 @@ pub fn over(ui: &mut Ui, place: Rect, picture: &Response, ground: &Ground, z: &m
     }
     p.rect_stroke(at, 0.0, Stroke::new(2.0, colors().accent), StrokeKind::Middle);
     super::crop::squares(&p, at);
-    sign(&p, pos2(place.center().x, place.bottom() - 10.0), Align2::CENTER_BOTTOM, w().zoom_fills, 12.0);
+    advice(&p, place, w().zoom_fills);
 }
 
 #[cfg(test)]

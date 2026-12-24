@@ -18,9 +18,16 @@ pub struct Old {
     pub path: PathBuf,
     pub name: String,
     pub seconds: f64,
-    /// "Today, 14:02"
-    pub when: String,
+    /// When it was recorded.
+    pub made: SystemTime,
     pub picture: Option<TextureHandle>,
+}
+
+impl Old {
+    /// "Today, 14:02", in the language of now.
+    pub fn when(&self) -> String {
+        when(self.made, SystemTime::now())
+    }
 }
 
 /// `None` until the list has been read. The pictures arrive one by one.
@@ -70,7 +77,7 @@ fn read(path: &Path) -> Option<Old> {
         path: path.to_owned(),
         name: path.file_stem()?.to_string_lossy().into_owned(),
         seconds: length as f64 / 1e9,
-        when: when(changed, SystemTime::now()),
+        made: changed,
         picture: None,
     })
 }

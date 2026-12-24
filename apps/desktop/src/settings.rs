@@ -25,6 +25,21 @@ pub enum Theme {
     Dark,
 }
 
+/// U5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    #[default]
+    System,
+    English,
+    German,
+    French,
+    Italian,
+    Russian,
+    /// With simplified characters.
+    Chinese,
+}
+
 /// An area, and the size of the screen it was chosen on.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Area {
@@ -56,6 +71,8 @@ pub struct Settings {
     /// Where the user put the bar: its bottom middle, in screen pixels.
     pub bar_at: Option<(i32, i32)>,
     pub theme: Theme,
+    #[serde(deserialize_with = "known")]
+    pub language: Language,
     /// Where recordings go. `None` is Swoomo in the folder for videos. The
     /// recorder reads this too, in `swoomo_control::recordings_folder`.
     pub folder: Option<PathBuf>,
@@ -82,6 +99,11 @@ fn seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     })
 }
 
+/// A newer Swoomo may know more languages. All other settings must stay then.
+fn known<'de, D: Deserializer<'de>>(d: D) -> Result<Language, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -99,6 +121,7 @@ impl Default for Settings {
             setup_seen: false,
             bar_at: None,
             theme: Theme::System,
+            language: Language::System,
             folder: None,
             auto_zoom: true,
             small_copy: true,
@@ -178,6 +201,16 @@ mod tests {
         assert_eq!((s.source, s.system, s.microphone, s.countdown), (Source::Area, false, true, 3));
         let text = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn u5_a_language_from_the_future_loses_nothing_else() {
+        let read = |language: &str| serde_json::from_str::<Settings>(&format!(r#"{{"theme":"dark","language":{language},"countdown":5}}"#)).unwrap();
+        for unknown in [r#""klingon""#, "7", "null"] {
+            let s = read(unknown);
+            assert_eq!((s.language, s.theme, s.countdown), (Language::System, Theme::Dark, 5), "{unknown}");
+        }
+        assert_eq!(read(r#""chinese""#).language, Language::Chinese);
     }
 
     #[test]

@@ -27,7 +27,7 @@ use crate::icons::Icon;
 use crate::settings::{self, Settings};
 use crate::settings_window::{self, Page, SettingsWindow};
 use crate::theme::{self, button, colors, dim, icon_button, pulled, sheet, title};
-use crate::words::editor as w;
+use crate::words::{self, editor as w, why};
 use background::Background;
 use chosen::Thing;
 use crop::{Cropping, Done};
@@ -251,7 +251,7 @@ impl Editor {
         // Broken settings must not lock anyone out of a recording.
         let (edit, message) = match project.load_edit() {
             Ok(e) => (e, None),
-            Err(e) => (Edit::default(), Some(Message::error((w().broken_settings)(&format!("{e:#}"))))),
+            Err(e) => (Edit::default(), Some(Message::error((w().broken_settings)(&why(&e))))),
         };
         // Until the recording is open. Then nothing jumps.
         let (notes, items) = (!edit.notes.is_empty(), !edit.items.is_empty());
@@ -307,7 +307,7 @@ impl Editor {
         if self.changed.take().is_some()
             && let Err(e) = self.project.save_edit(&self.edit)
         {
-            self.message = Some(Message::error((w().not_saved)(&format!("{e:#}"))));
+            self.message = Some(Message::error((w().not_saved)(&why(&e))));
         }
     }
 
@@ -855,7 +855,7 @@ impl Editor {
         }
         drop(s);
         if let Err(e) = saved {
-            self.message = Some(Message::error((w().settings_not_saved)(&format!("{e:#}"))));
+            self.message = Some(Message::error((w().settings_not_saved)(&why(&e))));
         }
         if width.is_some() || height.is_some() {
             ui.ctx().request_repaint();
@@ -897,7 +897,7 @@ impl Editor {
                             self.changed = None;
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
-                        Err(e) => self.message = Some(Message::error(format!("{e:#}"))),
+                        Err(e) => self.message = Some(Message::error(why(&e))),
                     }
                 }
                 if button(ui, w().keep).clicked() {
@@ -958,7 +958,14 @@ fn middle(ui: &Ui, area: Rect, color: Color32, text: &str) {
 
 impl eframe::App for Editor {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        theme::follow(ctx, lock(&self.settings).theme);
+        let (theme, language) = {
+            let s = lock(&self.settings);
+            (s.theme, s.language)
+        };
+        theme::follow(ctx, theme);
+        if words::follow(language) {
+            ctx.request_repaint();
+        }
         if let Some(t) = self.changed {
             if t.elapsed() >= SAVE { self.save() } else { ctx.request_repaint_after(SAVE) }
         }

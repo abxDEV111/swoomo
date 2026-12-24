@@ -17,6 +17,7 @@ words! { Settings {
     system: "Like the system",
     light: "Light",
     dark: "Dark",
+    language: "Language",
     folder: "Save recordings in",
     change: "Change",
     usual_folder: "Usual folder",
@@ -83,6 +84,8 @@ words! { Settings {
     // Storage
     recordings(n: usize): match n { 0 => "No recordings".into(), 1 => "1 recording".into(), n => format!("{n} recordings") },
     videos(n: usize): if n == 1 { "1 exported video".into() } else { format!("{n} exported videos") },
+    /// "3 recordings", and how much room they take.
+    with_size(what: &str, size: &str): format!("{what}, {size}"),
     free(size: &str): format!("{size} free on this disk"),
     open_folder: "Open folder",
     storage_about: "A recording keeps the original pictures and sounds, so that you can edit it again. Delete it once you have exported the video and need no more changes.",

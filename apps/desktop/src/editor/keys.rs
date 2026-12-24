@@ -1,7 +1,7 @@
 //! The list of all keys. It has a window of its own, and the settings show it.
 
 use crate::theme::{button, colors, cut_off, dim, medium, sheet, title};
-use crate::words::editor as w;
+use crate::words::{editor as w, numbers};
 use eframe::egui::{self, Label, ScrollArea, Sense, Ui, vec2};
 
 /// A key, and what it does.
@@ -44,12 +44,13 @@ fn all() -> [(&'static str, &'static str); 29] {
 pub fn key_table(ui: &mut Ui) {
     let font = medium(12.0);
     let width = |t: &str| ui.painter().layout_no_wrap(t.into(), font.clone(), colors().text).size().x + 14.0;
-    let widest = all().iter().map(|k| width(k.0)).fold(0.0, f32::max).min(ui.available_width() * 0.45);
+    let all = all().map(|(key, what)| (numbers().keys(key), what));
+    let widest = all.iter().map(|k| width(&k.0)).fold(0.0, f32::max).min(ui.available_width() * 0.45);
     ui.spacing_mut().item_spacing = vec2(16.0, 7.0);
-    for (key, what) in all() {
+    for (key, what) in all {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(widest, 22.0), Sense::hover());
-            let name = cut_off(ui, key, font.clone(), colors().text, widest - 14.0);
+            let name = cut_off(ui, &key, font.clone(), colors().text, widest - 14.0);
             let body = r.with_max_x(r.left() + name.size().x + 14.0);
             ui.painter().rect_filled(body, 6.0, colors().raised);
             ui.painter().galley(body.center() - name.size() / 2.0, name, colors().text);

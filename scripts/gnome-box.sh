@@ -7,6 +7,8 @@
 set -euo pipefail
 # Programs in here still see this computer's own camera. Never use it.
 export SWOOMO_FAKE_CAMERA=${SWOOMO_FAKE_CAMERA:-1}
+# They speak English, whatever this computer speaks: the tests look for names.
+export LC_ALL=C.UTF-8; unset LANGUAGE
 card=/dev/dri/renderD128
 [ -r $card ] || { echo "no graphics card at $card" >&2; exit 1; }
 image=swoomo-test-gnome:1

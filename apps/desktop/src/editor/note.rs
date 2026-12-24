@@ -4,7 +4,7 @@
 use super::crop::zone;
 use super::panel::{Ask, Panel, swatches, tiles};
 use crate::icons::{Icon, icon};
-use crate::theme::{PERCENT, PIXELS, button, choice, colors, cut_off, dim, focus_ring, heading, named, number, pulled, segments_called, slider, strong, switch};
+use crate::theme::{PERCENT, PIXELS, button, choice, colors, cut_off, dim, fitted, focus_ring, heading, named, number, pulled, segments_called, slider, strong, switch};
 use crate::words::editor as w;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Color32, CursorIcon, FontId, Popup, PopupCloseBehavior, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2};
@@ -248,7 +248,7 @@ fn style(ui: &Ui, s: TextStyle, r: Rect, b: &Response, n: &mut Note) {
     }
     p.text(middle, egui::Align2::CENTER_CENTER, "Aa", strong(if s == TextStyle::Title { 20.0 } else { 14.0 }), ink);
     let color = if on { c.text } else { c.dim };
-    let g = cut_off(ui, name, FontId::proportional(11.5), color, r.width() - 6.0);
+    let g = fitted(ui, name, &[11.5, 11.0, 10.5, 10.0].map(FontId::proportional), color, r.width() - 6.0);
     p.galley(pos2(r.center().x - g.size().x / 2.0, r.bottom() - 11.0 - g.size().y / 2.0), g, color);
     named(b, &(w().style_say)(name), Some(on));
     if b.clicked() && !on {
@@ -563,7 +563,7 @@ impl Pen {
                 p.circle_filled(*end, stroke.width / 2.0, stroke.color);
             }
         }
-        crate::theme::sign(&p, pos2(on.place.center().x, on.place.bottom() - 10.0), egui::Align2::CENTER_BOTTOM, w().draw_hint, 12.0);
+        crate::theme::advice(&p, on.place, w().draw_hint);
         if !r.drag_stopped() || self.line.is_empty() {
             return None;
         }

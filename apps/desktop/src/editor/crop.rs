@@ -3,8 +3,8 @@
 
 use super::panel::{body, head};
 use crate::icons::{Icon, icon};
-use crate::theme::{self, PIXELS, button, colors, cut_off, dim, heading, number, primary, segments, strong};
-use crate::words::editor as w;
+use crate::theme::{self, PIXELS, button, colors, dim, heading, number, primary, segments, strong};
+use crate::words::{editor as w, numbers};
 use eframe::egui::{self, Color32, CursorIcon, FontId, Key, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use swoomo_project::Crop;
 
@@ -191,10 +191,10 @@ impl Cropping {
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if primary(ui, w().done).on_hover_text("Enter").clicked() {
+                if primary(ui, w().done).on_hover_text(numbers().enter).clicked() {
                     done = Some(self.result());
                 }
-                if button(ui, w().cancel).on_hover_text("Esc").clicked() {
+                if button(ui, w().cancel).on_hover_text(numbers().escape).clicked() {
                     done = Some(Done::Cancel);
                 }
             });
@@ -224,7 +224,7 @@ impl Cropping {
                 let half = (all.width() - 14.0) / 2.0;
                 let place = Rect::from_min_size(all.min + vec2((half + 14.0) * (i % 2) as f32, 0.0), vec2(half, all.height()));
                 let field = place.with_min_x(place.right() - 58.0);
-                let name = cut_off(ui, names[i], FontId::proportional(12.5), colors().text, field.left() - place.left() - 6.0);
+                let name = theme::fitted(ui, names[i], &[12.5, 11.5, 10.5].map(FontId::proportional), colors().text, field.left() - place.left() - 4.0);
                 ui.painter().galley(place.left_center() - vec2(0.0, name.size().y / 2.0), name, colors().text);
                 let most = if i % 2 == 0 { size.0 } else { size.1 };
                 let least = if i < 2 { (most * Crop::LEAST).ceil() } else { 0.0 };

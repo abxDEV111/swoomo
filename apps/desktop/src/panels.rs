@@ -8,9 +8,9 @@ use crate::icons::{Icon, icon};
 use crate::recent::Old;
 use crate::settings::Source;
 use crate::settings_window::{self, SettingsWindow, line, waiting};
-use crate::theme::{choice, colors, dim, focus_ring, icon_button, named, primary, segments, strong, title};
+use crate::theme::{choice, colors, cut_off, dim, focus_ring, icon_button, named, primary, segments, strong, title};
 use crate::tray::clock;
-use crate::words::bar as w;
+use crate::words::{bar as w, numbers};
 use eframe::egui::{self, FontId, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, ViewportCommand, ViewportId, WindowLevel, pos2, vec2};
 use std::time::{Duration, Instant};
 use swoomo_control::recordings_folder;
@@ -398,12 +398,12 @@ impl App {
                         self.me.ask(Do::Cancel);
                     }
                     // Beside the bar, because no colour can be read on all of it.
-                    ui.add_sized([36.0, 20.0], egui::Label::new(dim(format!("{:.0}%", p * 100.0))));
+                    ui.add_sized([40.0, 20.0], egui::Label::new(dim(numbers().percent(*p))));
                     ui.add(egui::ProgressBar::new(*p).desired_height(8.0).fill(colors().accent));
                 });
             })),
             Mp4::Saved(path) => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if primary(ui, w().play).clicked() {
                         self.me.ask(Do::OpenFolder(path.clone()));
                     }
@@ -415,7 +415,7 @@ impl App {
                 if let Mp4::Failed(why) = other {
                     ui.label(RichText::new((w().mp4_failed)(why)).color(colors().red));
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if primary(ui, w().edit).clicked() {
                         self.me.ask(Do::Edit(d.project.clone()));
                     }
@@ -469,12 +469,12 @@ fn recording(ui: &mut Ui, o: &Old) -> egui::Response {
         None => icon(p, Icon::Screen, frame.center(), 18.0, colors().line),
     }
     let left = frame.right() + 12.0;
-    let name = egui::WidgetText::from(RichText::new(&o.name).font(strong(13.0)));
-    let g = name.into_galley(ui, Some(egui::TextWrapMode::Truncate), r.right() - left - 44.0, egui::TextStyle::Body);
+    let edit = p.layout_no_wrap(w().edit.into(), FontId::proportional(12.5), colors().text.gamma_multiply(over));
+    let g = cut_off(ui, &o.name, strong(13.0), colors().text, r.right() - left - edit.size().x - 22.0);
     let p = ui.painter();
     p.galley(pos2(left, r.center().y - g.size().y - 1.0), g, colors().text);
-    p.text(pos2(left, r.center().y + 3.0), egui::Align2::LEFT_TOP, format!("{}   {}", clock(o.seconds), o.when), FontId::proportional(12.0), colors().dim);
-    p.text(pos2(r.right() - 12.0, r.center().y), egui::Align2::RIGHT_CENTER, w().edit, FontId::proportional(12.5), colors().text.gamma_multiply(over));
+    p.text(pos2(left, r.center().y + 3.0), egui::Align2::LEFT_TOP, format!("{}   {}", clock(o.seconds), o.when()), FontId::proportional(12.0), colors().dim);
+    p.galley(pos2(r.right() - 12.0 - edit.size().x, r.center().y - edit.size().y / 2.0), edit, colors().text);
     focus_ring(ui, &b, 10);
     b
 }
