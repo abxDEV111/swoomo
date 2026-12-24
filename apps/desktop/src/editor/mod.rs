@@ -18,6 +18,7 @@ mod preview;
 mod rail;
 mod thing;
 mod timeline;
+mod title;
 mod tools;
 mod zoom;
 
@@ -33,7 +34,7 @@ use crop::{Cropping, Done};
 use eframe::egui::{self, Color32, CursorIcon, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2};
 use export::Export;
 use history::History;
-use item::Items;
+use item::{Items, New};
 pub use keys::key_table;
 use little::Little;
 use panel::{Ask, Panel};
@@ -43,8 +44,9 @@ use rail::{Go, Group};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_export::{Held, Movie};
-use swoomo_project::{CameraLook, ClickEffect, Crop, Cuts, Edit, Effect, Frame, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Track as Sound, View, ZoomPart};
+use swoomo_export::{Held, Movie, title_whole};
+use swoomo_project::{CameraLook, ClickEffect, Clip, Crop, Cuts, Edit, Effect, Frame, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Title, Track as Sound, View, ZoomPart};
+use swoomo_render::Area;
 use timeline::{Act, Given, Lane, Timeline, Track};
 use zoom::Zooms;
 
@@ -220,8 +222,9 @@ fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
     if !cropping {
         return e;
     }
-    let camera = CameraLook::hidden();
-    Edit { crop: None, frame: None, camera, items: vec![], notes: vec![], click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
+    // E20. Without the title cards, the video counts in running time.
+    let (camera, clips) = (CameraLook::hidden(), e.clips.iter().filter(|c| !c.is_card()).cloned().collect::<Vec<Clip>>());
+    Edit { crop: None, frame: None, camera, clips, items: vec![], notes: vec![], click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
 }
 
 /// U1. What stands between two parts of the window. It can be pulled, and shows
@@ -329,16 +332,28 @@ impl Editor {
         if o.transport.playing() { o.transport.play(t, &o.cuts, self.edit.rows) } else { o.transport.stop(t) }
     }
 
-    /// Uses other cuts. The same moment of the recording stays on the screen.
+    /// Uses other cuts. The same moment stays on the screen.
     fn set_cuts(&mut self, cuts: Cuts) {
         let Some(o) = &mut self.open else { return };
         self.edit.clips = cuts.to_clips();
         if cuts == *o.cuts {
             return;
         }
-        let at = cuts.nearest(o.cuts.recording(o.transport.now()));
+        let (at, same) = (cuts.follow(&o.cuts, o.transport.now()), cuts.same_times(&o.cuts));
         o.cuts = Arc::new(cuts);
+        // E20. Another look of a title card must not interrupt the sound.
+        if same {
+            return;
+        }
         if o.transport.playing() { o.transport.play(at, &o.cuts, self.edit.rows) } else { o.transport.stop(at) }
+    }
+
+    /// E20. Shows all of this title card, after a change. Not while it plays.
+    fn show_title(&self, i: usize) {
+        if let Some(o) = self.open.as_ref().filter(|o| !o.transport.playing() && o.cuts.clips().get(i).is_some_and(Clip::is_card)) {
+            let whole = title_whole(&o.cuts, i);
+            self.jump(o.transport.now().clamp(whole.start, whole.end));
+        }
     }
 
     /// Z3. All zooms as they are now.
@@ -361,7 +376,7 @@ impl Editor {
         if let (Some(i), Some(o)) = (moved, &self.open)
             && let Some(place) = Zooms::new(all.clone(), self.edit.auto_zoom, &o.cuts).place(i)
             && !all[i].stay
-            && let Some(spot) = o.movie.pointer_at(o.cuts.recording(zoom::arrives(place)))
+            && let Some(spot) = o.movie.pointer_at(o.cuts.recording(zoom::arrives(place, &o.cuts)))
         {
             (all[i].x, all[i].y) = spot;
         }
@@ -375,7 +390,9 @@ impl Editor {
             return None;
         }
         let zooms = self.zooms();
-        let (now, stays) = (self.open.as_ref()?.transport.now(), zooms.all.get(i)?.stay);
+        let (o, stays) = (self.open.as_ref()?, zooms.all.get(i)?.stay);
+        // E20. Under a title card, nobody could see it.
+        let now = Some(o.transport.now()).filter(|t| o.cuts.card_at(*t).is_none())?;
         zooms.place(i).filter(|r| stays && r.start <= now && now <= r.end).map(|_| i)
     }
 
@@ -432,12 +449,10 @@ impl Editor {
             let (Some(line), Some(field)) = (line, on.field(moves)) else { return true };
             let i = chosen.unwrap_or_else(|| {
                 let Some(o) = &self.open else { return 0 };
-                let now = o.transport.now().min(o.cuts.length());
-                let at = item::new_place(Kind::Highlight, now, o.cuts.length());
+                let New { time, later, .. } = item::new_place(Kind::Highlight, o.transport.now(), &o.cuts);
                 // What was just drawn must be there at once.
-                let comes = if now < item::arrives(Kind::Highlight, &at) { Motion::None } else { Motion::Fade };
-                let time = (o.cuts.recording(at.start), o.cuts.recording_end(at.end));
-                self.edit.notes.push(Note { start: time.0, end: time.1, moves, x: 0.0, y: 0.0, width: 0.0, height: 0.0, comes, ..look });
+                let comes = if later { Motion::None } else { Motion::Fade };
+                self.edit.notes.push(Note { start: time.start, end: time.end, moves, x: 0.0, y: 0.0, width: 0.0, height: 0.0, comes, ..look });
                 self.edit.notes.len() - 1
             });
             note::add_line(&mut self.edit.notes[i], &line, field);
@@ -469,6 +484,36 @@ impl Editor {
             o.panel.writing = true;
         }
         hit.is_some()
+    }
+
+    /// E20. The same for the words of the title card that shows, in `drawn`.
+    fn write_title(&mut self, ui: &mut Ui, place: Rect, canvas: &Response, movie: &Movie, i: usize, drawn: Rect) -> bool {
+        let Some(o) = self.open.as_ref().filter(|o| !o.transport.playing() && !self.edit.rows.video.locked) else { return false };
+        // The picture may be one from before the last change.
+        let Some(was) = o.cuts.clips().get(i).and_then(|c| c.title.clone()) else { return false };
+        let on = note::On { place, held: None, canvas: movie.canvas(self.edit.crop) };
+        let (mut new, mut cuts, mut write) = (was.clone(), (*o.cuts).clone(), false);
+        if self.timeline.chosen.only() == Some(Thing::Clip(i)) {
+            write = note::over(ui, &on, &mut new.text, drawn);
+        }
+        theme::named(&ui.interact(drawn, ui.scope_id().with(("title there", i)), Sense::hover()), &(w().note_there)(&new.text.words), None);
+        let hit = canvas.hover_pos().is_some_and(|p| drawn.contains(p));
+        if hit {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let hit = hit && canvas.clicked();
+        if hit {
+            self.timeline.leave();
+            self.timeline.chosen.set(Thing::Clip(i));
+        }
+        if new != was {
+            cuts.set_title(i, new);
+            self.set_cuts(cuts);
+        }
+        if let Some(o) = self.open.as_mut().filter(|_| write || hit && canvas.double_clicked()) {
+            o.panel.writing = true;
+        }
+        hit
     }
 
     /// E9, E10. The chosen one, if it is there at the white line and can be
@@ -553,15 +598,19 @@ impl Editor {
             }
             ui.ctx().request_repaint();
         }
-        self.preview.ask(Want { edit: self.look.clone(), size: self.size.unwrap_or(pixels), t: t.min(o.cuts.length() - 1), playing: o.transport.playing() });
-        let (mut small, mut ground, mut held, mut notes) = (None, None, None, vec![]);
+        let t = t.min(o.cuts.length() - 1);
+        let asked = if self.cropping.is_some() { o.cuts.run_under(t) } else { t };
+        self.preview.ask(Want { edit: self.look.clone(), size: self.size.unwrap_or(pixels), t: asked, playing: o.transport.playing() });
+        let (mut small, mut ground, mut held, mut notes, mut title) = (None, None, None, vec![], None);
         if let Some(d) = self.preview.picture() {
             (small, ground, held, self.looks_at) = (d.small, d.ground, d.held, Some(d.looks_at));
-            notes = d.notes.iter().map(|(i, a)| (*i, Rect::from_min_size(place.min + vec2(a.x, a.y) * size, vec2(a.width, a.height) * size))).collect();
+            let there = |(i, a): &(usize, Area)| (*i, Rect::from_min_size(place.min + vec2(a.x, a.y) * size, vec2(a.width, a.height) * size));
+            notes = d.notes.iter().map(there).collect();
+            title = d.title.as_ref().map(there);
             if let Some(id) = self.screen.texture(&d, ui.ctx(), frame) {
                 egui::Image::new((id, size)).paint_at(ui, place);
             }
-            if d.number != self.shown && t > now {
+            if d.number != self.shown && t > now && t == asked {
                 // It leaves this window one frame from now, and the desktop
                 // needs one more to put all windows together. If it shows an
                 // earlier moment than what is heard then, ask sooner.
@@ -605,8 +654,12 @@ impl Editor {
         if let (Some(i), Some(h)) = (self.places(), &held) {
             item::over(ui, place, h, uncropped, &mut self.edit.items[i]);
         }
-        let on_note = self.write_over(ui, place, &canvas, &movie, &notes);
-        if self.edit.camera != before || self.edit.items != was || self.edit.notes != words {
+        let clips = self.edit.clips.clone();
+        let on_note = match title {
+            Some((i, r)) => self.write_title(ui, place, &canvas, &movie, i, r),
+            None => self.write_over(ui, place, &canvas, &movie, &notes),
+        };
+        if self.edit.camera != before || self.edit.items != was || self.edit.notes != words || self.edit.clips != clips {
             self.changed = Some(Instant::now());
             ui.ctx().request_repaint();
         }
@@ -666,7 +719,7 @@ impl Editor {
                 if let Some(was) = items.place(i) {
                     let v = &mut self.edit.items[i];
                     if to.start != was.start {
-                        v.start = cuts.recording(to.start);
+                        v.start = cuts.recording_start(to.start);
                     }
                     if to.end != was.end {
                         v.end = cuts.recording_end(to.end);
@@ -677,7 +730,7 @@ impl Editor {
                 if let Some(was) = written.place(i) {
                     let n = &mut self.edit.notes[i];
                     if to.start != was.start {
-                        n.start = cuts.recording(to.start);
+                        n.start = cuts.recording_start(to.start);
                     }
                     if to.end != was.end {
                         n.end = cuts.recording_end(to.end);
@@ -700,6 +753,25 @@ impl Editor {
                 c.bring_back(i);
                 self.timeline.chosen.clear();
                 self.set_cuts(c);
+            }
+            Some(Act::TitleLength(i, length)) => {
+                let mut c = (*cuts).clone();
+                if let Some(title) = c.clips()[i].title.clone() {
+                    c.set_title(i, Title { length, ..title });
+                }
+                o.transport.stop(now);
+                self.set_cuts(c);
+                self.jump(title_whole(self.open.as_ref().map_or(&cuts, |o| &o.cuts), i).start);
+            }
+            Some(Act::MoveTitle(i, t)) => {
+                let mut c = (*cuts).clone();
+                let i = c.move_title(i, t);
+                let there = title_whole(&c, i).start;
+                self.set_cuts(c);
+                self.timeline.chosen.set(Thing::Clip(i));
+                if !playing {
+                    self.jump(there);
+                }
             }
             Some(Act::Marker(i, t)) => self.edit.markers[i].t = t,
             Some(Act::Part { before, i, to }) => {
@@ -741,6 +813,9 @@ impl Editor {
         }
         if cuts != *o.cuts {
             self.set_cuts(cuts);
+            if let Some(Thing::Clip(i)) = self.timeline.chosen.only() {
+                self.show_title(i);
+            }
         }
         match ask {
             Some(Ask::Back) => self.timeline.chosen.clear(),

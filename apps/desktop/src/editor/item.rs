@@ -52,19 +52,31 @@ impl Items {
     }
 }
 
-/// Where a new one goes, for the white line at `now`: a highlight is all there
-/// at that moment.
-pub fn new_place(kind: Kind, now: i64, length: i64) -> Range<i64> {
-    let long = Item::LENGTH.min(length);
-    let start = if kind.hides() { now } else { now - COMES };
-    // At the very end there would be nothing left of it.
-    let start = if length - start < 5 * Item::LEAST { length - long } else { start }.max(0);
-    start..(start + long).min(length)
+/// Something new for the white line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct New {
+    /// In the recording.
+    pub time: Range<i64>,
+    /// The moment of the video at which it is all there.
+    pub there: i64,
+    /// There is nothing of it yet where the white line is.
+    pub later: bool,
 }
 
-/// The moment at which a highlight is all there.
-pub fn arrives(kind: Kind, place: &Range<i64>) -> i64 {
-    if kind.hides() { place.start } else { place.start + COMES.min((place.end - place.start) / 3) }
+/// Where a new one goes, if the white line is at `now`: a highlight is all there
+/// at that moment. After a title card, it begins with the recording.
+pub fn new_place(kind: Kind, now: i64, cuts: &Cuts) -> New {
+    let now = now.clamp(0, cuts.length());
+    // In running time, no card is in its way.
+    let (running, on_card) = (cuts.running(), cuts.card_at(now).is_some());
+    let (length, at) = (running.length(), cuts.run(now));
+    let long = Item::LENGTH.min(length);
+    let start = if kind.hides() || on_card { at } else { at - COMES };
+    // At the very end there would be nothing left of it.
+    let start = if length - start < 5 * Item::LEAST { length - long } else { start }.max(0);
+    let end = (start + long).min(length);
+    let there = cuts.wait(if kind.hides() { start } else { start + COMES.min((end - start) / 3) });
+    New { time: running.recording(start)..running.recording_end(end), there, later: on_card || now < there }
 }
 
 /// The settings of one. `shape` is the recorded picture's width and height.
@@ -168,7 +180,7 @@ pub fn in_view(((x, y), level): ((f32, f32), f32)) -> Item {
 mod tests {
     use super::*;
     use eframe::egui::pos2;
-    use swoomo_project::Clip;
+    use swoomo_project::{Clip, Title};
 
     const S: i64 = 1_000_000_000;
 
@@ -183,7 +195,7 @@ mod tests {
         assert_eq!(lines(&[], &whole), (vec![], 1));
         assert_eq!(lines(&[item(0, 3), item(3, 5), item(2, 4), item(1, 9), item(6, 7)], &whole), (vec![(0, 0), (1, 0), (2, 1), (3, 2), (4, 0)], 3));
         // One that was cut out takes no line.
-        let cut = Cuts::new(&[Clip { start: 0, end: 5 * S, speed: 1.0 }, Clip { start: 8 * S, end: 20 * S, speed: 1.0 }], 20 * S);
+        let cut = Cuts::new(&[Clip::new(0, 5 * S, 1.0), Clip::new(8 * S, 20 * S, 1.0)], 20 * S);
         assert_eq!(lines(&[item(6, 7), item(4, 9), item(9, 10)], &cut), (vec![(1, 0), (2, 0)], 1));
     }
 
@@ -191,16 +203,30 @@ mod tests {
     fn e10_a_new_one_shows_at_the_white_line() {
         for kind in [Kind::Highlight, Kind::Blur] {
             for (now, length) in [(0, 60 * S), (30 * S, 60 * S), (60 * S, 60 * S), (59 * S, 60 * S), (0, S / 2), (S / 2, S / 2)] {
-                let p = new_place(kind, now, length);
+                let New { time: p, there, later } = new_place(kind, now, &Cuts::new(&[], length));
                 assert!(p.start >= 0 && p.end <= length && p.end - p.start >= (Item::LEAST * 5).min(length), "{kind:?} {now} {length}: {p:?}");
-                assert!(p.start <= now && now <= p.end);
+                assert!(p.start <= now && now <= p.end && p.contains(&there) && later == (now < there));
             }
         }
-        assert_eq!(new_place(Kind::Highlight, 30 * S, 60 * S).start, 30 * S - COMES);
-        assert_eq!(arrives(Kind::Highlight, &(30 * S - COMES..40 * S)), 30 * S);
+        assert_eq!(new_place(Kind::Highlight, 30 * S, &Cuts::new(&[], 60 * S)), New { time: 30 * S - COMES..33 * S - COMES, there: 30 * S, later: false });
         // In the middle of what shows, also at an edge of the picture.
         let i = in_view(((0.6, 0.3), 2.0));
         assert!((pos2(i.x + i.width / 2.0, i.y + i.height / 2.0) - pos2(0.6, 0.3)).length() < 1e-6 && i.width == 0.15);
         assert_eq!(in_view(((1.0, 0.0), 1.0)).x, 0.7);
+    }
+
+    #[test]
+    fn e20_a_new_one_begins_after_a_title_card() {
+        let mut cuts = Cuts::new(&[], 20 * S);
+        cuts.add_title(10 * S, Title::default());
+        for now in [10 * S, 12 * S] {
+            assert_eq!(new_place(Kind::Highlight, now, &cuts), New { time: 10 * S..13 * S, there: 13 * S + COMES, later: true });
+            assert_eq!(new_place(Kind::Blur, now, &cuts), New { time: 10 * S..13 * S, there: 13 * S, later: true });
+        }
+        // One before the card goes on after it, and is as long as any other.
+        assert_eq!(new_place(Kind::Blur, 9 * S, &cuts), New { time: 9 * S..12 * S, there: 9 * S, later: false });
+        // Nothing comes after the last one.
+        cuts.add_title(cuts.length(), Title::default());
+        assert_eq!(new_place(Kind::Blur, cuts.length(), &cuts), New { time: 17 * S..20 * S, there: 20 * S, later: true });
     }
 }

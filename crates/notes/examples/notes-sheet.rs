@@ -13,7 +13,7 @@ fn main() -> anyhow::Result<()> {
     let mut page = Pixmap::new(1920, 1080).unwrap();
     page.fill(Color::from_rgba8(150, 175, 190, 255));
     let mut put = |n: Note, x: f32, y: f32, letters: Option<usize>| {
-        let scale = Scale { unit: (1920.0, 1080.0), pixels: 1.0, part: (x.fract(), y.fract()), level: 1.0 };
+        let scale = Scale { unit: (1920.0, 1080.0), pixels: 1.0, part: (x.fract(), y.fract()), level: 1.0, tight: false };
         let start = std::time::Instant::now();
         let known = painter.letters(&n, scale.unit);
         let Some(d) = painter.draw(&n, &scale, letters) else { return println!("nothing for {:?}", n.kind) };

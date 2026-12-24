@@ -4,7 +4,7 @@ use swoomo_notes::{Drawn, Painter, Scale, add_picture};
 use swoomo_project::{Note, NoteKind, TextStyle};
 
 const UNIT: (f32, f32) = (1920.0, 1080.0);
-const ONE: Scale = Scale { unit: UNIT, pixels: 1.0, part: (0.0, 0.0), level: 1.0 };
+const ONE: Scale = Scale { unit: UNIT, pixels: 1.0, part: (0.0, 0.0), level: 1.0, tight: false };
 
 /// Looking for all fonts takes a while, so only once.
 fn painter() -> MutexGuard<'static, Painter> {
@@ -82,6 +82,20 @@ fn e18_lines_break_at_the_width() {
     }
 }
 
+/// E20. On a title card, one must not see how long the lines may get.
+#[test]
+fn e20_the_field_behind_words_can_end_beside_them() {
+    let mut p = painter();
+    let wide = |p: &mut Painter, words: &str, tight| { let e = seen(&p.draw(&Note { width: 0.8, style: TextStyle::Accent, ..text(words) }, &Scale { tight, ..ONE }, None).unwrap()); e[2] - e[0] };
+    let alone = p.extent(&Note { style: TextStyle::Accent, ..text("Part 2") }, UNIT);
+    assert!((wide(&mut p, "Part 2", false) - 0.8 * 1920.0).abs() < 2.0);
+    assert!((wide(&mut p, "Part 2", true) - (alone.right - alone.left)).abs() < 2.0);
+    // Several lines never need more than there is.
+    let long = "One two three four five six ".repeat(8);
+    let width = wide(&mut p, &long, true);
+    assert!(width > 0.6 * 1920.0 && width < 0.8 * 1920.0 + 1.0, "{width}");
+}
+
 /// The same shape at every size, so that nothing jumps when a zoom gets a
 /// sharper picture, and never outside of what `extent` says.
 #[test]
@@ -106,7 +120,7 @@ fn e18_e19_same_place_at_every_size() {
         let e = p.extent(n, UNIT);
         let first = seen(&p.draw(n, &Scale { level: 4.0, ..ONE }, None).unwrap());
         for (pixels, part, level) in [(1.0, (0.0, 0.0), 1.0), (1.0, (0.5, 0.25), 1.0), (2.0, (0.9, 0.0), 2.0), (0.5, (0.0, 0.0), 1.0)] {
-            let d = p.draw(n, &Scale { unit: UNIT, pixels, part, level }, None).unwrap();
+            let d = p.draw(n, &Scale { pixels, part, level, ..ONE }, None).unwrap();
             let s = seen(&d);
             for i in 0..4 {
                 let is = (s[i] - if i % 2 == 0 { part.0 } else { part.1 }) / pixels;

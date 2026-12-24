@@ -55,6 +55,9 @@ pub struct Scale {
     pub part: (f32, f32),
     /// Draws it this much larger, for zooms.
     pub level: f32,
+    /// The field behind a text ends beside its longest line, also if there is
+    /// room for longer ones.
+    pub tight: bool,
 }
 
 /// A finished picture.
@@ -163,7 +166,7 @@ impl Painter {
         let to = Transform::from_row(k, 0.0, 0.0, k, (s.part.0 - left as f32) * level, (s.part.1 - top as f32) * level);
         let (w, h) = (n.width * s.unit.0, n.height * s.unit.1);
         match n.kind {
-            NoteKind::Text => self.text(&mut p, n, s.unit.0, to, letters),
+            NoteKind::Text => self.text(&mut p, n, s, to, letters),
             NoteKind::Number => self.number(&mut p, n, to),
             NoteKind::Arrow | NoteKind::Line => shapes::line(&mut p, n, w, h, to),
             NoteKind::Box | NoteKind::Circle => shapes::closed(&mut p, n, w, h, to),

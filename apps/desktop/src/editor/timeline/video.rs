@@ -1,13 +1,43 @@
-//! E1, E2, E6. The segments of the video, their ends, and what was cut out
-//! between them.
+//! E1, E2, E6, E20. The segments of the video and the title cards between them,
+//! their ends, and what was cut out.
 
 use super::super::chosen::Thing;
-use super::{Act, Lane, Now, Pull, SNAP, Timeline, grips, id, length, times};
-use crate::theme::{colors, medium, mix, named, pulled, sign};
+use super::{Act, GAP, Lane, Now, Pull, SNAP, Timeline, grips, id, length, times};
+use crate::icons::{Icon, icon};
+use crate::theme::{colors, cut_off, gradient, medium, mix, named, on_background, pulled, sign, strong};
 use crate::words::editor as w;
-use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use swoomo_project::Title;
 
 pub const CORNERS: f32 = 9.0;
+
+/// What a title card looks like: its background, its words as far as there is
+/// room, and how long it shows. It is faint while it is pulled somewhere else.
+fn look(ui: &Ui, p: &Painter, body: Rect, title: &Title, words: &str, long: &str, faint: bool) {
+    gradient(p, body, CORNERS, title.background);
+    let [r, g, b] = on_background(title.background);
+    let ink = Color32::from_rgb(r, g, b);
+    // They stay in view while a part of the card does.
+    let seen = body.intersect(p.clip_rect());
+    let fits = p.layout_no_wrap(long.into(), medium(11.0), ink).size().x + 32.0 < seen.width();
+    let number = if fits { sign(p, seen.min + vec2(9.0, 6.0), Align2::LEFT_TOP, long, 11.0).right() } else { seen.left() };
+    const SIGN: f32 = 15.0;
+    let room = seen.width() - 2.0 * 14.0 - SIGN - 5.0;
+    let text = (room > 24.0 && !words.is_empty()).then(|| cut_off(ui, words, strong(12.0), ink, room));
+    let half = text.as_ref().map_or(SIGN, |t| SIGN + 5.0 + t.size().x) / 2.0;
+    // In the middle, or below the length if that is in the way.
+    let lower = if seen.center().x - half < number + 6.0 { 10.0 } else { 0.0 };
+    let middle = pos2(seen.center().x, (body.center().y + lower).min(body.bottom() - 10.0));
+    if seen.width() > 2.0 * half + 5.0 {
+        icon(p, Icon::Title, pos2(middle.x - half + SIGN / 2.0, middle.y), SIGN, ink);
+        if let Some(text) = text {
+            p.galley(pos2(middle.x - half + SIGN + 5.0, middle.y - text.size().y / 2.0), text, ink);
+        }
+    }
+    if faint {
+        p.rect_filled(body, CORNERS, colors().panel.gamma_multiply(0.6));
+    }
+}
 
 impl Timeline {
     pub(super) fn video(&mut self, ui: &Ui, row: Rect, n: &Now) -> Option<Act> {
@@ -27,11 +57,16 @@ impl Timeline {
                 continue;
             }
             let body = if all.len() > 1 { body.shrink2(vec2(1.0_f32.min(body.width() / 4.0), 0.0)) } else { body };
+            if let Some(title) = &c.title {
+                act = self.card(ui, body, n, i, title).or(act);
+                continue;
+            }
             let chosen = self.chosen.has(Thing::Clip(i));
+            let (number, count) = g.cuts.number(i);
             let mut lit = chosen;
             if !self.scissors {
                 let r = ui.interact(body, id(("clip", i)), if g.locked(Lane::Video) { Sense::hover() } else { Sense::click() });
-                named(&r, &(w().segment_say)(i + 1, all.len(), &length(c.length()), &times(c.speed)), Some(chosen));
+                named(&r, &(w().segment_say)(number, count, &length(c.length()), &times(c.speed)), Some(chosen));
                 lit |= (r.hovered() || r.has_focus()) && !g.locked(Lane::Video);
                 if r.clicked() {
                     self.strip = Lane::Video;
@@ -87,7 +122,69 @@ impl Timeline {
         act
     }
 
-    /// The ends of the segments can be pulled, from inside each segment.
+    /// E20. A title card, in its own colours. It can be pulled to another place.
+    fn card(&mut self, ui: &Ui, body: Rect, n: &Now, i: usize, title: &Title) -> Option<Act> {
+        let (g, p, locked) = (n.g, ui.painter(), n.g.locked(Lane::Video));
+        let mut act = None;
+        let chosen = self.chosen.has(Thing::Clip(i));
+        let words = title.text.words.split_whitespace().take(12).collect::<Vec<_>>().join(" ");
+        let long = length(title.length);
+        let (mut lit, mut goes) = (chosen, None);
+        if !self.scissors {
+            let r = ui.interact(body, id(("clip", i)), if locked { Sense::hover() } else { Sense::click_and_drag() });
+            let (number, count) = g.cuts.number(i);
+            named(&r, &(w().title_say)(number, count, &long, &words), Some(chosen));
+            lit |= (r.hovered() || r.has_focus()) && !locked;
+            if r.clicked() {
+                self.strip = Lane::Video;
+                if self.choose(ui, g, Thing::Clip(i)) {
+                    act = Some(n.show(r.interact_pointer_pos().unwrap_or(body.center())));
+                }
+            }
+            goes = pulled(&r, body.min).zip(ui.input(|i| i.pointer.interact_pos())).map(|(corner, at)| {
+                let t = n.s.t(at.x).clamp(0, g.cuts.length());
+                (corner, n.near(t, [g.now, g.cuts.length()].into_iter()).unwrap_or(t))
+            });
+            if goes.is_some() && !chosen {
+                self.chosen.set(Thing::Clip(i));
+            }
+            if let Some((_, t)) = goes.filter(|_| r.drag_stopped()) {
+                act = Some(Act::MoveTitle(i, t));
+            }
+        }
+        look(ui, p, body, title, &words, &long, goes.is_some());
+        if lit {
+            p.rect_filled(body, CORNERS, Color32::from_white_alpha(22));
+        }
+        p.rect_stroke(body, CORNERS, Stroke::new(1.0, colors().ink.gamma_multiply(0.16)), StrokeKind::Inside);
+        if chosen {
+            p.rect_stroke(body, CORNERS, Stroke::new(2.0, colors().accent), StrokeKind::Inside);
+        }
+        if lit && goes.is_none() && body.width() > 24.0 {
+            for x in [body.left() + 5.5, body.right() - 5.5] {
+                p.rect_filled(Rect::from_center_size(pos2(x, body.center().y), vec2(7.0, 24.0)), 3.5, Color32::from_black_alpha(170));
+            }
+            grips(p, body, 18.0, Color32::WHITE);
+        }
+        if let Some((corner, t)) = goes {
+            // Above everything: the card in the hand, and where it would go.
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            let mut front = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, id("card in the hand"))).with_clip_rect(ui.clip_rect());
+            front.set_opacity(0.85);
+            let hand = Rect::from_min_size(corner, body.size());
+            look(ui, &front, hand, title, &words, &long, false);
+            front.rect_stroke(hand, CORNERS, Stroke::new(2.0, colors().accent), StrokeKind::Inside);
+            let place = g.cuts.place(i);
+            if !(place.start..=place.end).contains(&t) {
+                front.set_opacity(1.0);
+                let line = Rect::from_center_size(pos2(n.s.x(t), body.center().y), vec2(4.0, body.height() + 2.0 * GAP));
+                front.rect(line, 2.0, colors().accent, Stroke::new(1.5, colors().panel), StrokeKind::Outside);
+            }
+        }
+        act
+    }
+
+    /// The ends of the segments and cards can be pulled, from inside each one.
     fn ends(&mut self, ui: &Ui, row: Rect, n: &Now) -> Option<Act> {
         let (g, s) = (n.g, &n.s);
         let mut act = None;
@@ -107,7 +204,8 @@ impl Timeline {
                     continue;
                 }
                 let r = ui.interact(grip, id(("grip", i, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
-                let name = if start { (w().segment_start)(i + 1) } else { (w().segment_end)(i + 1) };
+                let number = g.cuts.number(i).0;
+                let name = match (c.is_card(), start) { (false, true) => w().segment_start, (false, false) => w().segment_end, (true, true) => w().title_start, (true, false) => w().title_end }(number);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
                 if r.hovered() || r.dragged() {
                     let line = Rect::from_center_size(pos2(if start { at + 3.0 } else { at - 3.0 }, row.center().y), vec2(4.0, row.height() - 10.0));
@@ -119,10 +217,18 @@ impl Timeline {
                 held |= r.dragged();
                 if let Some(Pos2 { x: edge, .. }) = pulled(&r, pos2(at, 0.0)) {
                     let away = |from: f32| (f64::from(from) / f64::from(s.k) * f64::from(c.speed) * 1e9) as i64;
+                    let near = if n.snapping { away(SNAP) } else { 0 };
+                    if c.is_card() {
+                        // Half and whole seconds are easy to find.
+                        const HALF: i64 = 500_000_000;
+                        let long = away(if start { b - edge } else { edge - a });
+                        let goal = (long + HALF / 2) / HALF * HALF;
+                        act = Some(Act::TitleLength(i, if (goal - long).abs() < near { goal } else { long }));
+                        continue;
+                    }
                     let to = if start { c.end - away(b - edge) } else { c.start + away(edge - a) };
                     // Markers, and the edge of what is missing.
-                    let near = away(SNAP);
-                    let missing = if start { g.cuts.missing(i).start } else { g.cuts.missing(i + 1).end };
+                    let missing = if start { g.cuts.room(i).start } else { g.cuts.room(i).end };
                     let goal = g.markers.iter().map(|m| m.t).chain([missing]).filter(|t| (t - to).abs() < near).min_by_key(|t| (t - to).abs());
                     act = Some(Act::Edge { clip: i, start, to: goal.unwrap_or(to) });
                 }

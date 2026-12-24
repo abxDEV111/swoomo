@@ -161,6 +161,11 @@ pub enum Act {
     /// Move an end of a segment to this moment of the recording.
     Edge { clip: usize, start: bool, to: i64 },
     BringBack(usize),
+    /// E20. How long this title card shows.
+    TitleLength(usize, i64),
+    /// E20. Take a title card to this moment of the video, with the card where it
+    /// was.
+    MoveTitle(usize, i64),
     /// Move a marker to this moment of the recording.
     Marker(usize, i64),
     /// Move the start of a camera part to this moment of the recording.
@@ -285,7 +290,7 @@ struct Band {
     before: Chosen,
 }
 
-/// The end of a segment that is being pulled. Meanwhile nothing is rescaled,
+/// The end of a segment or a title card that is being pulled. Meanwhile nothing is rescaled,
 /// and its other end stays where it is.
 struct Pull {
     clip: usize,
@@ -382,11 +387,23 @@ struct Now<'a> {
 }
 
 impl Now<'_> {
-    /// `t`, or what is near it: cuts, markers, starts of camera parts.
-    fn near(&self, t: i64, more: impl Iterator<Item = i64>) -> Option<i64> {
+    /// Cuts, title cards and markers.
+    fn goals(&self) -> impl Iterator<Item = i64> {
         let c = self.g.cuts;
-        let to = (0..c.clips().len()).map(|i| c.place(i).start).chain(self.g.markers.iter().filter_map(|m| c.video(m.t)));
-        if self.snapping { snap(&self.s, t, to.chain(more)) } else { None }
+        (0..c.clips().len()).map(|i| c.place(i).start).chain(self.g.markers.iter().filter_map(|m| c.video(m.t)))
+    }
+
+    /// `t`, or what is near it.
+    fn near(&self, t: i64, more: impl Iterator<Item = i64>) -> Option<i64> {
+        if self.snapping { snap(&self.s, t, self.goals().chain(more)) } else { None }
+    }
+
+    /// The same for an end of a bar. That counts in running time, so the bar
+    /// passes over title cards as if they were not there.
+    fn near_run(&self, run: i64) -> Option<i64> {
+        let c = self.g.cuts;
+        let to = self.goals().chain([self.g.now, c.length()]).map(|t| c.run(t));
+        if self.snapping { snap(&self.s, run, to) } else { None }
     }
 
     /// Shows the moment at this place, after a click.
@@ -578,6 +595,12 @@ impl Timeline {
         if let Some(track) = &g.camera {
             act = self.parts(body, row(Lane::Camera), &n, track).or(act);
         }
+        // E20. Under a title card, everything waits.
+        for i in (0..g.cuts.clips().len()).filter(|i| g.cuts.clips()[*i].is_card()) {
+            let place = g.cuts.place(i);
+            let below = Rect::from_x_y_ranges(n.s.x(place.start)..=n.s.x(place.end), row(Lane::Video).bottom() + GAP..=top - GAP);
+            body.painter().rect_filled(below, 0.0, colors().panel.gamma_multiply(0.72));
+        }
 
         let mut front = within(ui, field.with_max_y(rows.bottom()));
         let flags = ruler::places(&front, field, &n);
@@ -724,12 +747,18 @@ mod tests {
 
     #[test]
     fn l5_a_cut_in_the_video_does_not_divide_the_camera() {
-        use swoomo_project::Clip;
+        use swoomo_project::{Clip, Title};
         let parts = [(0, View::Small), (5, View::Full), (8, View::Full)].map(|v| CameraPart::new(v.0 * S, v.1));
         let list = |cuts: &Cuts| spans(&parts, cuts).into_iter().map(|(i, r)| (i, r.start / S, r.end / S)).collect::<Vec<_>>();
         assert_eq!(list(&Cuts::new(&[], 10 * S)), [(0, 0, 5), (1, 5, 8), (2, 8, 10)]);
-        let clip = |a: i64, b: i64, speed| Clip { start: a * S, end: b * S, speed };
-        assert_eq!(list(&Cuts::new(&[clip(0, 2, 1.0), clip(3, 5, 2.0), clip(8, 10, 1.0)], 10 * S)), [(0, 0, 3), (2, 3, 5)]);
+        let clip = |a: i64, b: i64, speed| Clip::new(a * S, b * S, speed);
+        let mut cuts = Cuts::new(&[clip(0, 2, 1.0), clip(3, 5, 2.0), clip(8, 10, 1.0)], 10 * S);
+        assert_eq!(list(&cuts), [(0, 0, 3), (2, 3, 5)]);
+        // E20. Neither does a title card, but one between two parts belongs to none.
+        cuts.add_title(3 * S, Title::default());
+        assert_eq!(list(&cuts), [(0, 0, 3), (2, 6, 8)]);
+        cuts.add_title(S, Title::default());
+        assert_eq!(list(&cuts), [(0, 0, 6), (2, 9, 11)]);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::super::camera;
 use super::super::chosen::Thing;
 use super::super::item;
 use super::super::note;
-use super::{Act, BAR, GAP, Lane, Now, Timeline, Track, clock, grips, id, snap, spans, times};
+use super::{Act, BAR, GAP, Lane, Now, Timeline, Track, clock, grips, id, spans, times};
 use crate::icons::{Icon, icon};
 use crate::theme::{colors, medium, mix, named, pulled};
 use crate::words::editor as w;
@@ -55,11 +55,21 @@ fn label(p: &Painter, seen: Rect, room: f32, text: &str, (ink, tint): (Color32, 
     }
 }
 
+/// Where a bar goes whose start is pulled to `t`, all in running time. Either end
+/// can snap, and the nearer one wins.
+fn moved(n: &Now, was: &Range<i64>, t: i64, room: &Range<i64>) -> Range<i64> {
+    let long = was.end - was.start;
+    let by = [n.near_run(t).map(|v| v - t), n.near_run(t + long).map(|v| v - t - long)].into_iter().flatten().min_by_key(|v| v.abs()).unwrap_or(0);
+    let start = (t + by).clamp(room.start, room.end - long);
+    start..start + long
+}
+
 /// E6. How loud a sound is, and where it plays.
 pub fn sound(ui: &Ui, lane: Lane, row: Rect, n: &Now) {
     let (c, p, off) = (colors(), ui.painter(), lane.of(&n.g.rows).hidden);
     let wave = n.g.waves[usize::from(lane == Lane::Sound)].as_deref();
-    for (i, clip) in n.g.cuts.clips().iter().enumerate() {
+    // E20. Title cards are silent.
+    for (i, clip) in n.g.cuts.clips().iter().enumerate().filter(|c| !c.1.is_card()) {
         let place = n.g.cuts.place(i);
         let r = Rect::from_x_y_ranges(n.s.x(place.start)..=n.s.x(place.end), row.y_range());
         let r = r.shrink2(vec2(1.0_f32.min(r.width() / 4.0), 0.0));
@@ -109,7 +119,7 @@ impl Timeline {
             let keys = ui.input(|i| i.modifiers.command || i.modifiers.shift || i.pointer.is_decidedly_dragging());
             if !locked && let Some(at) = r.interact_pointer_pos().or(r.hover_pos()).filter(|_| r.hovered() && !keys) {
                 let t = s.t(at.x).clamp(0, whole - 1);
-                if let Some(new) = g.zooms.free(t, 0, whole) {
+                if let Some(new) = g.zooms.free(t, 0, g.cuts) {
                     let b = block(&new);
                     p.rect(b, CORNERS, c.zoom.gamma_multiply(0.1), Stroke::new(1.0, c.zoom.gamma_multiply(0.5)), StrokeKind::Inside);
                     icon(p, Icon::Plus, b.intersect(line).center(), 14.0, c.zoom);
@@ -120,7 +130,6 @@ impl Timeline {
                 }
             }
         }
-        let near = |t: i64| n.near(t, [g.now, whole].into_iter());
         let mut busy = false;
         for (k, (i, place)) in g.zooms.shown.iter().enumerate() {
             let (b, z) = (block(place), &g.zooms.all[*i]);
@@ -129,7 +138,7 @@ impl Timeline {
             }
             let chosen = self.chosen.has(Thing::Zoom(*i));
             let mut lit = chosen;
-            // What is pulled, and where to.
+            // What is pulled, and where to in running time.
             let mut to = None;
             if !self.scissors {
                 let r = ui.interact(b, id(("zoom", k)), if locked { Sense::hover() } else { Sense::click_and_drag() });
@@ -143,12 +152,8 @@ impl Timeline {
                 }
                 busy |= r.dragged();
                 if let (Some(at), Some(held)) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held) {
-                    let (long, room) = (held.shown[k].1.end - held.shown[k].1.start, held.room(k, whole));
-                    let t = s.t(at.x);
-                    // Either end can snap, the nearer one wins.
-                    let by = [near(t).map(|v| v - t), near(t + long).map(|v| v - t - long)].into_iter().flatten().min_by_key(|v| v.abs()).unwrap_or(0);
-                    let start = (t + by).clamp(room.start, room.end - long);
-                    to = Some((start..start + long, true));
+                    let (was, room, t) = (g.cuts.run_of(&held.shown[k].1), held.room(k, g.cuts), g.cuts.run(s.t(at.x)));
+                    to = Some((moved(n, &was, t, &room), true));
                 }
                 if !locked {
                     r.on_hover_cursor(CursorIcon::Grab);
@@ -169,15 +174,15 @@ impl Timeline {
                     }
                     busy |= r.dragged();
                     if let (Some(at), Some(held)) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held) {
-                        let (was, room, t) = (held.shown[k].1.clone(), held.room(k, whole), s.t(at.x));
-                        let t = near(t).unwrap_or(t);
+                        let (was, room, t) = (g.cuts.run_of(&held.shown[k].1), held.room(k, g.cuts), g.cuts.run(s.t(at.x)));
+                        let t = n.near_run(t).unwrap_or(t);
                         let least = ZoomPart::LEAST.min(was.end - was.start);
                         to = Some(if start { (t.clamp(room.start, was.end - least)..was.end, true) } else { (was.start..t.clamp(was.start + least, room.end), false) });
                     }
                 }
             }
             if let (Some((to, starts)), Some(held)) = (to, &self.held) {
-                let (all, now) = held.moved(k, &to, g.cuts);
+                let (all, now) = held.moved(k, &g.cuts.place_of(&to), g.cuts);
                 self.chosen.set(Thing::Zoom(now));
                 act = Some(Act::Zooms(all, starts.then_some(now)));
             }
@@ -208,11 +213,10 @@ impl Timeline {
     /// same time stand in two lines.
     pub(super) fn stack(&mut self, ui: &Ui, lane: Lane, row: Rect, n: &Now) -> Option<Act> {
         let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
-        let whole = g.cuts.length();
+        let whole = g.cuts.run(g.cuts.length());
         let locked = g.locked(lane);
         let notes = lane == Lane::Notes;
         let thing = if notes { Thing::Note } else { Thing::Item };
-        let near = |t: i64| n.near(t, [g.now, whole].into_iter());
         let mut act = None;
         let mut busy = false;
         for (i, place, line) in &(if notes { g.written } else { g.items }).shown {
@@ -231,17 +235,14 @@ impl Timeline {
                 if r.clicked() && self.choose(ui, g, thing(*i)) {
                     act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
                 }
+                // Where it is pulled to, in running time.
                 let mut to = None;
                 if r.drag_started() {
-                    self.held_item = Some((lane, place.clone()));
+                    self.held_item = Some((lane, g.cuts.run_of(place)));
                 }
                 busy |= r.dragged();
                 if let (Some(at), Some((_, was))) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held_item) {
-                    let (long, t) = (was.end - was.start, s.t(at.x));
-                    // Either end can snap, the nearer one wins.
-                    let by = [near(t).map(|v| v - t), near(t + long).map(|v| v - t - long)].into_iter().flatten().min_by_key(|v| v.abs()).unwrap_or(0);
-                    let start = (t + by).clamp(0, whole - long);
-                    to = Some(start..start + long);
+                    to = Some(moved(n, was, g.cuts.run(s.t(at.x)), &(0..whole)));
                 }
                 if !locked {
                     r.on_hover_cursor(CursorIcon::Grab);
@@ -258,17 +259,17 @@ impl Timeline {
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
                     lit |= r.hovered() || r.dragged();
                     if r.drag_started() {
-                        self.held_item = Some((lane, place.clone()));
+                        self.held_item = Some((lane, g.cuts.run_of(place)));
                     }
                     busy |= r.dragged();
                     if let (Some(at), Some((_, was))) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held_item) {
-                        let t = s.t(at.x);
-                        let t = near(t).unwrap_or(t);
+                        let t = g.cuts.run(s.t(at.x));
+                        let t = n.near_run(t).unwrap_or(t);
                         let least = Item::LEAST.min(was.end - was.start);
                         to = Some(if start { t.clamp(0, was.end - least)..was.end } else { was.start..t.clamp(was.start + least, whole) });
                     }
                 }
-                if let Some(to) = to {
+                if let Some(to) = to.map(|to| g.cuts.place_of(&to)) {
                     self.chosen.set(thing(*i));
                     act = Some(if notes { Act::Note(*i, to) } else { Act::Item(*i, to) });
                 }
@@ -351,12 +352,11 @@ impl Timeline {
                 p.rect_filled(grip.shrink2(vec2(3.0, 1.0)), 2.0, c.accent);
             }
             if let Some(at) = pulled(&r, pos2(x, 0.0)) {
-                let to = s.t(at.x);
-                let goals = (0..g.cuts.clips().len()).map(|i| g.cuts.place(i).start).chain(g.markers.iter().filter_map(|m| g.cuts.video(m.t))).chain([g.now]);
-                let to = if n.snapping { snap(s, to, goals).unwrap_or(to) } else { to };
+                let to = g.cuts.run(s.t(at.x));
+                let to = n.near_run(to).unwrap_or(to);
                 // Not past the parts that show beside it.
-                let (least, most) = (two[0].1.start + CameraLook::LEAST, two[1].1.end - CameraLook::LEAST);
-                act = Some(Act::Part { before: two[0].0, i, to: g.cuts.recording(to.min(most).max(least)) });
+                let (least, most) = (g.cuts.run(two[0].1.start) + CameraLook::LEAST, g.cuts.run(two[1].1.end) - CameraLook::LEAST);
+                act = Some(Act::Part { before: two[0].0, i, to: g.cuts.recording_start(g.cuts.wait(to.min(most).max(least))) });
             }
         }
         act

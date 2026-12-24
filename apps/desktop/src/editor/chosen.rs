@@ -3,11 +3,12 @@
 use super::timeline::Lane;
 use super::zoom::Zooms;
 use crate::words::editor as w;
-use swoomo_project::{Cuts, Edit, View};
+use swoomo_project::{Clip, Cuts, Edit, View};
 
 /// One thing on the timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Thing {
+    /// A segment or, E20, a title card.
     Clip(usize),
     Marker(usize),
     /// L5. A part of the camera's strip.
@@ -122,7 +123,7 @@ impl Chosen {
     /// Whether there is something that `delete` would change.
     pub fn can_go(&self, edit: &Edit, cuts: &Cuts) -> bool {
         self.0.iter().any(|t| match *t {
-            Thing::Clip(_) => cuts.clips().len() > 1,
+            Thing::Clip(i) => cuts.clips().get(i).is_some_and(|c| c.is_card() || cuts.segments() > 1),
             Thing::Part(i) => edit.camera.parts.get(i).is_some_and(|p| p.view != View::Screen),
             Thing::Marker(_) | Thing::Zoom(_) | Thing::Item(_) | Thing::Note(_) => true,
         })
@@ -131,11 +132,11 @@ impl Chosen {
     /// Deletes everything that is chosen. A camera part stays, but without the
     /// camera. False if no segment would be left: then nothing happens.
     pub fn delete(&self, edit: &mut Edit, cuts: &mut Cuts, zooms: &Zooms) -> bool {
-        let clips = self.numbers(Thing::Clip);
-        if !clips.is_empty() && clips.len() >= cuts.clips().len() {
+        let (clips, mut left) = (self.numbers(Thing::Clip), cuts.clone());
+        if !clips.is_empty() && !left.remove_all(&clips) {
             return false;
         }
-        // First the zooms, because they count in the video as it is now.
+        // The zooms count in the video as it is now.
         let gone = self.numbers(Thing::Zoom);
         if !gone.is_empty() {
             edit.zooms = Some(zooms.without(&gone, cuts));
@@ -160,17 +161,18 @@ impl Chosen {
                 p.view = View::Screen;
             }
         }
-        for i in clips {
-            cuts.remove(i);
-        }
+        *cuts = left;
         edit.clips = cuts.to_clips();
         true
     }
 
     /// "2 segments and 1 marker".
-    pub fn say(&self) -> String {
-        let kinds: [(Kind, Say); 6] = [(Thing::Clip, w().segments), (Thing::Zoom, w().zooms), (Thing::Note, w().notes), (Thing::Item, w().items), (Thing::Marker, w().markers), (Thing::Part, w().camera_parts)];
-        let all: Vec<String> = kinds.into_iter().map(|(kind, say)| (self.numbers(kind).len(), say)).filter(|(n, _)| *n > 0).map(|(n, say)| say(n)).collect();
+    pub fn say(&self, cuts: &Cuts) -> String {
+        let clips = self.numbers(Thing::Clip);
+        let cards = clips.iter().filter(|i| cuts.clips().get(**i).is_some_and(Clip::is_card)).count();
+        let count = |kind: Kind| self.numbers(kind).len();
+        let all: [(usize, Say); 7] = [(clips.len() - cards, w().segments), (cards, w().titles), (count(Thing::Zoom), w().zooms), (count(Thing::Note), w().notes), (count(Thing::Item), w().items), (count(Thing::Marker), w().markers), (count(Thing::Part), w().camera_parts)];
+        let all: Vec<String> = all.into_iter().filter(|(n, _)| *n > 0).map(|(n, say)| say(n)).collect();
         crate::words::list(&all, w().and)
     }
 }
@@ -178,13 +180,16 @@ impl Chosen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swoomo_project::{CameraPart, Clip, Marker, ZoomPart};
+    use swoomo_project::{CameraPart, Marker, Title, ZoomPart};
 
     const S: i64 = 1_000_000_000;
 
     #[test]
     fn e17_clicks_with_ctrl_and_shift_choose_several() {
         let row: Vec<Thing> = (0..6).map(Thing::Clip).collect();
+        let mut cuts = Cuts::new(&[], 50 * S);
+        assert!([10, 20, 30, 40].iter().all(|t| cuts.cut_there(t * S)));
+        cuts.add_title(50 * S, Title::default());
         let numbers = |c: &Chosen| c.numbers(Thing::Clip);
         let mut c = Chosen::default();
         c.reach(Thing::Clip(2), &row);
@@ -200,11 +205,11 @@ mod tests {
         // Another row joins in.
         c.reach(Thing::Marker(1), &[Thing::Marker(0), Thing::Marker(1)]);
         assert_eq!((numbers(&c), c.numbers(Thing::Marker), c.numbers(Thing::Zoom)), (vec![5, 2, 0], vec![1], vec![]));
-        assert_eq!(c.say(), "3 segments and 1 marker");
+        assert_eq!(c.say(&cuts), "2 segments, 1 title card and 1 marker");
         c.add([Thing::Marker(1), Thing::Zoom(7), Thing::Part(0)]);
-        assert_eq!((c.say(), c.len()), ("3 segments, 1 zoom, 1 marker and 1 camera part".into(), 6));
+        assert_eq!((c.say(&cuts), c.len()), ("2 segments, 1 title card, 1 zoom, 1 marker and 1 camera part".into(), 6));
         c.set(Thing::Zoom(3));
-        assert_eq!(c.say(), "1 zoom");
+        assert_eq!(c.say(&cuts), "1 zoom");
     }
 
     #[test]
@@ -218,7 +223,7 @@ mod tests {
         let mut c = Chosen::default();
         c.add([Thing::Clip(1), Thing::Zoom(0), Thing::Marker(3), Thing::Clip(3), Thing::Marker(0), Thing::Part(1)]);
         assert!(c.can_go(&edit, &cuts) && c.delete(&mut edit, &mut cuts, &zooms));
-        let clip = |a: i64, b: i64| Clip { start: a * S, end: b * S, speed: 1.0 };
+        let clip = |a: i64, b: i64| Clip::new(a * S, b * S, 1.0);
         assert_eq!(edit.clips, [clip(0, 10), clip(20, 30), clip(40, 50)]);
         assert_eq!(edit.markers.iter().map(|m| m.t / S).collect::<Vec<_>>(), [12, 22]);
         assert_eq!(edit.zooms.as_ref().unwrap()[..], [zoom(11, 13), zoom(21, 23), zoom(41, 43)], "also the one that was cut out");
@@ -239,6 +244,9 @@ mod tests {
                 cuts.cut_there(random(90 * S));
             }
             (0..cuts.clips().len()).for_each(|i| cuts.set_speed(i, [0.5, 1.0, 2.0][random(3) as usize]));
+            for _ in 0..random(5) {
+                cuts.add_title(random(cuts.length()), Title::default());
+            }
             let all = (0..9).map(|i| { let a = i * 10 * S + random(5 * S); ZoomPart { start: a, end: a + S / 2 + random(4 * S), ..ZoomPart::default() } }).collect();
             let before = Zooms::new(all, true, &cuts);
             let mut c = Chosen::default();
@@ -257,7 +265,7 @@ mod tests {
                 assert!(!shows(z.end) || (cuts.recording_end(r.end) - z.end).abs() < 20, "{z:?} {r:?}");
             }
             let gone = before.shown.iter().filter(|s| now.place(s.0).is_none());
-            assert!(gone.into_iter().all(|s| was.clips().iter().filter(|k| cuts.clips().contains(k)).all(|k| before.all[s.0].end <= k.start || before.all[s.0].start >= k.end)), "only those in deleted segments go");
+            assert!(gone.into_iter().all(|s| was.clips().iter().filter(|k| !k.is_card() && cuts.clips().contains(k)).all(|k| before.all[s.0].end <= k.start || before.all[s.0].start >= k.end)), "only those in deleted segments go");
         }
 
         // All segments, together with something else: nothing goes at all.
@@ -265,6 +273,21 @@ mod tests {
         c.set(Thing::Marker(0));
         c.add((0..3).map(Thing::Clip));
         assert!(!c.delete(&mut edit, &mut cuts, &now));
-        assert_eq!((edit, cuts), before);
+        assert_eq!((&edit, &cuts), (&before.0, &before.1));
+    }
+
+    #[test]
+    fn e20_a_title_card_can_always_go() {
+        let (mut edit, mut cuts) = (Edit::default(), Cuts::new(&[], 50 * S));
+        let mut c = Chosen::default();
+        c.set(Thing::Clip(0));
+        assert!(!c.can_go(&edit, &cuts), "the only segment");
+        cuts.add_title(50 * S, Title::default());
+        assert!(!c.can_go(&edit, &cuts), "it still is");
+        c.add([Thing::Clip(1)]);
+        assert!(c.can_go(&edit, &cuts) && !c.delete(&mut edit, &mut cuts, &Zooms::default()), "both together would leave nothing");
+        c.set(Thing::Clip(1));
+        assert!(c.can_go(&edit, &cuts) && c.delete(&mut edit, &mut cuts, &Zooms::default()));
+        assert_eq!((cuts, edit), (Cuts::new(&[], 50 * S), Edit::default()));
     }
 }

@@ -1,7 +1,7 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, Clip, Item, Note, Project, Rows, ZoomPart, write_atomic};
+use crate::{CameraLook, Clip, Item, Note, Project, Rows, Title, ZoomPart, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use swoomo_cursors::Style as CursorStyle;
@@ -16,7 +16,8 @@ use swoomo_motion::{Smoothing, Style};
 /// 7: `rows`. Version 6 is the same without it.
 /// 8: `items` and `rows.items`. Version 7 is the same without them.
 /// 9: `notes` and `rows.notes`. Version 8 is the same without them.
-pub const EDIT_SCHEMA: u32 = 9;
+/// 10: title cards in `clips`. Version 9 is the same without them.
+pub const EDIT_SCHEMA: u32 = 10;
 
 const EDIT: &str = "project.json";
 
@@ -53,7 +54,8 @@ pub struct Edit {
     pub click_dip: bool,
     /// E8. The part of the picture to show.
     pub crop: Option<Crop>,
-    /// E1, E2. The parts to keep. Empty means everything. See `Cuts`.
+    /// E1, E2, E20. The parts to keep, and the title cards between them. Empty
+    /// means everything. See `Cuts`.
     pub clips: Vec<Clip>,
     /// Notes on the timeline, in order. They never show in the video.
     pub markers: Vec<Marker>,
@@ -221,7 +223,8 @@ impl Edit {
         }
         self.items.retain_mut(Item::repair);
         self.notes.retain_mut(Note::repair);
-        // `Cuts::new` looks after the clips, because it knows the length.
+        self.clips.iter_mut().filter_map(|c| c.title.as_mut()).for_each(Title::repair);
+        // `Cuts::new` looks after the rest of them, because it knows the length.
     }
 }
 
@@ -247,7 +250,7 @@ impl Project {
             if v.schema_version < 2 {
                 let trim = all.get("trim").and_then(|t| serde_json::from_value::<(i64, i64)>(t.clone()).ok());
                 if let Some((start, end)) = trim.filter(|(a, b)| *a >= 0 && a < b) {
-                    all["clips"] = serde_json::to_value([Clip { start, end, speed: 1.0 }])?;
+                    all["clips"] = serde_json::to_value([Clip::new(start, end, 1.0)])?;
                 }
             }
             if v.schema_version < 4
@@ -279,14 +282,14 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BoxShape, Form, Kind, Motion, NoteKind, Row, View};
+    use crate::{BoxShape, Form, Kind, Motion, NoteKind, Row, Title, View};
 
     #[test]
     fn settings_come_back_and_bad_ones_are_repaired() {
         let t = tempfile::tempdir().unwrap();
         let p = Project::create(t.path(), "Demo").unwrap();
         assert_eq!(p.load_edit().unwrap(), Edit::default());
-        let edit = Edit { style: Style::Smooth, clips: vec![Clip { start: 5, end: 90, speed: 2.0 }], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], zooms: Some(vec![ZoomPart { start: 5, end: 80, stay: true, ..ZoomPart::default() }]), items: vec![Item { kind: Kind::Cover, x: 0.1, follow: true, ..Item::default() }], notes: vec![Note { words: "Привет\n你好".into(), ..Note::default() }, Note { strokes: vec![vec![(0.1, 0.2), (0.3, 0.4)]], ..Note::new(NoteKind::Drawing, 1.5) }], rows: Rows { microphone: Row { hidden: true, locked: true }, ..Rows::default() }, ..Edit::plain() };
+        let edit = Edit { style: Style::Smooth, clips: vec![Clip::new(5, 90, 2.0), Title { length: 700_000_000, cut: true, ..Title::default() }.into()], crop: Some(Crop { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }), hide_idle: Some(3.0), markers: vec![Marker { t: 7, name: "here".into() }], zooms: Some(vec![ZoomPart { start: 5, end: 80, stay: true, ..ZoomPart::default() }]), items: vec![Item { kind: Kind::Cover, x: 0.1, follow: true, ..Item::default() }], notes: vec![Note { words: "Привет\n你好".into(), ..Note::default() }, Note { strokes: vec![vec![(0.1, 0.2), (0.3, 0.4)]], ..Note::new(NoteKind::Drawing, 1.5) }], rows: Rows { microphone: Row { hidden: true, locked: true }, ..Rows::default() }, ..Edit::plain() };
         p.save_edit(&edit).unwrap();
         assert_eq!(p.load_edit().unwrap(), edit);
 
@@ -299,7 +302,7 @@ mod tests {
         // As Phase 2 saved it.
         write(r#"{"schema_version": 1, "cursor_style": "mac", "cursor_size": 3, "trim": [2000000000, 9000000000]}"#);
         let e = p.load_edit().unwrap();
-        assert_eq!((e.clips, e.cursor_style, e.cursor_size), (vec![Clip { start: 2_000_000_000, end: 9_000_000_000, speed: 1.0 }], CursorStyle::Classic, 3.0));
+        assert_eq!((e.clips, e.cursor_style, e.cursor_size), (vec![Clip::new(2_000_000_000, 9_000_000_000, 1.0)], CursorStyle::Classic, 3.0));
         write(r#"{"schema_version": 2, "crop": {"x": 0.9, "y": -2, "width": 0.5, "height": 7}, "cursor_blur": 9, "hide_idle": 0, "markers": [{"t": 9}, {"t": 3}]}"#);
         let e = p.load_edit().unwrap();
         assert_eq!((e.schema_version, &e.camera), (EDIT_SCHEMA, &CameraLook::default()), "Phase 3, part 1 had no camera");
@@ -341,6 +344,15 @@ mod tests {
         let n = p.load_edit().unwrap().notes;
         assert_eq!(n.iter().map(|n| (n.kind, n.width, n.comes, n.goes)).collect::<Vec<_>>(), [(NoteKind::Text, 0.0, Motion::Pop, Motion::None), (NoteKind::Drawing, Note::SMALLEST, Motion::Pop, Motion::Fade), (NoteKind::Arrow, -0.5, Motion::None, Motion::Fade)]);
         assert_eq!((n[0].x, n[0].size, n[1].strokes.clone(), n[2].bend), (0.5, 240.0, vec![vec![(1.0, 0.0)]], 0.5));
+        // E20. A damaged card is still a card, and its text never anything else.
+        write(r#"{"schema_version": 10, "clips": [{"start": 0, "end": 9}, {"start": 9, "end": 9, "title": {"length": 1, "text": {"kind": "picture", "file": "a.png"}}},
+            {"start": 9, "end": 9, "title": {"length": 9000000000000000000, "background": [[1, 2, 3], [4, 5, 6]], "text": {"start": -4, "words": "Part 2", "size": -1, "x": 9, "moves": true}}}, {"start": 12, "end": 20, "speed": 2}]}"#);
+        let c = p.load_edit().unwrap().clips;
+        assert_eq!((c.iter().map(Clip::is_card).collect::<Vec<_>>(), &c[3]), (vec![false, true, true, false], &Clip::new(12, 20, 2.0)));
+        let t = [1, 2].map(|i| c[i].title.clone().unwrap());
+        assert_eq!((t[0].length, &t[0].text, t[0].background), (*Title::LENGTHS.start(), &Title::default().text, Title::default().background));
+        assert_eq!((t[1].length, t[1].background, t[1].text.size, t[1].text.x, t[1].text.moves), (*Title::LENGTHS.end(), ([1, 2, 3], [4, 5, 6]), 14.0, 1.5, false));
+        assert_eq!((&*t[1].text.words, t[1].text.start), ("Part 2", 0));
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));
         write("{");

@@ -122,10 +122,8 @@ impl Notes {
     /// What is missing on this computer for the texts and pictures of a video.
     pub fn missing(&self, edit: &Edit) -> Vec<Missing> {
         let mut out = vec![];
-        if edit.rows.notes.hidden || edit.notes.is_empty() {
-            return out;
-        }
-        for n in &edit.notes {
+        let notes = edit.notes.iter().filter(|_| !edit.rows.notes.hidden);
+        for n in notes.chain(edit.clips.iter().filter_map(|c| Some(&c.title.as_ref()?.text))) {
             let lost = match n.kind {
                 NoteKind::Text => {
                     let known = self.with(|r| r.painter.has(&n.font));
@@ -207,9 +205,18 @@ pub(crate) struct Around<'a> {
     pub seen: f32,
     /// The recorded picture in the video, while a zoom stays inside of it.
     pub clip: Option<(Area, f32)>,
+    /// E20. See `Scale`.
+    pub tight: bool,
 }
 
 impl Around<'_> {
+    /// E20. For a title card, which has no zoom and no camera.
+    pub fn flat(canvas: (f32, f32), size: (u32, u32)) -> Self {
+        let k = (size.0 as f32 / canvas.0, size.1 as f32 / canvas.1);
+        let view = Area::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        Self { canvas, whole: Area::new(0.0, 0.0, canvas.0, canvas.1), k, scale: k.0.min(k.1), moved: &|x, y| (x, y), by: 1.0, view, size, seen: 1.0, clip: None, tight: true }
+    }
+
     /// What the place of a note counts in, on the canvas.
     fn field(&self, n: &Note) -> Area {
         if n.moves { self.whole } else { Area::new(0.0, 0.0, self.canvas.0, self.canvas.1) }
@@ -246,8 +253,13 @@ struct Pose {
 
 const STILL: Pose = Pose { alpha: 1.0, size: 1.0, down: 0.0, letters: None };
 
-fn soft(v: f32) -> f32 {
+pub(crate) fn soft(v: f32) -> f32 {
     v * v * (3.0 - 2.0 * v)
+}
+
+/// How long typing takes at most, if the text shows for this long.
+pub(crate) fn typing(n: &Note, length: i64) -> i64 {
+    (LETTER * n.words.chars().count() as i64).min((length as f32 * TYPING) as i64)
 }
 
 /// `steps` tells how many letters a text has.
@@ -293,13 +305,21 @@ impl Shown {
         Self { all: all.filter_map(|(i, n)| Some((i, n.clone(), in_video_between(n.start, n.end, cuts)?))).collect(), notes }
     }
 
-    pub fn scene(&self, t: i64, a: &Around) -> Vec<NoteAt> {
-        // A text without words can be chosen in the editor, but nobody else sees it.
-        let empty = |n: &Note| n.kind == NoteKind::Text && n.words.trim().is_empty();
-        self.all.iter().filter(|n| n.2.contains(&t) && !empty(&n.1)).filter_map(|(_, n, r)| self.one(n, r, t, a)).collect()
+    #[cfg(test)]
+    pub fn none() -> Self {
+        Self { all: vec![], notes: Arc::new(Notes::new(std::env::temp_dir())) }
     }
 
-    fn one(&self, n: &Note, r: &Range<i64>, t: i64, a: &Around) -> Option<NoteAt> {
+    pub fn scene(&self, t: i64, a: &Around) -> Vec<NoteAt> {
+        self.all.iter().filter(|n| n.2.contains(&t)).filter_map(|(_, n, r)| self.one(n, r, t, a)).collect()
+    }
+
+    /// One of them, which shows from when to when.
+    pub fn one(&self, n: &Note, r: &Range<i64>, t: i64, a: &Around) -> Option<NoteAt> {
+        // A text without words can be chosen in the editor, but nobody else sees it.
+        if n.kind == NoteKind::Text && n.words.trim().is_empty() {
+            return None;
+        }
         let field = a.field(n);
         let unit = (field.width, field.height);
         let p = pose(n, r, t, || self.notes.steps(n, unit));
@@ -313,7 +333,7 @@ impl Shown {
         let (x, y) = (rest(field.x + n.x * unit.0, a.k.0), rest(field.y + n.y * unit.1, a.k.1));
         let ((px, py), by) = a.now(n, (x.0 + x.1, y.0 + y.1));
         let level = if by <= 1.0 { 1.0 } else { (by * 0.99).log2().ceil().exp2().clamp(1.0, CLOSEST) };
-        let scale = Scale { unit, pixels: a.scale, part: (x.1, y.1), level };
+        let scale = Scale { unit, pixels: a.scale, part: (x.1, y.1), level, tight: a.tight };
         self.notes.with(|room| {
             let k = room.draw(n, scale, p.letters)?;
             let s = by * p.size;
@@ -328,17 +348,18 @@ impl Shown {
         })
     }
 
-    /// The place of each one that is there now, without its movement: its number
-    /// in the settings, and a box in parts of the video's size.
+    /// Where it is without its movement: a box in parts of the video's size.
+    pub fn place(&self, n: &Note, a: &Around) -> Area {
+        let field = a.field(n);
+        let e = self.notes.extent(n, (field.width, field.height));
+        let ((x, y), by) = a.now(n, ((field.x + n.x * field.width) * a.k.0, (field.y + n.y * field.height) * a.k.1));
+        let (s, (w, h)) = (a.scale * by, (a.size.0 as f32, a.size.1 as f32));
+        Area::new((x + e.left * s) / w, (y + e.top * s) / h, (e.right - e.left) * s / w, (e.bottom - e.top) * s / h)
+    }
+
+    /// All that are there now: their numbers in the settings, and their places.
     pub fn places(&self, t: i64, a: &Around) -> Vec<(usize, Area)> {
-        let place = |n: &Note| {
-            let field = a.field(n);
-            let e = self.notes.extent(n, (field.width, field.height));
-            let ((x, y), by) = a.now(n, ((field.x + n.x * field.width) * a.k.0, (field.y + n.y * field.height) * a.k.1));
-            let (s, (w, h)) = (a.scale * by, (a.size.0 as f32, a.size.1 as f32));
-            Area::new((x + e.left * s) / w, (y + e.top * s) / h, (e.right - e.left) * s / w, (e.bottom - e.top) * s / h)
-        };
-        self.all.iter().filter(|n| n.2.contains(&t) && (a.seen > 0.5 || !n.1.moves)).map(|(i, n, _)| (*i, place(n))).collect()
+        self.all.iter().filter(|n| n.2.contains(&t) && (a.seen > 0.5 || !n.1.moves)).map(|(i, n, _)| (*i, self.place(n, a))).collect()
     }
 }
 
@@ -404,7 +425,7 @@ mod tests {
     fn e18_pictures_are_made_once_and_old_ones_leave() {
         let notes = Notes::new(std::env::temp_dir());
         let n = Note { fill: 1.0, width: 1.0, height: 1.0, ..Note::new(NoteKind::Box, 1.0) };
-        let draw = |n: &Note, pixels: f32| notes.with(|r| r.draw(n, Scale { unit: (1920.0, 1080.0), pixels, part: (0.0, 0.0), level: 1.0 }, None).unwrap().image.clone());
+        let draw = |n: &Note, pixels: f32| notes.with(|r| r.draw(n, Scale { unit: (1920.0, 1080.0), pixels, part: (0.0, 0.0), level: 1.0, tight: false }, None).unwrap().image.clone());
         let first = draw(&n, 1.0);
         // Another time or place needs no other picture, another colour does.
         assert!(Arc::ptr_eq(&first, &draw(&Note { start: 5, x: 0.1, goes: Motion::Pop, ..n.clone() }, 1.0)));

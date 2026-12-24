@@ -1,18 +1,19 @@
 //! What the tools do, and the keys for all of them. The buttons are in
 //! `buttons.rs`.
 
-use super::{Editor, Message, item, note};
+use super::{Editor, Message, item, note, title};
 use super::buttons::CLOSER;
 use super::camera::views;
 use super::chosen::{Chosen, Thing};
 use super::crop::Cropping;
+use super::item::New;
 use super::timeline::{Lane, in_row};
 use super::zoom;
 use crate::words::editor as w;
 use eframe::egui::{self, Event, Key, Modifiers, Popup};
 use std::mem::discriminant;
 use swoomo_motion::LEAD;
-use swoomo_export::Added;
+use swoomo_export::{Added, title_whole};
 use swoomo_project::{Cuts, Item, Kind, Marker, NoteKind, Row, ZoomPart};
 
 /// One picture, and one second.
@@ -72,7 +73,7 @@ impl Editor {
         }
         let Some(o) = &self.open else { return };
         if lane == Lane::Camera && o.movie.has_camera() {
-            if let Some(i) = self.edit.camera.cut(o.cuts.recording(t.min(o.cuts.length() - 1))) {
+            if let Some(i) = self.edit.camera.cut(o.cuts.recording_start(t.min(o.cuts.length() - 1))) {
                 // The next keys are for what comes from here on.
                 self.timeline.chosen.set(Thing::Part(i));
                 // The scissors can be far from the white line, and one should
@@ -87,6 +88,8 @@ impl Editor {
         if c.cut(t) {
             self.timeline.chosen.clear();
             self.set_cuts(c);
+        } else if c.card_at(t).is_some() {
+            self.message = Some(Message::note(w().title_whole));
         }
     }
 
@@ -133,7 +136,7 @@ impl Editor {
         let Some(o) = &self.open else { return };
         let mut cuts = (*o.cuts).clone();
         if !what.delete(&mut self.edit, &mut cuts, &zooms) {
-            self.message = Some(Message::note(if cuts.clips().len() == 1 { w().only_segment } else { w().one_stays }));
+            self.message = Some(Message::note(if cuts.segments() == 1 { w().only_segment } else { w().one_stays }));
             return;
         }
         // A camera part is still there, only hidden. A key can bring it back.
@@ -183,21 +186,23 @@ impl Editor {
         if self.edit.rows.zoom.hidden {
             self.message = Some(Message::note((w().is_hidden)(Lane::Zoom.name())));
         }
-        let t = t.min(o.cuts.length() - 1);
+        // After a title card, and not before it.
+        let (t, on_card) = (t.min(o.cuts.length() - 1), o.cuts.card_at(t).is_some());
+        let (t, lead) = if on_card { (o.cuts.wait(o.cuts.run(t)), 0) } else { (t, lead) };
         if let Some(i) = zooms.at(t) {
             self.timeline.chosen.set(Thing::Zoom(i));
             return;
         }
-        let Some(place) = zooms.free(t, lead, o.cuts.length()) else {
+        let Some(place) = zooms.free(t, lead, &o.cuts) else {
             self.message = Some(Message::note(w().no_room));
             return;
         };
         let (all, i) = zooms.with_new(&place, &o.cuts);
+        let there = zoom::arrives(&place, &o.cuts);
+        let waits = !o.transport.playing() && o.transport.now() < there;
         self.set_zooms(all, Some(i));
         self.timeline.chosen.set(Thing::Zoom(i));
         // One should see it.
-        let there = zoom::arrives(&place);
-        let waits = self.open.as_ref().is_some_and(|o| !o.transport.playing() && o.transport.now() < there);
         if waits || lead == 0 {
             self.jump(there);
         }
@@ -214,14 +219,12 @@ impl Editor {
             self.message = Some(Message::note((w().is_hidden)(Lane::Items.name())));
         }
         o.transport.pause();
-        let place = item::new_place(kind, now.min(o.cuts.length()), o.cuts.length());
-        let (start, end) = (o.cuts.recording(place.start), o.cuts.recording_end(place.end));
+        let New { time, there, later } = item::new_place(kind, now, &o.cuts);
         self.pen = None;
-        self.edit.items.push(Item { start, end, kind, ..item::in_view(self.looks_at.unwrap_or(((0.5, 0.5), 1.0))) });
+        self.edit.items.push(Item { start: time.start, end: time.end, kind, ..item::in_view(self.looks_at.unwrap_or(((0.5, 0.5), 1.0))) });
         self.timeline.leave();
         self.timeline.chosen.set(Thing::Item(self.edit.items.len() - 1));
-        let there = item::arrives(kind, &place);
-        if now < there {
+        if later {
             self.jump(there);
         }
     }
@@ -237,11 +240,13 @@ impl Editor {
             self.message = Some(Message::note((w().is_hidden)(Lane::Notes.name())));
         }
         o.transport.pause();
-        let place = item::new_place(Kind::Highlight, now.min(o.cuts.length()), o.cuts.length());
+        let New { time, there, later } = item::new_place(Kind::Highlight, now, &o.cuts);
         let (shape, canvas) = (o.movie.shape(None), o.movie.canvas(self.edit.crop));
-        let looks_at = self.looks_at.map_or((0.5, 0.5), |l| l.0);
-        let mut n = note::new(kind, self.held.as_ref(), looks_at, shape, canvas, &self.edit.notes);
-        (n.start, n.end) = (o.cuts.recording(place.start), o.cuts.recording_end(place.end));
+        let (looks_at, level) = self.looks_at.unwrap_or(((0.5, 0.5), 1.0));
+        // The recorded picture is there again after a title card.
+        let level = self.held.map(|h| h.level).or(o.cuts.card_at(now).map(|_| level));
+        let mut n = note::new(kind, level, looks_at, shape, canvas, &self.edit.notes);
+        (n.start, n.end) = (time.start, time.end);
         if let Some(own) = own {
             let field = if n.moves { shape } else { canvas };
             let wide = n.height * own.shape * field.1 / field.0;
@@ -254,10 +259,28 @@ impl Editor {
         self.pen = None;
         self.timeline.leave();
         self.timeline.chosen.set(Thing::Note(self.edit.notes.len() - 1));
-        let there = item::arrives(Kind::Highlight, &place);
-        if now < there {
+        if later {
             self.jump(there);
         }
+    }
+
+    /// E20. Adds a title card at the white line. The next letters are its words.
+    pub(super) fn add_title(&mut self, now: i64) {
+        if self.locked(Lane::Video) {
+            return;
+        }
+        let Some(o) = &mut self.open else { return };
+        o.transport.pause();
+        let mut cuts = (*o.cuts).clone();
+        let i = cuts.add_title(now, title::new(&self.edit, &cuts, now));
+        o.panel.writing = true;
+        self.pen = None;
+        self.timeline.leave();
+        self.timeline.strip = Lane::Video;
+        self.timeline.chosen.set(Thing::Clip(i));
+        let there = title_whole(&cuts, i).start;
+        self.set_cuts(cuts);
+        self.jump(there);
     }
 
     /// E19. From now on, the mouse draws on the picture, or not any more.
@@ -271,6 +294,9 @@ impl Editor {
         }
         if let Some(o) = &self.open {
             o.transport.pause();
+            // E20. Beside a title card, where there is a picture to draw on.
+            let now = o.transport.now();
+            self.jump(o.cuts.wait(o.cuts.run(now)));
         }
         self.timeline.scissors = false;
         self.pen = Some(note::Pen::default());
@@ -311,7 +337,12 @@ impl Editor {
         if which.is_empty() {
             which.push(c.at(o.transport.now()));
         }
-        for i in which.into_iter().filter(|i| *i < o.cuts.clips().len()) {
+        which.retain(|i| *i < o.cuts.clips().len());
+        if !which.is_empty() && which.iter().all(|i| c.clips()[*i].is_card()) {
+            self.message = Some(Message::note(w().title_speed));
+            return;
+        }
+        for i in which {
             let now = c.clips()[i].speed;
             let to = if faster { SPEEDS.into_iter().find(|s| *s > now + 0.01) } else { SPEEDS.into_iter().rev().find(|s| *s < now - 0.01) };
             if let Some(to) = to {
@@ -324,7 +355,7 @@ impl Editor {
     /// Sets a marker at the white line, or takes away the one there.
     pub(super) fn marker(&mut self, name_it: bool) {
         let Some(o) = &mut self.open else { return };
-        let t = o.at();
+        let t = o.cuts.recording_start(o.transport.now().min(o.cuts.length() - 1));
         let all = &mut self.edit.markers;
         if let Some(i) = all.iter().position(|m| (m.t - t).abs() < PICTURE) {
             all.remove(i);
@@ -469,6 +500,11 @@ impl Editor {
         }
         if with(Modifiers::SHIFT, Key::Z) {
             self.automatic();
+        }
+        if with(Modifiers::SHIFT, Key::T) {
+            self.add_title(now);
+            // The next letter belongs into its words already.
+            return;
         }
         if with(Modifiers::COMMAND, Key::A) {
             self.choose_all();

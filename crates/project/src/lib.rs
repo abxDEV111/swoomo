@@ -21,6 +21,7 @@ mod item;
 mod note;
 mod recording;
 mod rows;
+mod title;
 mod zoom;
 
 pub use camera::{BoxShape, CameraLook, CameraPart, View};
@@ -31,6 +32,7 @@ pub use item::{Comes, Form, Item, Kind};
 pub use note::{Motion, Note, NoteKind, TextStyle};
 pub use recording::*;
 pub use rows::{Row, Rows};
+pub use title::Title;
 pub use zoom::ZoomPart;
 
 use anyhow::{Context, bail};

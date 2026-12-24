@@ -96,7 +96,7 @@ elif what == "state":
 elif what == "count":
     print(len([c for c in all if re.match(args[0], c.name)]))
 elif what == "second":
-    s = [c for c in all if re.match(r"Segment \d", c.name) and c.kind != "Label"]
+    s = [c for c in all if re.match(r"(Segment|Title card) \d", c.name) and c.kind != "Label"]
     left, right = min(c.x for c in s), max(c.x + c.w for c in s)
     print(round(left + float(args[0]) / float(args[1]) * (right - left)))
 elif what == "picture":

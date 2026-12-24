@@ -70,6 +70,8 @@ impl Timeline {
             self.clicked = None;
         }
         let over = at.filter(|at| area.contains(*at) && back.contains_pointer() && self.clicked.is_none() && n.s.t(at.x) <= n.g.cuts.length() && at.x >= n.s.x(0));
+        // E20. A title card shows its colours and words by itself.
+        let over = over.filter(|at| n.g.cuts.card_at(n.moment(*at)).is_none());
         let (Some(at), Some(little)) = (over, n.g.little) else {
             self.over = None;
             return;

@@ -33,8 +33,8 @@ impl SectionVideo {
     }
 
     /// The number of the picture shown `t` after the section's start.
-    pub fn at(&self, t: i64) -> usize {
-        at(&self.frames, t)
+    pub fn at(&self, t: i64, stop: i64) -> usize {
+        at(&self.frames, t, stop)
     }
 
     /// When a picture was recorded, after the section's start.
@@ -97,9 +97,10 @@ impl SectionVideo {
     }
 }
 
-/// The number of the picture shown `t` after the start.
-pub fn at(frames: &[FrameAt], t: i64) -> usize {
-    frames.partition_point(|f| f.t <= t + AHEAD_NS).max(1) - 1
+/// The number of the picture shown `t` after the start. E1. One that was
+/// recorded at `stop` or later was cut out.
+pub fn at(frames: &[FrameAt], t: i64, stop: i64) -> usize {
+    frames.partition_point(|f| f.t <= t + AHEAD_NS && f.t < stop).max(1) - 1
 }
 
 /// Half a picture of a camera with 30 pictures a second.
@@ -125,14 +126,15 @@ impl<'a> SectionFilm<'a> {
     }
 
     /// The picture `t` after the section's start, with at least this many rows
-    /// if the camera has them, and whether it is another one than before.
-    pub fn show(&mut self, t: i64, rows: u32) -> FilmOf<'_> {
+    /// if the camera has them, and whether it is another one than before. Those
+    /// from `stop` on were cut out.
+    pub fn show(&mut self, t: i64, stop: i64, rows: u32) -> FilmOf<'_> {
         let (reader, decoder) = self.open.as_mut()?;
         // The nearest picture. The last one before would show everything half a
         // picture late, which is 17 ms for most cameras.
         let mut want = self.frames.partition_point(|f| f.t <= t).max(1) - 1;
         let (now, next) = (self.frames.get(want)?.t, self.frames.get(want + 1));
-        if next.is_some_and(|n| n.t - t < (t - now).min(NEAR_NS)) {
+        if next.is_some_and(|n| n.t < stop && n.t - t < (t - now).min(NEAR_NS)) {
             want += 1;
         }
         let old = self.shown;

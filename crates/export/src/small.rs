@@ -208,13 +208,14 @@ impl Small {
     /// This moment of the recording can be read from the copy.
     pub fn has(&self, t: i64) -> bool {
         let section = self.parts.partition_point(|p| p.start <= t).max(1) - 1;
-        self.picture(section, t - self.parts[section].start).is_some()
+        self.picture(section, t - self.parts[section].start, i64::MAX).is_some()
     }
 
-    /// The number of the picture at a moment of a section, if it is made.
-    fn picture(&self, section: usize, t: i64) -> Option<usize> {
+    /// The number of the picture at a moment of a section, if it is made. Those
+    /// from `stop` on were cut out.
+    fn picture(&self, section: usize, t: i64, stop: i64) -> Option<usize> {
         let part = self.parts.get(section)?;
-        let i = at(&part.frames, t);
+        let i = at(&part.frames, t, stop);
         let piece = part.pieces.get(part.pieces.partition_point(|p| p.0.end <= i))?;
         (piece.1.load(Relaxed) == MADE).then_some(i)
     }
@@ -351,8 +352,8 @@ impl Reader {
         Self { small, piece: None, decoder: None, shown: None, picture: Frame::default() }
     }
 
-    pub fn has(&self, section: usize, t: i64) -> Option<usize> {
-        self.small.picture(section, t)
+    pub fn has(&self, section: usize, t: i64, stop: i64) -> Option<usize> {
+        self.small.picture(section, t, stop)
     }
 
     /// The number of the picture that is read now.

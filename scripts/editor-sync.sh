@@ -5,7 +5,8 @@
 # card, so the picture comes later there.
 #
 # Usage: scripts/editor-sync.sh [x11|gnome]     gnome: with the real card
-# With PLAIN=1 nothing is cut.
+# With PLAIN=1 nothing is cut. With CARDS=1 there are two title cards between
+# the segments, while everything waits.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -z "${IN_BOX:-}" ]; then
@@ -19,12 +20,14 @@ sleep 4
 target/release/swoomo record --system --seconds 16 --delay 1 --folder "$dir" --name first
 wait $player
 # Recording time: 1.2 to 5.2, 6.3 to 9.2 at double speed, 10.2 to 15.6 slower.
+card() { [ -z "${CARDS:-}" ] || echo "{\"start\": $1, \"end\": $1, \"title\": {\"length\": $2, \"background\": [[33, 27, 71], [60, 40, 110]], \"text\": {\"words\": \"Next\", \"comes\": \"fade\", \"width\": 0.8, \"end\": 1}}},"; }
 echo '{"schema_version": 2, "auto_zoom": false, "frame": null, "clips": [{"start": 1200000000, "end": 5200000000, "speed": 1},
-  {"start": 6300000000, "end": 9200000000, "speed": 2}, {"start": 10200000000, "end": 15600000000, "speed": 0.75}]}' >"$dir/first.swoomo/project.json"
+  '"$(card 5200000000 1130000000)"' {"start": 6300000000, "end": 9200000000, "speed": 2},
+  '"$(card 9200000000 770000000)"' {"start": 10200000000, "end": 15600000000, "speed": 0.75}]}' >"$dir/first.swoomo/project.json"
 [ -z "${PLAIN:-}" ] || echo '{"schema_version": 2, "auto_zoom": false, "frame": null}' >"$dir/first.swoomo/project.json"
 SWOOMO_STATS=1 target/release/swoomo-app --edit "$dir/first.swoomo" & editor=$!
 sleep 3
-target/release/swoomo record --system --seconds 14 --delay 1 --folder "$dir" --name second & recorder=$!
+target/release/swoomo record --system --seconds $((${CARDS:-0} * 2 + 14)) --delay 1 --folder "$dir" --name second & recorder=$!
 sleep 2
 docker exec "$BOX" xdotool key space
 wait $recorder

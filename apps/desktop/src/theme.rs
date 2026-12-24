@@ -643,6 +643,42 @@ pub fn cut_off(ui: &Ui, text: &str, font: FontId, color: Color32, room: f32) -> 
     ui.painter().layout_job(job)
 }
 
+/// A round box that goes from one colour in the top left corner to another one in
+/// the bottom right corner, like the background of a video.
+pub fn gradient(p: &Painter, r: Rect, corner: f32, (first, last): (swoomo_project::Color, swoomo_project::Color)) {
+    const STEPS: u32 = 7;
+    let [first, last] = [first, last].map(|c| Color32::from_rgb(c[0], c[1], c[2]));
+    let color = |at: Pos2| { let k = (at - r.min) / r.size(); mix(first, last, ((k.x + k.y) / 2.0).clamp(0.0, 1.0)) };
+    // Half a pixel to each side is soft, or its corners would look like stairs.
+    let soft = 0.5 / p.pixels_per_point();
+    let corner = corner.min(r.width() / 2.0).min(r.height() / 2.0).max(soft);
+    let inner = r.shrink(corner);
+    let mut m = egui::Mesh::default();
+    m.colored_vertex(r.center(), color(r.center()));
+    for (quarter, middle) in [inner.right_bottom(), inner.left_bottom(), inner.left_top(), inner.right_top()].into_iter().enumerate() {
+        for i in 0..=STEPS {
+            let way = Vec2::angled((quarter as f32 + i as f32 / STEPS as f32) * std::f32::consts::FRAC_PI_2);
+            let at = middle + way * (corner - soft);
+            m.colored_vertex(at, color(at));
+            m.colored_vertex(middle + way * (corner + soft), Color32::TRANSPARENT);
+        }
+    }
+    let around = 4 * (STEPS + 1);
+    for i in 0..around {
+        let (a, b) = (1 + 2 * i, 1 + 2 * ((i + 1) % around));
+        m.add_triangle(0, a, b);
+        m.add_triangle(a, a + 1, b);
+        m.add_triangle(b, a + 1, b + 1);
+    }
+    p.add(m);
+}
+
+/// Letters that can be read on this background: light ones, or dark ones.
+pub fn on_background((first, last): (swoomo_project::Color, swoomo_project::Color)) -> swoomo_project::Color {
+    let light: f32 = [first, last].iter().map(|c| f32::from(c[0]) * 0.3 + f32::from(c[1]) * 0.59 + f32::from(c[2]) * 0.11).sum();
+    if light / 2.0 > 170.0 { [28, 29, 37] } else { [255; 3] }
+}
+
 /// A dark sign with white text, on a picture or a segment.
 pub fn sign(p: &Painter, at: Pos2, anchor: Align2, text: &str, size: f32) -> Rect {
     let g = p.layout_no_wrap(text.into(), medium(size), Color32::WHITE);

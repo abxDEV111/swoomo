@@ -67,6 +67,8 @@ pub fn numbers(ui: &Ui, field: Rect, n: &Now, flags: &[Flag]) {
 
 pub fn white_line(ui: &Ui, field: Rect, bottom: f32, x: f32) {
     let (p, ink) = (ui.painter(), colors().ink);
+    // With an edge, because a title card or a picture can be as bright.
+    p.vline(x, field.top() + 10.0..=bottom, Stroke::new(4.0, colors().panel.gamma_multiply(0.6)));
     p.vline(x, field.top() + 10.0..=bottom, Stroke::new(2.0, ink));
     p.rect_filled(Rect::from_min_size(pos2(x - 6.0, field.top() + 4.0), vec2(12.0, 14.0)), CornerRadius { nw: 4, ne: 4, sw: 6, se: 6 }, ink);
 }
@@ -108,7 +110,7 @@ impl Timeline {
                 let to = n.s.t(at.x).clamp(0, g.cuts.length() - 1);
                 // It snaps to the white line, and to nothing else.
                 let to = if n.snapping { super::snap(&n.s, to, std::iter::once(g.now)).unwrap_or(to) } else { to };
-                act = Some(Act::Marker(i, g.cuts.recording(to)));
+                act = Some(Act::Marker(i, g.cuts.recording_start(to)));
             }
         }
         act

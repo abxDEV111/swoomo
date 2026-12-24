@@ -7,6 +7,7 @@ use super::note;
 use super::chosen::{Chosen, Thing};
 use super::panel::{Ask, Panel, body, thing_head};
 use super::timeline::{clock, length};
+use super::title;
 use super::zoom::{self, Zooms};
 use crate::icons::Icon;
 use crate::theme::{TIMES, Unit, button, colors, dim, segments, slider};
@@ -31,16 +32,25 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cu
     let (c, &About { zooms, items, written, ref note, upright, shape }) = (colors(), about);
     match chosen.only() {
         Some(Thing::Clip(i)) if i < cuts.clips().len() => {
-            let (clip, count) = (cuts.clips()[i], cuts.clips().len());
-            let ask = thing_head(ui, Icon::Video, c.text, &(w().segment_of)(i + 1, count), Some(w().delete_segment), count > 1);
+            let (clip, (n, count)) = (cuts.clips()[i].clone(), cuts.number(i));
+            if let Some(was) = clip.title {
+                let ask = thing_head(ui, Icon::Title, c.text, &(w().title_of)(n, count), Some(w().delete_title), true);
+                let mut new = was.clone();
+                body(ui, ("title", i), |ui| title::settings(ui, panel, &mut new, note.notes));
+                if new != was {
+                    cuts.set_title(i, new);
+                }
+                return ask;
+            }
+            let ask = thing_head(ui, Icon::Video, c.text, &(w().segment_of)(n, count), Some(w().delete_segment), count > 1);
             body(ui, ("segment", i), |ui| {
                 let recorded = length(clip.end - clip.start);
                 ui.label(dim(if clip.speed == 1.0 { recorded } else { (w().segment_long)(&length(clip.length()), &recorded) }));
                 speed(ui, cuts, &[i]);
                 let now = cuts.clips()[i].speed;
-                let same = cuts.clips().iter().all(|c| c.speed == now);
+                let same = cuts.clips().iter().all(|c| c.is_card() || c.speed == now);
                 if count > 1 && ui.add_enabled_ui(!same, |ui| button(ui, w().same_for_all)).inner.clicked() {
-                    (0..count).for_each(|k| cuts.set_speed(k, now));
+                    (0..cuts.clips().len()).for_each(|k| cuts.set_speed(k, now));
                 }
             });
             ask
@@ -135,11 +145,14 @@ fn several(ui: &mut Ui, edit: &Edit, cuts: &mut Cuts, chosen: &Chosen) -> Option
     let can = chosen.can_go(edit, cuts);
     let mut ask = thing_head(ui, Icon::Area, colors().text, &(w().several)(chosen.len()), None, can);
     body(ui, "several", |ui| {
-        ui.label(chosen.say());
-        let clips: Vec<usize> = chosen.numbers(Thing::Clip).into_iter().filter(|i| *i < cuts.clips().len()).collect();
+        ui.label(chosen.say(cuts));
+        let mut clips: Vec<usize> = chosen.numbers(Thing::Clip).into_iter().filter(|i| *i < cuts.clips().len()).collect();
         if !clips.is_empty() {
             let long = clips.iter().map(|i| cuts.clips()[*i].length()).sum();
             ui.label(dim((w().chosen_long)(&length(long))));
+        }
+        clips.retain(|i| !cuts.clips()[*i].is_card());
+        if !clips.is_empty() {
             speed(ui, cuts, &clips);
         }
         if ui.add_enabled_ui(can, |ui| button(ui, bin)).inner.on_hover_text(w().delete_key).clicked() {

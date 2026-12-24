@@ -278,7 +278,7 @@ mod tests {
         assert_eq!((one[1].start, one[3].start), (2 * S + MOVE, 15 * S));
         assert_eq!(list(&[0..5 * S, 5 * S..30 * S], &all), [(0, Small), (10, Full), (20, Split)]);
         assert_eq!(list(&[], &all), [(0, Screen)]);
-        let clip = |a: i64, b: i64, speed| Clip { start: a * S, end: b * S, speed };
+        let clip = |a: i64, b: i64, speed| Clip::new(a * S, b * S, speed);
         let cuts = Cuts::new(&[clip(0, 8, 2.0), clip(12, 14, 1.0), clip(24, 30, 1.0)], 30 * S);
         assert_eq!(list(std::slice::from_ref(&(0..30 * S)), &cuts), [(0, Small), (4, Full), (6, Split)]);
     }
@@ -333,7 +333,7 @@ mod tests {
         assert_eq!(s.parts.len(), 3);
         assert_eq!(at(14_800), at(20_000));
         // After a cut in the video, it goes softly from what is left.
-        let clip = |a: i64, b: i64| Clip { start: a * S, end: b * S, speed: 1.0 };
+        let clip = |a: i64, b: i64| Clip::new(a * S, b * S, 1.0);
         let all = |clips: &[Clip]| parts(&l_of(&s), films, &Cuts::new(clips, 30 * S)).iter().map(|p| (p.start / S, p.soft)).collect::<Vec<_>>();
         assert_eq!(all(&[clip(0, 8), clip(11, 30)]), [(0, true), (5, true), (8, true)]);
         assert_eq!(all(&[clip(0, 8), clip(10, 30)]), [(0, true), (5, true), (8, false)]);

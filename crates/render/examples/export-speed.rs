@@ -31,7 +31,7 @@ fn texts(count: usize) -> Vec<Drawn> {
     let shape = |kind| Note::new(kind, 16.0 / 9.0);
     let all = [text("Press Publish", TextStyle::Label), shape(NoteKind::Arrow), Note { fill: 0.2, width: 0.15, ..shape(NoteKind::Box) }, shape(NoteKind::Number), text("Done!", TextStyle::Accent), shape(NoteKind::Circle), text("A new way", TextStyle::Title)];
     let mut painter = Painter::new(".".into());
-    let scale = Scale { unit: (W as f32, H as f32), pixels: 1.0, part: (0.0, 0.0), level: LEVEL };
+    let scale = Scale { unit: (W as f32, H as f32), pixels: 1.0, part: (0.0, 0.0), level: LEVEL, tight: false };
     let made = (0..count).filter_map(|i| painter.draw(&Note { number: i as u32, ..all[i % all.len()].clone() }, &scale, None));
     made.map(|d| (Arc::new(NoteImage { width: d.width, height: d.height, rgba: d.rgba }), d.left as f32, d.top as f32)).collect()
 }

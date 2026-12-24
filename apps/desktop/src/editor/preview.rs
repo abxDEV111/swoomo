@@ -55,6 +55,8 @@ pub struct Drawn {
     pub held: Option<Held>,
     /// E18, E19. Where the texts and shapes stand that are there now.
     pub notes: Vec<(usize, Area)>,
+    /// E20. The title card that shows, and where its words are.
+    pub title: Option<(usize, Area)>,
     /// Z2. The middle of what shows, and how close the zoom is.
     pub looks_at: ((f32, f32), f32),
 }
@@ -281,7 +283,7 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
         if let (Some(j), Some(asked)) = (&mut jump, asked) {
             j.shown(want.t, asked, from_copy, there);
         }
-        lock(&shared.0).picture = Some(Drawn { number, t: want.t, picture, small, ground, held, notes, looks_at: look.looks_at(want.t) });
+        lock(&shared.0).picture = Some(Drawn { number, t: want.t, picture, small, ground, held, notes, title: look.title(want.t), looks_at: look.looks_at(want.t) });
         ctx.request_repaint();
     }
 }

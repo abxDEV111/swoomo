@@ -12,7 +12,7 @@ if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms items notes shapes several design settings fast; do jobs+=(x11-$part gnome-$part); done
+    for part in tools camera zooms items notes shapes titles several design settings fast; do jobs+=(x11-$part gnome-$part); done
     jobs+=(x11-screen x11-small x11-notebook x11-middle x11-tall x11-large)
   fi
   for j in "${jobs[@]}"; do
@@ -88,6 +88,10 @@ key() { x key --delay 100 "$@"; sleep .18; }
 often() { x key --delay 25 $(printf "$2 %.0s" $(seq "$1")); sleep .4; }
 # A click while Ctrl or Shift is held.
 with() { x keydown "$1" mousemove --window "$w" $(spot "$2") sleep .1 click 1 sleep .1 keyup "$1" sleep .2; }
+# The eye and the lock of a row. A small window has them in a menu.
+change() { # what, row
+  if [ $small = 1 ]; then press "$2: row"; press "$1"; key Escape; else press "$1: $2"; fi
+}
 # In the smallest window some tools are in a menu.
 tool() { [ "$(count "$1\$")" != 0 ] || { press "More tools"; sleep .2; }; press "$1"; }
 crop() { tool Crop; }
@@ -112,6 +116,8 @@ row = lambda n: e.get("rows", {}).get(n, {})
 N = e.get("notes", [])
 put = lambda n: tuple(round(N[n][k], 3) for k in ("x", "y", "width", "height"))
 when = lambda n: (round(N[n]["start"] / 1e9, 1), round(N[n]["end"] / 1e9, 1))
+T = [i["title"] for i in e["clips"] if i.get("title")]
+long = [round(i["length"] / 1e9, 1) for i in T]
 try:
     print(eval(sys.argv[2]))
 except IndexError:
@@ -469,6 +475,68 @@ key Escape
 target/release/swoomo export --size 720 --fps 30 "$p" "$home/out2.mp4" >>"$home/log" 2>&1; is "and it still works" "$?" 0
 fi
 
+elif [ $part = titles ]; then
+# E20. A marker at 6 s shows whether everything stays at its moment.
+row=$(high "$video") second=$(($(s 1 12.02) - $(s 0 12.02))) words="The chosen text or shape"
+key Home Right Right Right Right Right Right m Escape
+click "$(s 4 12.02)" $row; key Escape; tool Title; sleep .2; x type --delay 40 "How it works"; sleep .4; shot 120-title
+saved "a title card at the white line, and what is typed are its words" 'len(c), 3.9 <= c[1][0] <= 4.1, c[1][0] == c[1][1] == c[2][0], T[0]["text"]["words"], long' "(3, True, True, 'How it works', [3.0])"
+is "it shows, and the video is longer" "$(count 'In the picture: How it works'), $(count '0:04\.\d of 0:15\.0')" "1, 1"
+is "what comes after it waits, but stays at its moment" "$(count 'Marker at 0:09.0'), $(get 'm')" "1, [(6.0, '')]"
+
+# Its look. The settings are like those of texts and of the background.
+key Escape; press "Background 10"; sleep .4; is "a light background" "$(tint $(places picture .5 .9))" light
+press "Background 9"; sleep .4; is "and a dark one" "$(tint $(places picture .5 .9)), $(get 'T[0]["background"][0] == T[0]["background"][1]')" "dark, True"; shot 121-dark
+press "Accent: style"; press "Comes in: Typed"; press "Goes out: Slide"
+saved "the styles and movements of texts" '[T[0]["text"][k] for k in ("style", "comes", "goes")]' "['accent', 'typed', 'slide']"
+by Length 40 0; saved "a slider changes how long it shows" 'long[0] > 4' True
+key ctrl+z; saved "one pull is one step" 'long' "[3.0]"
+by "$words" 40 -30; saved "its words can be moved in the picture" 'T[0]["text"]["x"] > .51, T[0]["text"]["y"] < .49' "(True, True)"
+x mousemove --window "$w" $(spot "$words") sleep .4 click --repeat 2 --delay 60 1 sleep .3 type --delay 40 "Step two"; saved "a double click writes" 'T[0]["text"]["words"]' "Step two"
+key Escape
+
+# Its place and its length on the timeline.
+second=$(($(s 1 15.02) - $(s 0 15.02)))
+by "End of title card 1" $second 0; saved "its end can be pulled" 'long, len(c), m' "([4.0], 3, [(6.0, '')])"
+key ctrl+z; by "Start of title card 1" $second 0; saved "its start too" 'long, len(c), m' "([2.0], 3, [(6.0, '')])"
+to "Title card 1 of" "$(s 11 14.02)" $row; shot 122-moved
+saved "it can be moved, and where it was the segment is whole again" 'len(c), 8.9 <= c[1][0] <= 9.1, long' "(3, True, [2.0])"
+is "the marker is back at its place in the video" "$(count 'Marker at 0:06.0')" 1
+key c; is "it cannot be cut, and the editor says why" "$(count 'A title card cannot be cut'), $(get 'len(c)')" "1, 3"; press "Close this message"
+key bracketright; is "and it has no speed" "$(count 'A title card has no speed'), $(get '[i[2] for i in c]')" "1, [1.0, 1.0, 1.0]"; press "Close this message"
+a=$(s 10 14.02); key s; click "$a" $row; key Escape; is "the scissors do not cut it either" "$(count 'A title card cannot be cut'), $(get 'len(c)')" "1, 3"; press "Close this message"
+
+# While it crops, one sees the recording.
+before=$(get 'T'); press "Title card 1 of"; crop; sleep .5; shot 123-crop
+to "Edge of the crop" $(places picture .5 .5) last; key Return
+saved "one can crop while a title card shows" '[round(e["crop"][k], 1) for k in ("width", "height")], T == '"$before" "([0.5, 0.5], True)"
+key ctrl+z
+
+# New things begin beside it.
+press "Title card 1 of"; key Escape t; sleep .2; x type --delay 40 Hello; saved "a text begins after it" 'len(N), when(0)[0] == c[2][0]' "(1, True)"
+key Escape shift+z; press "Title card 1 of"; key z; saved "a zoom too" 'any(i[0] == c[2][0] for i in z or [])' True
+key ctrl+z ctrl+z ctrl+z ctrl+z Escape
+
+# At both ends of the video, and copies of the same look.
+key Home shift+t; x type --delay 40 "Welcome"; sleep .3; key Escape Escape End shift+t; x type --delay 40 "Thank you"; sleep .3; key Escape; shot 124-three
+saved "one at each end, in the same look" '[i[0] == i[1] for i in c], [t["text"]["words"] for t in T], len({str(t["background"]) + t["text"]["style"] for t in T})' "([True, False, True, False, True], ['Welcome', 'Step two', 'Thank you'], 1)"
+press "Title card 2 of"; with ctrl "Title card 3 of"; is "several can be chosen" "$(count '2 title cards')" 1
+key x; saved "and deleted together, which makes the segment whole" 'len(c), len(T)' "(2, 1)"
+key ctrl+z; saved "undo brings them back" 'len(c), len(T)' "(5, 3)"
+press "Title card 1 of"; with ctrl "Segment 1 of"; is "also with a segment" "$(count '1 segment and 1 title card')" 1
+change Lock Video; key Escape shift+t; is "a locked row gets no title card" "$(count 'The row “Video” is locked. Click'), $(get 'len(T)')" "1, 3"
+press "Close this message"; change Unlock Video
+
+# It plays over the first one, of 2 seconds, and exports all. A sound device that
+# was asleep needs up to 2 seconds for its first sound.
+key Home space; sleep 5; key space; is "it plays over a title card" "$(python3 -c "n = $(now); print(2.1 < n < 7 or n)")" True
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
+is "the video is as long as all of it" "$(ffmpeg -i "$home/out.mp4" 2>&1 | grep -o 'Duration: [0-9:.]*' | python3 -c "
+t = input().split()[1].split(':'); print(round(float(t[1]) * 60 + float(t[2])))")" "$(get 'round(sum((i[1] - i[0]) / i[2] for i in c) + sum(long))')"
+before=$(get 'c, T'); often 60 ctrl+z; saved "all of it can be undone" 'c, m' "([], [])"
+often 80 ctrl+shift+z; saved "and done again" "(c, T) == $before" True
+kill -0 $app && is "it still runs with title cards" yes yes
+
 elif [ $part = several ]; then
 # E7. The buttons beside Play. Two markers show where they led to.
 for _ in 1 2 3; do press "One second on"; done; press "One picture on"; press "One picture on"; key m
@@ -580,10 +648,7 @@ often 25 ctrl+shift+z
 key Home space; sleep 2; key space; kill -0 $app && is "it still runs with a camera" yes yes
 
 elif [ $part = design ]; then
-# U1. A small window has the eye and the lock in a menu.
-change() { # what, row
-  if [ $small = 1 ]; then press "$2: row"; press "$1"; key Escape; else press "$1: $2"; fi
-}
+# U1. The eye and the lock.
 change Hide Zoom; shot 50-hidden
 saved "the eye hides a row" 'row("zoom")["hidden"], row("video").get("hidden")' "(True, False)"
 press Export; sleep .6; shot 51-export
@@ -789,6 +854,7 @@ for size in $sizes; do
   press "Zoom 2 from"; press "Stay at a spot"; seen "all of a zoom"; key Escape ctrl+z
   key shift+z Home; sleep .4; key h; seen "all of a highlight"; key b; seen "all of a blur"; press Cover; seen "all of a cover"; shot "64-$size-items"; key Escape ctrl+z ctrl+z ctrl+z ctrl+z
   key t; sleep .3; key Escape; seen "all of a text"; shot "65-$size-text"; key Escape
+  key Home shift+t; sleep .3; key Escape; seen "all of a title card"; shot "66-$size-title"; key Escape ctrl+z
   shapes; press Box; seen "all of a shape"; key Escape ctrl+z ctrl+z
   press "Segment 1 of"; seen "all of a segment"; key c; press "Segment 2 of"; seen "all of one of two segments"; key ctrl+z Escape
   press "Camera part 1"; key c; press "Camera part 2"; seen "all of a camera part"

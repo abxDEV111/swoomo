@@ -557,6 +557,43 @@ Found on the way, and older than this step:
 
 Commands for the speed: `NOTES=20 scripts/export-speed.sh 20 "typing scroll" gpu:x264`, and without `NOTES`, in turns on a rested laptop.
 
+## Phase 3, step 6 of 10: title cards
+
+A title card (E20) fills the whole video with a background and words. The recording and its sound wait meanwhile.
+
+- **A card is a segment without anything of the recording in it** (`Clip::title` in `crates/project/src/cuts.rs`). It has a length of its own, and lies where the segment before it ends. `project.json` has version 10.
+- **There are three kinds of time now.** Recording time, which never changes. Video time, with all cuts and cards. And running time: video time that stands still while a card shows. The camera, zooms, texts, highlights and clicks go by running time, so a card cannot change anything about them. Bars in the timeline are moved in it as well, so they pass over cards.
+- **Adding a card cuts the segment there.** Without the card it is one again, unless one of its halves was changed.
+- **A card comes in over the picture that waits**, and its words wait until half of the background is there. A video starts and ends with a whole card. The next card in a row comes over the one before.
+- **A new card looks like the nearest one**, so several of them match without any work. The first one gets the background of the video.
+- **On a card, the box behind words is only as wide as the words**, although lines may be 84% of the video wide. For texts on the picture it stays as wide as someone made it.
+- **New things begin beside a card**, because nobody could see them on it. While one crops, the recording shows instead of the card.
+- **A card cannot be cut and has no speed.** The editor says so, and names the ends that can be pulled.
+- **In a window of 1280, the slider for the closeness of the timeline goes**, so that all eleven tools keep their names. The buttons beside it do the same, and so does Ctrl with the wheel.
+
+Found on the way, and older than this step:
+
+- **The last picture before a cut could be one from the part that was cut out.** A picture recorded up to 8 ms later counts as "now", 17 ms for the camera, to make up for small differences in time. At a cut, that could be the first one of the part that is gone. No picture from behind a cut can show any more. In an old project with cuts, single pictures beside a cut may therefore differ from step 5.
+- **Alt did not switch off snapping for the ends of segments**, although the list of keys said so.
+- **The white line could not be seen on white pictures.** It has a thin edge now.
+- **Two tests could fail by chance.** The one for masks counted some quick pictures of the editor, from the small copy, as pictures of the video. So step 4 measured 10 of 255 beside a mask, while the video has at most 7. The one for the small copy expected a certain file to be read, which is not so when a busy computer splits the recording into more sections.
+
+| Check | Result |
+| --- | --- |
+| Everything stays at its moment | **Pass**: title cards added, moved and deleted 1,000 times. 1,804 moments in between look the same as without cards: recording, camera, zooms, pointer, clicks, texts and lights. A second test does it six times 1,000 times for single moments, such as clicks and markers, and for bars: after every change, each is less than 100 nanoseconds away. Without the cards, all cuts are as at first |
+| Sound and picture in the export | **Pass**: with 61 title cards, pictures are at most 4.7 ms off, and flashes at most 11.6 ms from their beep. One picture lasts 16.7 ms |
+| Sound and picture in the editor | **Pass** on the simple desktop: with two title cards the editor adds at most 23 ms (limit 40). `gnome-box.sh` gives anything from 12 to 83 ms, also with the program of step 5, so it cannot decide this |
+| The same card everywhere | **Pass**: the finished file has at least 42.7 dB against the preview, and card and processor 51.8 dB |
+| What was cut out beside a card | **Pass**: at most 2 of 255 of its colour shows (limit 12) |
+| Old projects | **Pass**: the same file, byte for byte, as from step 5 in five cases: as recorded, with `--plain`, with items, texts, zooms by hand and three camera views, with these and three speeds, and with these and two cuts |
+| Undo | **Pass**: 1,000 random changes undone and redone, now also adding, moving, changing and deleting title cards |
+| Speed of the export | **Pass**: 12 s with sound and camera, three exports each, in turns: 91 to 95 pictures a second with step 5, 92 and 93 now. With three title cards 96 and 97. `scripts/export-speed.sh 20 "typing scroll" gpu:x264` gives 83 and 76, as in step 5 |
+| Used like a person: the editor | **Pass**: `scripts/test-editor.sh`, 701 checks, 31 of them on each of two desktops about title cards. In the whole run, with six parts at once, one double click on a text was not taken as one. That part passed twice alone, so the busy laptop was too slow for it |
+| Used like a person: the bar | **Pass**: `scripts/test-bar.sh`, 212 checks |
+| All checks | **Pass**: `scripts/check.sh x11` reports 252 passed, 0 failed, 5 skipped, and PASS for lints, licences and X11. In a run before, four tests of the recorder and one of the small copy failed, because the app was in use on the same computer. Tests that measure time need it for themselves |
+
+Commands: `scripts/test-editor.sh x11-titles gnome-titles`, `CARDS=1 scripts/editor-sync.sh`, and the tests with `e20` in their names.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

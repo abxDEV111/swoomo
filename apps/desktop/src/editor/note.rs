@@ -44,15 +44,16 @@ pub fn look(n: &Note) -> (Icon, String) {
     (icon, name)
 }
 
-/// A new one for the middle of what shows. `held` is None while the recorded
-/// picture is not there, and `canvas` is the size of the video.
-pub fn new(kind: NoteKind, held: Option<&Held>, looks_at: (f32, f32), shape: (f32, f32), canvas: (f32, f32), others: &[Note]) -> Note {
-    let moves = held.is_some();
+/// A new one for the middle of what shows. `level` is how much larger the
+/// recorded picture is, or None while that is not there, and `canvas` the size of
+/// the video.
+pub fn new(kind: NoteKind, level: Option<f32>, looks_at: (f32, f32), shape: (f32, f32), canvas: (f32, f32), others: &[Note]) -> Note {
+    let moves = level.is_some();
     let field = if moves { shape } else { canvas };
     let mut n = Note { moves, ..Note::new(kind, field.0 / field.1) };
-    if let Some(h) = held {
+    if let Some(level) = level {
         (n.x, n.y) = looks_at;
-        scale(&mut n, 1.0 / h.level.max(1.0));
+        scale(&mut n, 1.0 / level.max(1.0));
     }
     if kind == NoteKind::Text {
         n.words = w().new_text.into();
@@ -109,7 +110,12 @@ pub struct About<'a> {
 pub fn settings(ui: &mut Ui, panel: &mut Panel, n: &mut Note, about: &About) -> Option<Ask> {
     let mut ask = None;
     match n.kind {
-        NoteKind::Text => text(ui, panel, n, about.notes),
+        NoteKind::Text => {
+            text(ui, panel, n, about.notes);
+            if n.width > 0.0 && button(ui, w().one_line).clicked() {
+                n.width = 0.0;
+            }
+        }
         NoteKind::Number => {
             count(ui, &mut n.number);
             slider(ui, w().size, &mut n.size, Note::SIZE, PIXELS, None);
@@ -140,9 +146,26 @@ pub fn settings(ui: &mut Ui, panel: &mut Panel, n: &mut Note, about: &About) -> 
         }
     }
     if n.kind != NoteKind::Picture {
-        heading(ui, w().colour);
-        swatches(ui, &mut n.color, &COLORS, w().note_colour);
+        colour(ui, n);
     }
+    ways(ui, n);
+    let mut moves = n.moves;
+    if switch(ui, &mut moves, w().moves) {
+        change_field(n, about.held);
+    }
+    if !n.moves {
+        ui.label(dim(w().stays_hint));
+    }
+    ask
+}
+
+pub fn colour(ui: &mut Ui, n: &mut Note) {
+    heading(ui, w().colour);
+    swatches(ui, &mut n.color, &COLORS, w().note_colour);
+}
+
+/// How it comes in, and how it goes out.
+pub fn ways(ui: &mut Ui, n: &mut Note) {
     // Both rows have the same names, so each says which one it is.
     let ways = [(Motion::Fade, w().fade), (Motion::Slide, w().slide), (Motion::Pop, w().pop)];
     let mut comes = ways.to_vec();
@@ -154,14 +177,6 @@ pub fn settings(ui: &mut Ui, panel: &mut Panel, n: &mut Note, about: &About) -> 
     segments_called(ui, &mut n.comes, &comes, |how| (w().motion_say)(w().comes_in, how));
     heading(ui, w().goes_out);
     segments_called(ui, &mut n.goes, &[ways[0], ways[1], ways[2], (Motion::None, w().no_motion)], |how| (w().motion_say)(w().goes_out, how));
-    let mut moves = n.moves;
-    if switch(ui, &mut moves, w().moves) {
-        change_field(n, about.held);
-    }
-    if !n.moves {
-        ui.label(dim(w().stays_hint));
-    }
-    ask
 }
 
 fn warn(ui: &mut Ui, text: &str) {
@@ -181,7 +196,8 @@ fn count(ui: &mut Ui, n: &mut u32) {
     *n = v.round() as u32;
 }
 
-fn text(ui: &mut Ui, panel: &mut Panel, n: &mut Note, notes: &Notes) {
+/// The words of a text, and how they look.
+pub fn text(ui: &mut Ui, panel: &mut Panel, n: &mut Note, notes: &Notes) {
     let id = ui.scope_id().with("words");
     let field = TextEdit::multiline(&mut n.words).id(id).hint_text(w().new_text).char_limit(Note::WORDS).desired_rows(2).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0));
     let r = ui.add(field);
@@ -204,9 +220,6 @@ fn text(ui: &mut Ui, panel: &mut Panel, n: &mut Note, notes: &Notes) {
     tiles(ui, STYLES.len(), 4, 54.0, |ui, i, r, b| style(ui, STYLES[i], r, &b, n));
     font(ui, panel, n, notes);
     slider(ui, w().size, &mut n.size, Note::SIZE, PIXELS, None);
-    if n.width > 0.0 && button(ui, w().one_line).clicked() {
-        n.width = 0.0;
-    }
 }
 
 /// One of the ready styles, with an example.
@@ -606,11 +619,10 @@ mod tests {
 
     #[test]
     fn e19_a_new_one_is_in_the_middle_and_steps_count_on() {
-        let h = held();
-        let one = |kind, held: Option<&Held>, others: &[Note]| new(kind, held, (0.6, 0.4), (1920.0, 1080.0), (1080.0, 1080.0), others);
-        let a = one(NoteKind::Number, Some(&h), &[]);
+        let one = |kind, level, others: &[Note]| new(kind, level, (0.6, 0.4), (1920.0, 1080.0), (1080.0, 1080.0), others);
+        let a = one(NoteKind::Number, Some(2.0), &[]);
         assert_eq!((a.number, a.x, a.y, a.size, a.moves), (1, 0.6, 0.4, 24.0, true), "half as large, because the zoom doubles it");
-        let b = one(NoteKind::Number, Some(&h), &[Note { color: [1, 2, 3], number: 7, size: 60.0, ..a.clone() }, a.clone()]);
+        let b = one(NoteKind::Number, Some(2.0), &[Note { color: [1, 2, 3], number: 7, size: 60.0, ..a.clone() }, a.clone()]);
         assert_eq!((b.number, b.color, b.size), (8, [1, 2, 3], 60.0));
         assert!(b.x > a.x && b.y > a.y, "beside the others");
         let c = one(NoteKind::Circle, None, &[]);

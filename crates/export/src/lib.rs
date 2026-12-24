@@ -9,6 +9,7 @@ mod small;
 mod sound;
 mod stage;
 mod stretch;
+mod title;
 mod wave;
 
 pub use glance::{Glance, Little};
@@ -20,6 +21,7 @@ pub use swoomo_notes::{Added, INTER};
 pub use small::{LIMIT, Small, clean, copies_size, delete_copies, forget};
 pub use sound::Mixer;
 pub use stage::SmallBox;
+pub use title::title_whole;
 pub use wave::Wave;
 
 use anyhow::{Context, bail, ensure};

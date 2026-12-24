@@ -5,7 +5,7 @@ use super::camera;
 use super::rail::Group;
 use super::timeline::{Lane, clock};
 use crate::icons::{Icon, icon};
-use crate::theme::{PERCENT, PIXELS, SECONDS, TIMES, Unit, button, colors, cut_off, dim, heading, named, segments, slider, small_button, strong, switch, toggle};
+use crate::theme::{PERCENT, PIXELS, SECONDS, TIMES, Unit, button, colors, cut_off, dim, gradient, heading, named, segments, slider, small_button, strong, switch, toggle};
 use crate::words::editor as w;
 use eframe::egui::{self, Align, Color32, ColorImage, FontId, Layout, Margin, Popup, PopupCloseBehavior, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, color_picker, pos2, vec2};
 use std::fmt::Debug;
@@ -15,7 +15,7 @@ use swoomo_export::Movie;
 use swoomo_motion::{Smoothing, Style};
 use swoomo_project::{Color, Cuts, Edit, Effect, Frame, Rows, ZoomPart};
 
-type Pair = ([u8; 3], [u8; 3]);
+type Pair = (Color, Color);
 
 /// Gradients first, then plain colours.
 const BACKGROUNDS: [Pair; 12] = [
@@ -70,7 +70,6 @@ pub struct Panel {
     pub(super) wanted_font: String,
     /// Whether clicks could be recorded.
     clicks: bool,
-    swatches: Vec<TextureHandle>,
     /// An arrow, a caret and a hand for each style, and their size on screen.
     pointers: Vec<Vec<(TextureHandle, Vec2)>>,
 }
@@ -169,15 +168,6 @@ fn notices(ui: &mut Ui, lane: Lane, rows: &mut Rows) -> bool {
 
 impl Panel {
     pub fn new(ctx: &egui::Context, movie: &Movie, edit: &Edit) -> Self {
-        let swatches = BACKGROUNDS.iter().enumerate().map(|(i, (a, b))| {
-            const N: usize = 24;
-            let pixels = (0..N * N).map(|p| {
-                let k = (p % N + p / N) as f32 / (2 * N - 2) as f32;
-                let mix = |i: usize| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * k) as u8;
-                Color32::from_rgb(mix(0), mix(1), mix(2))
-            });
-            ctx.load_texture(format!("swatch {i}"), ColorImage::new([N, N], pixels.collect()), TextureOptions::LINEAR)
-        });
         // Sharp on screens of twice the usual density as well.
         const FINE: f32 = 2.0;
         let texture = |w: u32, h: u32, rgba: &[u8], fine: f32| {
@@ -191,7 +181,7 @@ impl Panel {
             let all = [Shape::Arrow, Shape::Text, Shape::Hand].into_iter();
             all.filter_map(|s| draw(s, *style, FINE * 0.85, 0)).map(|d| texture(d.width, d.height, &d.rgba, FINE)).collect()
         });
-        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, writing: false, wanted_font: String::new(), clicks: movie.has_clicks(), swatches: swatches.collect(), pointers: pointers.collect() }
+        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, writing: false, wanted_font: String::new(), clicks: movie.has_clicks(), pointers: pointers.collect() }
     }
 
     /// The next picture puts the keyboard into this marker's name.
@@ -240,19 +230,7 @@ impl Panel {
             ui.label(dim(w().no_background));
             return;
         };
-        let height = ((ui.available_width() - 35.0) / 6.0 / 1.25).min(36.0);
-        tiles(ui, self.swatches.len(), 6, height, |ui, i, r, b| {
-            egui::Image::new((self.swatches[i].id(), r.size())).corner_radius(8.0).paint_at(ui, r);
-            ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(127, 130, 150, 64)), StrokeKind::Inside);
-            let chosen = f.background == BACKGROUNDS[i];
-            if chosen || b.hovered() || b.has_focus() {
-                ui.painter().rect_stroke(r.expand(2.0), 10.0, Stroke::new(2.0, if chosen { colors().accent } else { colors().dim }), StrokeKind::Outside);
-            }
-            named(&b, &(w().background_number)(i + 1), Some(chosen));
-            if b.clicked() {
-                f.background = BACKGROUNDS[i];
-            }
-        });
+        backgrounds(ui, &mut f.background);
         ui.add_space(2.0);
         heading(ui, w().frame);
         slider(ui, w().margin, &mut f.padding, 0.0..=200.0, PIXELS, None);
@@ -331,6 +309,23 @@ impl Panel {
             });
         });
     }
+}
+
+/// Backgrounds to choose from.
+pub(super) fn backgrounds(ui: &mut Ui, now: &mut Pair) {
+    let height = ((ui.available_width() - 35.0) / 6.0 / 1.25).min(36.0);
+    tiles(ui, BACKGROUNDS.len(), 6, height, |ui, i, r, b| {
+        gradient(ui.painter(), r, 8.0, BACKGROUNDS[i]);
+        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(127, 130, 150, 64)), StrokeKind::Inside);
+        let chosen = *now == BACKGROUNDS[i];
+        if chosen || b.hovered() || b.has_focus() {
+            ui.painter().rect_stroke(r.expand(2.0), 10.0, Stroke::new(2.0, if chosen { colors().accent } else { colors().dim }), StrokeKind::Outside);
+        }
+        named(&b, &(w().background_number)(i + 1), Some(chosen));
+        if b.clicked() {
+            *now = BACKGROUNDS[i];
+        }
+    });
 }
 
 /// Colours to choose from. `name` is what each one is called.

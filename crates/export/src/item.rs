@@ -21,10 +21,11 @@ pub fn item_in_video(i: &Item, cuts: &Cuts) -> Option<Range<i64>> {
     in_video_between(i.start, i.end, cuts)
 }
 
-/// The same for anything with a start and an end in recording time.
+/// The same for anything with a start and an end in recording time. A title
+/// card at one of them is not a part of it.
 pub fn in_video_between(start: i64, end: i64, cuts: &Cuts) -> Option<Range<i64>> {
     let left = cuts.clips().iter().any(|c| c.start.max(start) < c.end.min(end));
-    let place = cuts.nearest(start)..cuts.nearest(end);
+    let place = cuts.nearest(start)..cuts.nearest_end(end);
     (left && !place.is_empty()).then_some(place)
 }
 
@@ -168,7 +169,7 @@ mod tests {
 
     #[test]
     fn e10_cuts_leave_them_at_their_moment() {
-        let clip = |a: i64, b: i64, speed| Clip { start: a * S, end: b * S, speed };
+        let clip = |a: i64, b: i64, speed| Clip::new(a * S, b * S, speed);
         let cuts = Cuts::new(&[clip(0, 4, 1.0), clip(6, 10, 2.0)], 20 * S);
         let place = |a: i64, b: i64| item_in_video(&Item { start: a * S, end: b * S, ..Item::default() }, &cuts).map(|r| (r.start * 10 / S, r.end * 10 / S));
         assert_eq!([place(1, 3), place(3, 8), place(5, 20)], [Some((10, 30)), Some((30, 50)), Some((40, 60))]);

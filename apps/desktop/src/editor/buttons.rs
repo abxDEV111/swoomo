@@ -29,6 +29,7 @@ enum Tool {
     Delete,
     Zoom,
     Text,
+    Title,
     Shapes,
     Highlight,
     Blur,
@@ -37,7 +38,7 @@ enum Tool {
 }
 
 /// In groups, with a line between them. The last ones go into the menu first.
-const TOOLS: [(Tool, u8); 10] = [(Tool::Cut, 0), (Tool::Scissors, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Text, 1), (Tool::Shapes, 1), (Tool::Highlight, 1), (Tool::Blur, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
+const TOOLS: [(Tool, u8); 11] = [(Tool::Cut, 0), (Tool::Scissors, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Text, 1), (Tool::Title, 1), (Tool::Shapes, 1), (Tool::Highlight, 1), (Tool::Blur, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
 
 impl Tool {
     fn look(self) -> (Icon, &'static str) {
@@ -47,6 +48,7 @@ impl Tool {
             Self::Delete => (Icon::Bin, w().delete),
             Self::Zoom => (Icon::Zoom, w().zoom),
             Self::Text => (Icon::Text, w().text),
+            Self::Title => (Icon::Title, w().title),
             Self::Shapes => (Icon::Shapes, w().shapes),
             Self::Highlight => item::look(Kind::Highlight),
             Self::Blur => item::look(Kind::Blur),
@@ -259,6 +261,7 @@ impl Editor {
             Tool::Delete => (w().delete_hint, false, ready && self.open.as_ref().is_some_and(|o| self.meant().can_go(&self.edit, &o.cuts))),
             Tool::Zoom => (w().zoom_hint, false, ready),
             Tool::Text => (w().text_hint, false, ready),
+            Tool::Title => (w().title_hint, false, ready),
             Tool::Shapes => (w().shapes_hint, self.pen.is_some(), ready),
             Tool::Highlight => (w().highlight_hint, false, ready),
             Tool::Blur => (w().blur_hint, false, ready),
@@ -274,6 +277,7 @@ impl Editor {
             Tool::Delete => self.delete_chosen(),
             Tool::Zoom => self.add_zoom(now, LEAD),
             Tool::Text => self.add_note(NoteKind::Text, now, None),
+            Tool::Title => self.add_title(now),
             // It opens its menu.
             Tool::Shapes => {}
             Tool::Highlight => self.add_item(Kind::Highlight, now),
@@ -323,14 +327,18 @@ impl Editor {
             ui.add_space(4.0);
             divider(ui);
 
+            /// Between the tools, and for the closeness of the timeline. The
+            /// slider goes before the tools lose their names.
+            const SPACE: [(f32, f32); 4] = [(TOOL_SPARE, SLIDER), (TOOL_SPARE - 8.0, SLIDER), (TOOL_SPARE - 8.0, SLIDER / 2.0), (TOOL_SPARE - 8.0, 0.0)];
             const SLIDER: f32 = 96.0;
             const BUTTONS: f32 = 3.0 * (32.0 + GAP);
             let long = |t: Tool| ui.painter().layout_no_wrap(t.look().1.into(), medium(12.5), colors().text).size().x;
             let room = ui.available_width() - BUTTONS - 8.0;
-            // A little closer together, before the names have to go.
-            let names = [TOOL_SPARE, TOOL_SPARE - 8.0].into_iter().find(|s| names && width_of(TOOLS.len(), |t| long(t) + s) <= room - SLIDER);
-            let slides = names.is_some() || width_of(TOOLS.len(), |_| TOOL) <= room - SLIDER;
-            let count = if slides { TOOLS.len() } else { that_fit(room) };
+            let wide = SPACE.into_iter().find(|(s, slider)| names && width_of(TOOLS.len(), |t| long(t) + s) <= room - slider);
+            let names = wide.map(|w| w.0);
+            let all = width_of(TOOLS.len(), |_| TOOL) <= room - SLIDER;
+            let slider = wide.map_or(if all { SLIDER } else { 0.0 }, |w| w.1);
+            let count = if names.is_some() || all { TOOLS.len() } else { that_fit(room) };
             for (i, (t, group)) in TOOLS.iter().enumerate().take(count) {
                 if i > 0 && TOOLS[i - 1].1 != *group {
                     divider(ui);
@@ -366,7 +374,7 @@ impl Editor {
                     }
                 });
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.closeness(ui, now, length, slides.then_some(SLIDER)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.closeness(ui, now, length, Some(slider).filter(|s| *s > 0.0)));
         });
     }
 

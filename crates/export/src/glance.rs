@@ -36,7 +36,7 @@ impl Glance {
     pub fn at(&mut self, t: i64, crop: Option<Crop>, rows: u32, exact: bool) -> anyhow::Result<Little> {
         let s = self.movie.span(t);
         let part = &self.small.parts[s];
-        let want = at(&part.frames, t - part.start);
+        let want = at(&part.frames, t - part.start, i64::MAX);
         let area = self.movie.source(s, crop)?;
         let copy = if exact { Some(want) } else { self.reader.whole(s, want) };
         if let Some((frame, k)) = copy.and_then(|i| self.reader.show(s, i)) {

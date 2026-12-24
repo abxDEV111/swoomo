@@ -1,6 +1,6 @@
 //! E18. Sets text in any script, with the fonts of the computer.
 
-use crate::{DARK, Letters, Painter, WHITE, is_dark, paint, shapes};
+use crate::{DARK, Letters, Painter, Scale, WHITE, is_dark, paint, shapes};
 use cosmic_text::{Attrs, Buffer, CacheKey, CacheKeyFlags, Command, Family, Metrics, Shaping, SwashContent, Weight, Wrap};
 use swoomo_project::{Color, Note, NoteKind, TextStyle};
 use tiny_skia::{FillRule, IntSize, Path, PathBuilder, Pixmap, PixmapPaint, Transform};
@@ -12,6 +12,8 @@ pub struct Set {
     glyphs: Vec<Glyph>,
     pub width: f32,
     pub height: f32,
+    /// The width of its longest line.
+    longest: f32,
     steps: usize,
     lost: bool,
 }
@@ -85,12 +87,13 @@ impl Painter {
 
         // Every line has its middle in the middle.
         let ends = |glyphs: &[cosmic_text::LayoutGlyph]| glyphs.iter().fold((f32::MAX, f32::MIN), |(a, b), g| (a.min(g.x), b.max(g.x + g.w)));
-        let (mut width, mut height) = (across.unwrap_or(size * 0.3), 0f32);
+        let (mut longest, mut height) = (size * 0.3, 0f32);
         for run in buffer.layout_runs() {
             let (a, b) = ends(run.glyphs);
-            width = width.max(b - a);
+            longest = longest.max(b - a);
             height = height.max(run.line_top + run.line_height);
         }
+        let width = across.map_or(longest, |w| w.max(longest));
         let mut glyphs = vec![];
         let mut order = vec![];
         for run in buffer.layout_runs() {
@@ -114,15 +117,15 @@ impl Painter {
             g.step = steps.partition_point(|s| s < o);
         }
         let lost = glyphs.iter().any(|g| g.key.glyph_id == 0);
-        Set { glyphs, width, height, steps: steps.len(), lost }
+        Set { glyphs, width, height, longest, steps: steps.len(), lost }
     }
 
-    pub(crate) fn text(&mut self, to: &mut Pixmap, n: &Note, unit: f32, at: Transform, letters: Option<usize>) {
-        let set = self.set(n, unit);
+    pub(crate) fn text(&mut self, to: &mut Pixmap, n: &Note, s: &Scale, at: Transform, letters: Option<usize>) {
+        let set = self.set(n, s.unit.0);
         let (ink, field) = colors(n);
         if let Some(color) = field {
             let (x, y) = padding(n);
-            let (w, h) = (set.width + 2.0 * x, set.height + 2.0 * y);
+            let (w, h) = (if s.tight { set.longest } else { set.width } + 2.0 * x, set.height + 2.0 * y);
             let corner = if n.style == TextStyle::Accent { (n.size * LINE + 2.0 * y) / 2.0 } else { n.size * 0.3 };
             if let Some(p) = shapes::round_box(w, h, corner) {
                 to.fill_path(&p, &paint(color, 1.0), FillRule::Winding, at, None);

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::io::Read;
+use std::ops::Range;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -9,7 +10,7 @@ use swoomo_cursors::{Shape, Style, draw};
 use swoomo_export::{Glance, Look, Mixer, Movie, Quality, Settings, Small, Wave, in_video};
 use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, JpegEncoder, MkvReader, MkvWriter, Packet};
-use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Comes, Crop, Effect, Edit, Event, Form, Item, Kind, Motion, Note, NoteKind, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, TextStyle, Track, View, ZoomPart};
+use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Comes, Crop, Cuts, Effect, Edit, Event, Form, Item, Kind, Motion, Note, NoteKind, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, TextStyle, Title, Track, View, ZoomPart};
 use swoomo_render::{Cpu, Format, Renderer};
 use swoomo_recorder::{DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Options, Recorder, Sound};
 
@@ -255,6 +256,20 @@ fn views(all: &[(i64, View)]) -> CameraLook {
     CameraLook { parts: all.iter().map(|v| CameraPart::new(v.0 * 1_000_000, v.1)).collect(), ..CameraLook::default() }
 }
 
+/// A small generator of our own keeps the tests the same every time.
+fn random(mut seed: u64) -> impl FnMut(i64) -> i64 {
+    move |most| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as i64 % most.max(1)
+    }
+}
+
+/// E20. A dark card.
+fn card(ms: i64, words: &str) -> Title {
+    let usual = Title::default();
+    Title { length: ms * 1_000_000, background: ([20, 24, 40], [60, 20, 30]), text: Note { words: words.into(), ..usual.text.clone() }, ..usual }
+}
+
 /// Flashes and beeps at the same moments, with a sound card that runs fast.
 /// Uncorrected, the last beep would come 150 ms late.
 #[test]
@@ -344,7 +359,7 @@ fn flash_and_beep_stay_together() {
     // Trimmed, across the end of the first section: flashes at 147, 150 and
     // 153 s, and each beep still with its flash.
     let out = dir.path().join("cut.mp4");
-    let edit = Edit { clips: vec![Clip { start: 146_500_000_000, end: 154_000_000_000, speed: 1.0 }], ..Edit::plain() };
+    let edit = Edit { clips: vec![Clip::new(146_500_000_000, 154_000_000_000, 1.0)], ..Edit::plain() };
     swoomo_export::export(&p, &edit, &Settings::plain(), &out, |_| true).unwrap();
     let (video, sound) = play(&out, dir.path());
     let bright: Vec<bool> = video.as_chunks::<{ 64 * 64 * 4 }>().0.iter().map(|f| f[1] > 127).collect();
@@ -354,12 +369,22 @@ fn flash_and_beep_stay_together() {
     let beep = (0..sound.len() / 2).find(|i| sound[i * 2].abs() > 3000).unwrap() as f64 / f64::from(RATE);
     assert!((beep - 0.5).abs() < 0.010, "{beep}");
 
+    // E1: nothing that was cut out shows, not even in the last picture before it.
+    // Here, that one comes only 7 ms before the flash.
+    for camera in [CameraLook::hidden(), views(&[(0, View::Full)])] {
+        let edit = Edit { clips: vec![Clip::new(7_009_200_000, 9_000_000_000, 1.0), Clip::new(9_300_000_000, 11_900_000_000, 1.0)], camera, ..Edit::plain() };
+        swoomo_export::export(&p, &edit, &Settings::plain(), &out, |_| true).unwrap();
+        let (video, _) = play(&out, dir.path());
+        let bright = video.as_chunks::<{ 64 * 64 * 4 }>().0.iter().filter(|f| f[1] > 60).count();
+        assert_eq!((video.len() / (64 * 64 * 4), bright), (275, 0));
+    }
+
     // E1, E2: twenty cuts at every speed. Each part holds one flash, one
     // second after its start, and leaves out what comes before the next.
     let speeds = [1.0, 0.5, 2.0, 4.0, 1.5];
     let clips: Vec<Clip> = (0..20).map(|i| {
         let flash = (i + 2) * EVERY;
-        Clip { start: flash - 1_000_000_000, end: flash + 1_200_000_000, speed: speeds[i as usize % speeds.len()] }
+        Clip::new(flash - 1_000_000_000, flash + 1_200_000_000, speeds[i as usize % speeds.len()])
     }).collect();
     let edit = Edit { clips: clips.clone(), ..Edit::plain() };
     let out = dir.path().join("many.mp4");
@@ -392,6 +417,36 @@ fn flash_and_beep_stay_together() {
     }
     println!("20 cuts at 0.5x to 4x: pictures at most {:.1} ms off, beep against flash {:.1} ms", worst.0 * 1e3, worst.1 * 1e3);
     assert!(worst.0 < 0.0175 && worst.1 < 0.040, "{worst:?}");
+
+    // E20: sixty title cards of any length, also at the start and at the end.
+    // Sound and picture stay within one picture.
+    let mut random = random(20);
+    let mut cuts = Cuts::new(&[], 170_000_000_000);
+    cuts.add_title(0, card(1700, "Start"));
+    while cuts.clips().iter().filter(|c| c.is_card()).count() < 60 {
+        let t = random(cuts.length());
+        // Not in a flash, which would make two of it.
+        if cuts.video(cuts.recording(t)) == Some(t) && cuts.recording(t) % EVERY > FLASH + 50_000_000 {
+            cuts.add_title(t, card(500 + random(2500), "Now"));
+        }
+    }
+    cuts.add_title(cuts.length(), card(900, "End"));
+    let edit = Edit { clips: cuts.to_clips(), ..Edit::plain() };
+    let out = dir.path().join("cards.mp4");
+    swoomo_export::export(&p, &edit, &Settings::plain(), &out, |_| true).unwrap();
+    let (video, sound) = play(&out, dir.path());
+    assert_eq!(video.len() as i64 / (64 * 64 * 4), cuts.length() * FPS / 1_000_000_000);
+    let bright: Vec<bool> = video.as_chunks::<{ 64 * 64 * 4 }>().0.iter().map(|f| f[1] > 127).collect();
+    let flashes: Vec<f64> = (1..bright.len()).filter(|&i| bright[i] && !bright[i - 1]).map(|i| i as f64 / FPS as f64).collect();
+    let loud: Vec<usize> = (0..sound.len() / 2).filter(|i| sound[i * 2].abs() > 3000).collect();
+    let beeps: Vec<f64> = loud.iter().enumerate().filter(|(k, i)| *k == 0 || *i - loud[k - 1] > RATE as usize / 10).map(|(_, i)| *i as f64 / f64::from(RATE)).collect();
+    let recorded: Vec<i64> = (0..50).map(|k| k * EVERY).chain((0..7).map(|k| 150_000_000_000 + k * EVERY)).collect();
+    assert_eq!((flashes.len(), beeps.len()), (recorded.len(), recorded.len()), "{flashes:?} {beeps:?}");
+    let ideal: Vec<f64> = recorded.iter().map(|t| cuts.video(*t).unwrap() as f64 / 1e9).collect();
+    let far = |a: &[f64], b: &[f64]| (0..a.len()).filter(|k| *k != 0 && *k != 50).map(|k| (a[k] - b[k]).abs() * 1e3).fold(0.0, f64::max);
+    let (picture, beep) = (far(&flashes, &ideal), far(&beeps, &flashes));
+    println!("61 title cards: pictures at most {picture:.1} ms off, beep against flash {beep:.1} ms");
+    assert!(picture < 17.5 && beep < 17.0, "{picture} {beep}");
 }
 
 /// E1: a cut in the middle of a loud tone makes no click, and nothing of what
@@ -424,13 +479,29 @@ fn e1_joins_are_silent_and_secrets_stay_out() {
     let most = |v: &[i32]| v.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap();
     assert!(most(&hear(vec![])) > 3000);
     for speed in [1.0, 0.5, 2.0, 4.0] {
-        let out = hear(vec![Clip { start: 0, end: 2 * s, speed }, Clip { start: 3 * s, end: 6 * s, speed: 1.0 }]);
+        let out = hear(vec![Clip::new(0, 2 * s, speed), Clip::new(3 * s, 6 * s, 1.0)]);
         assert!(most(&out) < 420, "{speed}: {}", most(&out));
     }
     // A cut that removes nothing changes nothing.
-    assert_eq!(hear(vec![Clip { start: 0, end: s, speed: 1.0 }, Clip { start: s, end: 6 * s, speed: 1.0 }]), hear(vec![]));
+    assert_eq!(hear(vec![Clip::new(0, s, 1.0), Clip::new(s, 6 * s, 1.0)]), hear(vec![]));
     // Too fast to be understood.
-    assert!(hear(vec![Clip { start: 0, end: 6 * s, speed: 8.0 }]).iter().all(|v| *v == 0));
+    assert!(hear(vec![Clip::new(0, 6 * s, 8.0)]).iter().all(|v| *v == 0));
+
+    // E20: a title card is silent, without a click, and the sound goes on where
+    // it stopped. So it does at another speed, and where the secret is cut out.
+    let (rate, soft) = (RATE as usize, 200);
+    let whole = hear(vec![Clip::new(0, 2 * s, 1.0)]);
+    let out = hear(vec![Clip::new(0, s, 1.0), card(1500, "").into(), card(500, "").into(), Clip::new(s, 2 * s, 1.0), card(1000, "").into()]);
+    assert!(most(&out) < 420, "{}", most(&out));
+    assert!(out[rate..3 * rate].iter().chain(&out[4 * rate..]).all(|v| *v == 0) && out.len() == 5 * rate);
+    assert_eq!((&out[..rate - soft], &out[3 * rate + soft..4 * rate - soft]), (&whole[..rate - soft], &whole[rate + soft..2 * rate - soft]));
+    for speed in [0.5, 2.0] {
+        let bare = hear(vec![Clip::new(0, 2 * s, speed), Clip::new(3 * s, 6 * s, 1.0)]);
+        let out = hear(vec![Clip::new(0, 2 * s, speed), card(1000, "").into(), Clip::new(3 * s, 6 * s, 1.0)]);
+        let at = (2.0 / speed) as usize * rate;
+        assert!(most(&out) < 420 && out[at..at + rate].iter().all(|v| *v == 0), "{speed}");
+        assert_eq!((&out[..at], &out[at + rate..]), (&bare[..at], &bare[at..]));
+    }
 }
 
 /// E8: what is cropped away is nowhere in the video, also while it zooms.
@@ -769,7 +840,7 @@ fn z3_zooms_by_hand_show_what_was_chosen_when_it_was_chosen() {
     let ms = |v: i64| v * 1_000_000;
     let zoom = |start: i64, end: i64, x: f32, y: f32| ZoomPart { start: ms(start), end: ms(end), x, y, stay: true, at_once: true, ..ZoomPart::default() };
     let zooms = vec![zoom(303, 811, 0.2, 0.3), ZoomPart { level: 3.3, ..zoom(1010, 2222, 0.9, 1.0) }, zoom(2400, 2900, 0.5, 0.5)];
-    let clip = |start: i64, end: i64, speed| Clip { start: ms(start), end: ms(end), speed };
+    let clip = |start: i64, end: i64, speed| Clip::new(ms(start), ms(end), speed);
     let crop = Crop { x: 0.1, y: 0.2, width: 0.6, height: 0.7 };
     let mut checked = 0;
     for clips in [vec![], vec![clip(0, 700, 1.0), clip(1300, 2000, 2.0), clip(2100, 3000, 0.5)]] {
@@ -947,7 +1018,7 @@ fn e9_a_secret_under_a_mask_never_shows() {
     let zoom = |start: i64, end: i64, x, y, level| ZoomPart { start: start * S / 10, end: end * S / 10, x, y, level, stay: true, ..ZoomPart::default() };
     // One zoom looks at a corner of it, one is still moving at its end.
     let zooms = Some(vec![zoom(3, 11, 0.24, 0.29, 4.0), zoom(12, 18, 0.54, 0.44, 2.3)]);
-    let clip = |start: i64, end: i64, speed| Clip { start: start * S / 10, end: end * S / 10, speed };
+    let clip = |start: i64, end: i64, speed| Clip::new(start * S / 10, end * S / 10, speed);
     // The usual background has some magenta itself.
     let mut grey = Edit::default();
     grey.frame.as_mut().unwrap().background = ([60; 3], [110; 3]);
@@ -965,6 +1036,9 @@ fn e9_a_secret_under_a_mask_never_shows() {
         let (mut player, mut jumps) = (movie.player(), movie.player());
         jumps.use_small(copy.clone());
         let mut drawers = [Renderer::new(SIZE.0, SIZE.1, Format::Bgrx, look.cursors(SIZE)).unwrap(), Renderer::Cpu(Cpu::new(SIZE.0, SIZE.1, Format::Bgrx, look.cursors(SIZE)).unwrap())];
+        // One of its own for the editor. A drawer keeps its picture until there is
+        // a new one, so a less sharp one after a jump would count as the video's.
+        let mut editor = Renderer::new(SIZE.0, SIZE.1, Format::Bgrx, look.cursors(SIZE)).unwrap();
         // In the video, and in the editor after a jump.
         let (mut most, mut out) = ([(0, String::new()), (0, String::new())], vec![]);
         let mut judge = |out: &[u8], what: &str, t: i64| {
@@ -993,8 +1067,8 @@ fn e9_a_secret_under_a_mask_never_shows() {
             let t = (n * 97 % frames) * S / 60;
             let scene = look.scene(t, SIZE);
             let shot = jumps.approach(&look, t, &scene, Some(Instant::now())).unwrap();
-            drawers[0].draw(&swoomo_render::Scene { source: shot.source, ..scene }, shot.screen, true, None).unwrap();
-            drawers[0].take(&mut out).unwrap();
+            editor.draw(&swoomo_render::Scene { source: shot.source, ..scene }, shot.screen, true, None).unwrap();
+            editor.take(&mut out).unwrap();
             judge(&out, "jump", t);
         }
         most
@@ -1019,6 +1093,17 @@ fn e9_a_secret_under_a_mask_never_shows() {
     assert_eq!(each_picture(&mp4, (640, 360), |_, f| most = most.max(magenta(f))), 150);
     println!("in the finished file: {most}");
     assert!(most < 12, "{most}");
+    // E20. What was cut out is not under a title card either, at any moment
+    // while it comes or goes, or after a jump.
+    let card = |ms: i64, words: &str| Clip::from(Title { background: ([60; 3], [110; 3]), ..card(ms, words) });
+    let cards = vec![clip(3, 8, 1.0), card(700, "One"), card(600, "Two"), clip(17, 25, 1.0)];
+    let worst = see(&Edit { clips: cards.clone(), ..grey.clone() }, None);
+    println!("cut out beside two title cards: {worst:?}");
+    assert!(worst[0].0 < 12 && worst[1].0 < 25);
+    // And one between two halves of it is masked as they are.
+    let cards = vec![clip(3, 12, 1.0), card(700, "One"), clip(12, 25, 1.0)];
+    assert!(see(&Edit { clips: cards.clone(), ..grey.clone() }, None)[0].0 > 150);
+    assert!(see(&Edit { clips: cards, ..grey.clone() }, Some(Kind::Cover))[0].0 < 12);
     // U1. The row can be hidden, and then the masks are gone. The export says so.
     let hidden = Edit { rows: Rows { items: Row { hidden: true, locked: false }, ..Rows::default() }, ..edit };
     let look = Look::new(&movie, &hidden).unwrap();
@@ -1169,8 +1254,173 @@ fn e18_e19_hidden_cut_and_missing_ones() {
     let hidden = Edit { rows: Rows { notes: Row { hidden: true, locked: false }, ..Rows::default() }, ..edit.clone() };
     assert_eq!((count(&hidden, 1000), movie.notes().missing(&hidden).len()), (0, 0));
     // The first second is cut out: it shows earlier, and without its start.
-    let cut = Edit { clips: vec![Clip { start: ms(1000), end: ms(2000), speed: 1.0 }], ..edit };
+    let cut = Edit { clips: vec![Clip::new(ms(1000), ms(2000), 1.0)], ..edit };
     assert_eq!([count(&cut, 250), count(&cut, 600)], [2, 0]);
+}
+
+/// E20: a thousand cards come, move and go, and everything else in the video is
+/// as it was: zooms, clicks, the camera, texts and lights only wait. The editor's
+/// bars and handles agree.
+#[test]
+fn e20_a_card_makes_everything_wait_and_changes_nothing_else() {
+    const S: i64 = 1_000_000_000;
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let camera = swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, ..Default::default() });
+    let p = record_with(dir.path(), Fake::default(), None, &[4000, 2000], Some(camera));
+    let movie = Movie::open(&p).unwrap();
+    let ms = |v: i64| v * 1_000_000;
+    let light = Item { start: ms(700), end: ms(2100), follow: true, ..Item::default() };
+    let notes = vec![Note { start: ms(300), end: ms(5000), words: "Hello".into(), ..Note::default() }, Note { start: ms(2500), end: ms(3500), moves: false, ..Note::new(NoteKind::Arrow, 1.8) }];
+    let zoom = |start: i64, end: i64| ZoomPart { start: ms(start), end: ms(end), ..ZoomPart::default() };
+    let usual = Edit { camera: views(&[(0, View::Small), (1500, View::Split), (3000, View::Screen), (4500, View::Small)]), items: vec![light], notes, ..Edit::default() };
+    let length = movie.length();
+    // The automatic zooms, and three by hand. Some parts are cut out, one is fast.
+    let clips = vec![Clip::new(0, ms(1800), 1.0), Clip::new(ms(2000), ms(3300), 2.0), Clip::new(ms(3300), length, 1.0)];
+    let all = [usual.clone(), Edit { clips, zooms: Some(vec![zoom(400, 1100), zoom(1700, 2400), zoom(3200, 5200)]), ..usual }];
+    let (mut compared, mut changes) = (0, 0);
+    for edit in all {
+        let (size, was) = (movie.size(&edit, Some(720)), Look::new(&movie, &edit).unwrap());
+        let shown = in_video(&movie.zooms(&edit), was.cuts());
+        assert!(shown.len() > 1);
+        let mut random = random(11);
+        let mut c = movie.cuts(&edit);
+        for n in 1..=500 {
+            let cards: Vec<usize> = (0..c.clips().len()).filter(|i| c.clips()[*i].is_card()).collect();
+            let one = cards.get(random(cards.len() as i64) as usize);
+            match (random(3), one) {
+                (0, Some(i)) => assert!(c.remove(*i)),
+                (1, Some(i)) => drop(c.move_title(*i, random(c.length() + S))),
+                _ if cards.len() < 12 => drop(c.add_title(random(c.length() + S), card(500 + random(2000), "Part 2"))),
+                _ => {}
+            }
+            changes += 1;
+            if n % 25 != 0 {
+                continue;
+            }
+            let look = Look::new(&movie, &Edit { clips: c.to_clips(), ..edit.clone() }).unwrap();
+            let run = |r: Range<i64>| c.run(r.start)..c.run(r.end);
+            let bars: Vec<_> = in_video(&movie.zooms(&edit), &c).into_iter().map(|(i, r)| (i, run(r))).collect();
+            assert!(bars.len() == shown.len() && bars.iter().zip(&shown).all(|(a, b)| a.0 == b.0 && (a.1.start - b.1.start).abs() < 20 && (a.1.end - b.1.end).abs() < 20), "{bars:?} {shown:?}");
+            for k in 0..80 {
+                let t = if k % 2 == 0 { random(c.length()) } else { c.wait(random(was.cuts().length())) };
+                let (now, before) = (look.scene(t, size), was.scene(c.run_under(t), size));
+                if c.card_at(t).is_some() {
+                    // What lies under it is a moment beside it, and nothing there
+                    // can be chosen.
+                    let own = now.notes.len() - before.notes.len();
+                    assert!((0..=4).contains(&own) && close(&swoomo_render::Scene { notes: now.notes[..before.notes.len()].to_vec(), ..now }, &before), "{t}");
+                    assert!(look.held(t).is_none() && look.ground(t).is_none() && look.small_box(t).is_none() && look.notes(t).is_empty() && look.title(t).is_some());
+                    continue;
+                }
+                assert!(close(&now, &before), "{t}: {now:?} {before:?}");
+                let (a, b) = (look.notes(t), was.notes(c.run(t)));
+                assert!(a.len() == b.len() && look.small_box(t).is_some() == was.small_box(c.run(t)).is_some() && look.title(t).is_none());
+                assert!((look.held(t).unwrap().level - was.held(c.run(t)).unwrap().level).abs() < 1e-3 && look.ground(t) == was.ground(c.run(t)));
+                compared += 1;
+            }
+        }
+        while let Some(i) = c.clips().iter().position(Clip::is_card) {
+            assert!(c.remove(i));
+        }
+        assert_eq!(c, *was.cuts());
+    }
+    println!("{changes} changes, {compared} pictures compared");
+    assert!(compared > 500);
+}
+
+/// Cuts can round a few nanoseconds away.
+fn close(a: &swoomo_render::Scene, b: &swoomo_render::Scene) -> bool {
+    let near = |a: swoomo_render::Area, b: swoomo_render::Area| [(a.x, b.x), (a.y, b.y), (a.width, b.width), (a.height, b.height)].iter().all(|(a, b)| (a - b).abs() < 0.01);
+    let camera = match (&a.camera, &b.camera) {
+        (Some(a), Some(b)) => near(a.area, b.area) && (a.alpha - b.alpha).abs() < 1e-3,
+        (a, b) => a.is_some() == b.is_some(),
+    };
+    let cursor = match (a.cursor, b.cursor) {
+        (Some(a), Some(b)) => (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01 && a.image == b.image && (a.scale - b.scale).abs() < 1e-3 && (a.alpha - b.alpha).abs() < 1e-3,
+        (a, b) => a.is_some() == b.is_some(),
+    };
+    let notes = a.notes.len() == b.notes.len() && a.notes.iter().zip(&b.notes).all(|(a, b)| near(a.area, b.area) && (a.alpha - b.alpha).abs() < 1e-3 && a.above == b.above);
+    let lights = a.lights.len() == b.lights.len() && (a.dim - b.dim).abs() < 1e-3 && a.lights.iter().zip(&b.lights).all(|(a, b)| near(a.area, b.area));
+    near(a.view, b.view) && near(a.card, b.card) && near(a.source, b.source) && a.rings.len() == b.rings.len() && camera && cursor && notes && lights
+}
+
+/// E20: the finished file and the editor show the same card, drawn by the
+/// graphics card or the processor. It has the colours that were chosen, and
+/// while it comes and goes, the right pictures are under it.
+#[test]
+fn e20_a_card_looks_the_same_everywhere() {
+    const S: i64 = 1_000_000_000;
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let p = record(dir.path(), Fake::default(), None, &[3000]);
+    let movie = Movie::open(&p).unwrap();
+    let ms = |v: i64| v * 1_000_000;
+    let (one, two) = (Title { background: ([200, 40, 90], [20, 90, 220]), ..card(1000, "Part 2") }, Title { background: ([240; 3], [180; 3]), text: Note { color: [20; 3], comes: Motion::Slide, goes: Motion::Pop, ..Title::default().text }, ..card(800, "") });
+    let two = Title { text: Note { words: "Часть 3".into(), ..two.text.clone() }, ..two };
+    // One second is cut out, and there two cards follow each other.
+    let clips = vec![card(600, "Hello").into(), Clip::new(0, ms(1000), 1.0), one.clone().into(), two.into(), Clip::new(ms(2000), ms(2900), 1.0)];
+    let edit = Edit { clips, ..Edit::plain() };
+    let look = Look::new(&movie, &edit).unwrap();
+    let out = dir.path().join("card.mp4");
+    let settings = Settings { lines: None, fps: 60, quality: Quality::High };
+    swoomo_export::export(&p, &edit, &settings, &out, |_| true).unwrap();
+    let (size, mut player) = (movie.size(&edit, None), movie.player());
+    let mut drawers = [Renderer::new(size.0, size.1, Format::Bgrx, look.cursors(size)).unwrap(), Renderer::Cpu(Cpu::new(size.0, size.1, Format::Bgrx, look.cursors(size)).unwrap())];
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let (mut file, mut pair, mut seen) = (f64::MAX, f64::MAX, 0);
+    let db = |a: &[u8], b: &[u8]| {
+        let sum: f64 = a.iter().zip(b).enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, (a, b))| (f64::from(*a) - f64::from(*b)).powi(2)).sum();
+        10.0 * (255.0f64.powi(2) * (w * h * 3) as f64 / sum.max(1.0)).log10()
+    };
+    let mut numbers = std::collections::BTreeSet::new();
+    let mut middle = vec![];
+    let frames = each_picture(&out, (w, h), |n, frame| {
+        let t = n as i64 * S / 60;
+        let scene = look.scene(t, size);
+        let shot = player.show(&look, t, &scene).unwrap();
+        if look.cuts().card_at(t).is_some_and(|i| i > 0) {
+            numbers.insert(numbered(&shot, &scene));
+        }
+        if n % 3 != 0 {
+            return;
+        }
+        let drawn = drawers.each_mut().map(|d| {
+            let mut mine = vec![];
+            d.draw(&scene, shot.screen, true, None).unwrap();
+            d.take(&mut mine).unwrap();
+            mine
+        });
+        file = file.min(db(&drawn[0], frame)).min(db(&drawn[1], frame));
+        pair = pair.min(db(&drawn[0], &drawn[1]));
+        if t == ms(2100) {
+            middle = drawn[1].clone();
+        }
+        seen += 1;
+    });
+    println!("{seen} of {frames} pictures compared: with the file at least {file:.1} dB, card and processor {pair:.1} dB");
+    assert!(frames as i64 == look.cuts().length() * 60 / S && file > 33.0 && pair > 48.0);
+    // Only the last picture before what is missing, and the first one after it.
+    let of = |look: &Look, t: i64| { let s = look.scene(t, size); numbered(&movie.player().show(look, t, &s).unwrap(), &s) };
+    let bare = Look::new(&movie, &Edit { clips: edit.clips.iter().filter(|c| !c.is_card()).cloned().collect(), ..edit.clone() }).unwrap();
+    assert_eq!(numbers.into_iter().collect::<Vec<_>>(), [of(&bare, ms(1000) - 1), of(&bare, ms(1000))]);
+    // The colours are those of a video's own background, away from the words.
+    let (a, b) = one.background;
+    let mut words = 0;
+    for (i, c) in middle.as_chunks::<4>().0.iter().enumerate() {
+        let k = ((i % w) as f32 + 0.5) / w as f32 / 2.0 + ((i / w) as f32 + 0.5) / h as f32 / 2.0;
+        let want: [f32; 3] = std::array::from_fn(|c| f32::from(a[c]) * (1.0 - k) + f32::from(b[c]) * k);
+        let off = (0..3).map(|j| (f32::from(c[2 - j]) - want[j]).abs()).fold(0.0, f32::max);
+        if (h * 2 / 5..h * 3 / 5).contains(&(i / w)) {
+            words += usize::from(c[..3].iter().all(|v| *v > 240));
+        } else {
+            assert!(off <= 1.6, "{} {}: {c:?} instead of {want:?}", i % w, i / w);
+        }
+    }
+    assert!(words > 500, "{words}");
+    // An empty card has no words to be shown, but what is missing for them counts.
+    let lost = Edit { clips: vec![Title { text: Note { font: "No Such Font".into(), ..card(900, "a").text }, ..card(900, "a") }.into()], rows: Rows { notes: Row { hidden: true, locked: false }, ..Rows::default() }, ..Edit::plain() };
+    assert_eq!(movie.notes().missing(&lost), [swoomo_export::Missing::Font("No Such Font".into())]);
 }
 
 /// R5: a damaged camera file costs the camera and nothing else.
@@ -1304,8 +1554,10 @@ fn e21_the_small_copy_shows_the_same_moments() {
     }
     let copy = Arc::new(Small::open(&movie, Some(cache.path())).unwrap());
     player.use_small(copy.clone());
+    let before = files().len();
     assert_eq!(jumps(&mut player, &copy, false), 0);
-    assert!(!files().iter().any(|f| f == "0-0.mkv"), "a damaged piece is thrown away");
+    // Which ones is not certain: on a busy computer, the recording gets more sections.
+    assert!(files().len() < before, "a damaged piece is thrown away");
 
     // The little pictures, with and without the copy.
     let without = Arc::new(Small::open(&movie, None).unwrap());

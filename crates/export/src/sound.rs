@@ -294,7 +294,8 @@ impl Mixer {
                 to: sample(place.end),
                 start: sample(c.start),
                 end: sample(c.end),
-                speed: c.speed,
+                // E20. A title card has no sound.
+                speed: if c.is_card() { f32::INFINITY } else { c.speed },
                 soft_start: i > 0 && !cuts.is_smooth(i),
                 soft_end: i + 1 < cuts.clips().len() && !cuts.is_smooth(i + 1),
             }

@@ -24,7 +24,7 @@ pub struct Zooms {
 
 /// Moves both ends to moments of the video.
 fn set(z: &mut ZoomPart, to: &Range<i64>, cuts: &Cuts) {
-    (z.start, z.end, z.exact) = (cuts.recording(to.start), cuts.recording_end(to.end), true);
+    (z.start, z.end, z.exact) = (cuts.recording_start(to.start), cuts.recording_end(to.end), true);
 }
 
 impl Zooms {
@@ -45,24 +45,27 @@ impl Zooms {
         self.shown.iter().find(|s| s.1.contains(&t)).map(|s| s.0)
     }
 
-    /// From the zoom before to the one after the `n`th that shows.
-    pub fn room(&self, n: usize, length: i64) -> Range<i64> {
+    /// From the zoom before to the one after the `n`th that shows, in running time.
+    pub fn room(&self, n: usize, cuts: &Cuts) -> Range<i64> {
         let before = n.checked_sub(1).map_or(0, |n| self.shown[n].1.end);
-        before..self.shown.get(n + 1).map_or(length, |s| s.1.start)
+        cuts.run(before)..cuts.run(self.shown.get(n + 1).map_or(cuts.length(), |s| s.1.start))
     }
 
     /// Where a new zoom would go: `lead` before a moment of the video, or as
-    /// near as others allow. None without room.
-    pub fn free(&self, t: i64, lead: i64, length: i64) -> Option<Range<i64>> {
-        let n = self.shown.partition_point(|s| s.1.start <= t);
-        let from = n.checked_sub(1).map_or(0, |n| self.shown[n].1.end);
-        let to = self.shown.get(n).map_or(length, |s| s.1.start);
+    /// near as others allow. None without room. In a title card, that is after
+    /// it.
+    pub fn free(&self, t: i64, lead: i64, cuts: &Cuts) -> Option<Range<i64>> {
+        let lead = if cuts.card_at(t).is_some() { 0 } else { lead };
+        let t = cuts.run(t);
+        let n = self.shown.partition_point(|s| cuts.run(s.1.start) <= t);
+        let from = n.checked_sub(1).map_or(0, |n| cuts.run(self.shown[n].1.end));
+        let to = cuts.run(self.shown.get(n).map_or(cuts.length(), |s| s.1.start));
         if t < from || to - from < ROOM {
             return None;
         }
         let long = ZoomPart::LENGTH.min(to - from);
         let start = (t - lead).clamp(from, to - long);
-        Some(start..start + long)
+        Some(cuts.place_of(&(start..start + long)))
     }
 
     /// The `n`th that shows now shows from when to when. Returns the new list
@@ -97,9 +100,10 @@ impl Zooms {
     /// Where an automatic zoom ends can depend on the one right beside it. That
     /// one is about to change, and nothing else should.
     fn hold(&self, all: &mut [ZoomPart], n: usize, cuts: &Cuts) {
-        let own = &self.shown[n].1;
+        let own = cuts.run_of(&self.shown[n].1);
         for (i, place) in &self.shown {
-            if (!all[*i].exact || all[*i].auto) && (place.end == own.start || place.start == own.end) {
+            let run = cuts.run_of(place);
+            if (!all[*i].exact || all[*i].auto) && (run.end == own.start || run.start == own.end) {
                 set(&mut all[*i], place, cuts);
             }
         }
@@ -119,8 +123,9 @@ impl Zooms {
 }
 
 /// The moment of the video at which the camera has arrived.
-pub fn arrives(place: &Range<i64>) -> i64 {
-    place.start + LEAD.min((place.end - place.start) / 2)
+pub fn arrives(place: &Range<i64>, cuts: &Cuts) -> i64 {
+    let run = cuts.run_of(place);
+    cuts.wait(run.start + LEAD.min((run.end - run.start) / 2))
 }
 
 /// The settings of one zoom.
@@ -196,7 +201,7 @@ pub fn over(ui: &mut Ui, place: Rect, picture: &Response, ground: &Ground, z: &m
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swoomo_project::Clip;
+    use swoomo_project::{Clip, Title};
 
     const S: i64 = 1_000_000_000;
 
@@ -206,23 +211,28 @@ mod tests {
 
     #[test]
     fn z3_a_zoom_ends_up_exactly_where_it_was_pulled() {
-        let clip = |start: i64, end: i64, speed| Clip { start: start * S, end: end * S, speed };
+        let clip = |start: i64, end: i64, speed| Clip::new(start * S, end * S, speed);
         let mut seed = 21u64;
         let mut random = |most: i64| {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             (seed >> 33) as i64 % most
         };
-        for clips in [vec![], vec![clip(0, 12, 1.0), clip(15, 30, 2.0), clip(30, 60, 1.0)], vec![clip(3, 20, 0.5), clip(26, 58, 4.0)]] {
-            let cuts = Cuts::new(&clips, 60 * S);
+        for (clips, cards) in [(vec![], false), (vec![clip(0, 12, 1.0), clip(15, 30, 2.0), clip(30, 60, 1.0)], false), (vec![clip(3, 20, 0.5), clip(26, 58, 4.0)], false), (vec![], true), (vec![clip(0, 12, 1.0), clip(15, 30, 2.0), clip(30, 60, 1.0)], true)] {
+            let mut cuts = Cuts::new(&clips, 60 * S);
+            // E20. One in the middle of a zoom, one where two touch, and one first.
+            for t in [105 * S / 10, 6 * S, 25 * S / 10, 0].into_iter().filter(|_| cards) {
+                cuts.add_title(cuts.nearest(t), Title::default());
+            }
+            let cuts = cuts;
             // Two that touch, some alone, and two in what was cut out.
             let on = |all, cuts: &Cuts| Zooms::new(all, true, cuts);
             let first = on(vec![auto(20, 60), auto(60, 90), auto(105, 130), auto(135, 147), auto(210, 240), auto(400, 440), auto(500, 530)], &cuts);
             assert!(first.all.iter().all(|z| z.auto));
             for _ in 0..300 {
                 let n = random(first.shown.len() as i64) as usize;
-                let room = first.room(n, cuts.length());
+                let room = first.room(n, &cuts);
                 let a = room.start + random((room.end - room.start - ZoomPart::LEAST).max(1));
-                let to = a..(a + ZoomPart::LEAST + random(4 * S)).min(room.end);
+                let to = cuts.place_of(&(a..(a + ZoomPart::LEAST + random(4 * S)).min(room.end)));
                 let (all, i) = first.moved(n, &to, &cuts);
                 assert!(all.is_sorted_by_key(|z| z.start) && all[i].exact);
                 assert_eq!(all.iter().filter(|z| !z.auto).count(), 1, "only this one is no longer automatic");
@@ -245,12 +255,12 @@ mod tests {
     fn z3_a_new_zoom_uses_the_room_there_is() {
         let cuts = Cuts::new(&[], 10 * S);
         let z = Zooms::new([(20, 40), (42, 50), (60, 80)].map(|z| ZoomPart { exact: true, ..auto(z.0, z.1) }).to_vec(), true, &cuts);
-        assert_eq!(z.free(0, 0, 10 * S), Some(0..2 * S));
-        assert_eq!(z.free(S, 0, 10 * S), Some(0..2 * S), "it moves to the left when it is in the way");
-        assert_eq!(z.free(3 * S, 0, 10 * S), None, "one is there already");
-        assert_eq!(z.free(41 * S / 10, 0, 10 * S), None, "too narrow");
-        assert_eq!(z.free(55 * S / 10, 0, 10 * S), Some(5 * S..6 * S));
-        assert_eq!(z.free(99 * S / 10, LEAD, 10 * S), Some(8 * S..10 * S));
+        assert_eq!(z.free(0, 0, &cuts), Some(0..2 * S));
+        assert_eq!(z.free(S, 0, &cuts), Some(0..2 * S), "it moves to the left when it is in the way");
+        assert_eq!(z.free(3 * S, 0, &cuts), None, "one is there already");
+        assert_eq!(z.free(41 * S / 10, 0, &cuts), None, "too narrow");
+        assert_eq!(z.free(55 * S / 10, 0, &cuts), Some(5 * S..6 * S));
+        assert_eq!(z.free(99 * S / 10, LEAD, &cuts), Some(8 * S..10 * S));
         let (all, i) = z.with_new(&(5 * S..6 * S), &cuts);
         assert_eq!((i, all.len(), all[2].start, all[2].end), (2, 4, 5 * S, 6 * S));
         assert_eq!((z.at(3 * S), z.at(41 * S / 10), z.at(5 * S)), (Some(0), None, None));
@@ -258,7 +268,7 @@ mod tests {
 
     #[test]
     fn z3_a_cut_out_zoom_does_not_lie_under_another_one() {
-        let clip = |start: i64, end: i64| Clip { start: start * S, end: end * S, speed: 1.0 };
+        let clip = |start: i64, end: i64| Clip::new(start * S, end * S, 1.0);
         let cuts = Cuts::new(&[clip(0, 4), clip(8, 12)], 12 * S);
         let mine = |start: i64, end: i64| ZoomPart { auto: false, ..auto(start, end) };
         let z = Zooms::new(vec![mine(5, 20), mine(50, 70)], true, &cuts);
@@ -271,12 +281,29 @@ mod tests {
     }
 
     #[test]
+    fn e20_a_new_zoom_passes_over_a_title_card() {
+        let mut cuts = Cuts::new(&[], 20 * S);
+        cuts.add_title(10 * S, Title::default());
+        let z = Zooms::new(vec![], true, &cuts);
+        assert_eq!(z.free(9 * S, 0, &cuts), Some(9 * S..14 * S), "one second before it and one after it");
+        assert_eq!(arrives(&(9 * S + S / 2..15 * S), &cuts), 13 * S + LEAD - S / 2, "the camera waits under it");
+        for t in [10 * S, 12 * S, 13 * S - 1] {
+            assert_eq!(z.free(t, LEAD, &cuts), Some(13 * S..15 * S), "after the card, not before it");
+        }
+        let (all, i) = z.with_new(&(13 * S..15 * S), &cuts);
+        assert_eq!((all[i].start, all[i].end), (10 * S, 12 * S));
+        // Nothing comes after the last one.
+        cuts.add_title(cuts.length(), Title::default());
+        assert_eq!(z.free(cuts.length() - S, LEAD, &cuts), Some(21 * S..23 * S));
+    }
+
+    #[test]
     fn z1_hidden_zooms_come_back_as_they_were() {
         let cuts = Cuts::new(&[], 60 * S);
         let first = Zooms::new(vec![auto(20, 60), auto(60, 90), auto(300, 340)], true, &cuts);
         // Hidden, they are in nobody's way, and none is lost under a new one.
         let off = Zooms::new(first.all.clone(), false, &cuts);
-        assert!(off.shown.is_empty() && off.free(3 * S, 0, 60 * S) == Some(3 * S..5 * S));
+        assert!(off.shown.is_empty() && off.free(3 * S, 0, &cuts) == Some(3 * S..5 * S));
         let (all, i) = off.with_new(&(29 * S..35 * S), &cuts);
         assert_eq!((all.len(), all[i].auto, &all[..2]), (4, false, &first.all[..2]));
         // Back again, the new one covers one of them. The others are the same.
