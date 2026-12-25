@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
-use swoomo_audio::Input;
+use swoomo_audio::{Audio, Input, Silent};
 use swoomo_capture::portal::{Choice, Kind, NotChosen, Portal};
 use swoomo_capture::x11::{self, Target, X11};
 use swoomo_capture::{CaptureBackend, Fake};
@@ -115,6 +115,14 @@ fn run(a: &Args, server: &Server) -> anyhow::Result<Report> {
     let parent = a.folder.clone().map_or_else(recordings_folder, Ok)?;
     if let Some(f) = missing_folder().filter(|_| a.folder.is_none()) {
         eprintln!("note: {} is not there, so this goes to {}", f.display(), parent.display());
+    }
+    // R7. The app shows this itself.
+    let silent = (a.system && !a.fake).then(|| Audio::connect()?.silent()).and_then(Result::ok).flatten();
+    if let Some(s) = silent {
+        eprintln!("note: {}", match s {
+            Silent::Muted => "the computer's sound is muted, so it will be missing in the video",
+            Silent::NoSpeakers => "no speakers were found, so the computer's sound may be missing",
+        });
     }
     let sound = |input| if a.fake { Sound::Fake { fast_ppm: 0 } } else { Sound::Input(input) };
     let r = Recorder::arm(Options {

@@ -828,7 +828,7 @@ impl Engine {
         }
         let project = Project::open(&d.project)?;
         let edit = project.load_edit()?;
-        let out = free_name(&d.project);
+        let out = free_name(&d.project, "mp4");
         let (progress, cancel, (tx, result)) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)), channel());
         let (p, c) = (progress.clone(), cancel.clone());
         std::thread::Builder::new().name("export".into()).spawn(move || {
@@ -902,11 +902,11 @@ pub fn delete(project: &Path) -> anyhow::Result<()> {
     std::fs::remove_dir_all(project).with_context(|| (w().cannot_delete)(&project.display().to_string()))
 }
 
-/// Beside the project, without replacing an earlier video.
-pub fn free_name(project: &Path) -> PathBuf {
-    let first = project.with_extension("mp4");
+/// Beside the project, without replacing an earlier video. `kind` is "mp4" or "gif".
+pub fn free_name(project: &Path, kind: &str) -> PathBuf {
+    let first = project.with_extension(kind);
     let stem = project.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let others = (2..).map(|n| project.with_file_name(format!("{stem} ({n}).mp4")));
+    let others = (2..).map(|n| project.with_file_name(format!("{stem} ({n}).{kind}")));
     std::iter::once(first).chain(others).find(|p| !p.exists()).unwrap_or_default()
 }
 
@@ -987,10 +987,12 @@ mod tests {
     fn an_earlier_video_is_never_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("Recording 2026-12-22 09.15.swoomo");
-        let first = free_name(&p);
+        let first = free_name(&p, "mp4");
         assert_eq!(first.file_name().unwrap(), "Recording 2026-12-22 09.15.mp4");
         std::fs::write(&first, "").unwrap();
-        assert_eq!(free_name(&p).file_name().unwrap(), "Recording 2026-12-22 09.15 (2).mp4");
+        assert_eq!(free_name(&p, "mp4").file_name().unwrap(), "Recording 2026-12-22 09.15 (2).mp4");
+        // X2. A GIF does not get in the way of a video.
+        assert_eq!(free_name(&p, "gif").file_name().unwrap(), "Recording 2026-12-22 09.15.gif");
         // Only real projects can be deleted.
         assert!(delete(dir.path()).is_err() && dir.path().exists());
     }

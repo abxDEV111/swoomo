@@ -647,6 +647,12 @@ pub fn rail(ui: &Ui, rect: Rect, id: egui::Id, name: &str, value: &mut f32, rang
 /// A name, a slider, and its value, which can also be typed. `mixed` stands
 /// there instead if several things have different values.
 pub fn slider(ui: &mut Ui, text: &str, value: &mut f32, range: RangeInclusive<f32>, unit: Unit, mixed: Option<&str>) {
+    slider_called(ui, text, text, value, range, unit, mixed);
+}
+
+/// The same if there are several with this text. `full` is what a screen reader
+/// says.
+pub fn slider_called(ui: &mut Ui, text: &str, full: &str, value: &mut f32, range: RangeInclusive<f32>, unit: Unit, mixed: Option<&str>) {
     const NUMBER: f32 = 48.0;
     const GAP: f32 = 9.0;
     let name = ui.painter().layout_no_wrap(text.into(), FontId::proportional(12.5), colors().text);
@@ -654,7 +660,7 @@ pub fn slider(ui: &mut Ui, text: &str, value: &mut f32, range: RangeInclusive<f3
     let left = name.size().x.max(74.0).min(rect.width() - NUMBER - 60.0) + GAP;
     ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(rect.left_center() - vec2(0.0, name.size().y / 2.0), name, colors().text);
     let middle = Rect::from_min_max(pos2(rect.left() + left, rect.top()), pos2(rect.right() - NUMBER - GAP, rect.bottom()));
-    if rail(ui, middle, row.id.with("rail"), text, value, &range) {
+    if rail(ui, middle, row.id.with("rail"), full, value, &range) {
         *value = unit.round(*value).clamp(*range.start(), *range.end());
     }
     let field = Rect::from_min_max(pos2(rect.right() - NUMBER, rect.top() + 1.0), pos2(rect.right(), rect.bottom() - 1.0));

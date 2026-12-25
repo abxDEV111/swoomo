@@ -11,6 +11,7 @@
 //!   of          where the recording is; its time says when it was last used
 //!   0-12.mkv    pictures of piece 12 of the first section
 //!   system.wave how loud a sound is (`Wave`)
+//!   voice-0.wav the microphone without its noise (`Spoken`)
 //! ```
 
 use crate::Movie;
@@ -45,7 +46,7 @@ const PIECE_NS: i64 = 1_900_000_000;
 /// All copies together. The oldest go first.
 pub const LIMIT: u64 = 2_000_000_000;
 /// The disk keeps at least this much.
-const FREE: u64 = 1_000_000_000;
+pub const FREE: u64 = 1_000_000_000;
 
 const MISSING: u8 = 0;
 const MADE: u8 = 1;
@@ -115,6 +116,11 @@ fn bytes(dir: &Path) -> u64 {
     fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()
 }
 
+/// How much room is left on the disk of this folder.
+pub(crate) fn free(dir: &Path) -> u64 {
+    rustix::fs::statvfs(dir).map_or(0, |v| v.f_bavail * v.f_frsize)
+}
+
 /// U3. How much room all copies take.
 pub fn copies_size(cache: &Path) -> u64 {
     ours(cache).iter().map(|d| bytes(d)).sum()
@@ -158,17 +164,22 @@ pub fn clean(cache: &Path, limit: u64, keep: Option<&Path>) {
     }
 }
 
+/// The folder for all that can be made again from this recording. `cache` is the
+/// one for all recordings. None if nothing can be written there.
+pub fn folder(movie: &Movie, cache: &Path) -> Option<PathBuf> {
+    let project = &movie.project;
+    let dir = cache.join(number(project).ok()?);
+    fs::create_dir_all(&dir).ok()?;
+    let place = project.dir().canonicalize().ok()?;
+    fs::write(dir.join("of"), place.as_os_str().as_bytes()).ok()?;
+    Some(dir)
+}
+
 impl Small {
     /// Looks at what is there already. `cache` is the folder for all copies.
     pub fn open(movie: &Movie, cache: Option<&Path>) -> anyhow::Result<Self> {
         let project = &movie.project;
-        let dir = cache.and_then(|c| {
-            let dir = c.join(number(project).ok()?);
-            fs::create_dir_all(&dir).ok()?;
-            let place = project.dir().canonicalize().ok()?;
-            fs::write(dir.join("of"), place.as_os_str().as_bytes()).ok()?;
-            Some(dir)
-        });
+        let dir = cache.and_then(|c| folder(movie, c));
         let mut parts = vec![];
         for (i, span) in movie.spans.iter().enumerate() {
             let s = &span.section;
@@ -259,8 +270,7 @@ impl Small {
     fn has_room(&self, dir: &Path) -> bool {
         let Some(cache) = dir.parent() else { return false };
         clean(cache, LIMIT, Some(dir));
-        let free = rustix::fs::statvfs(dir).map_or(0, |v| v.f_bavail * v.f_frsize);
-        bytes(dir) < LIMIT && free > FREE
+        bytes(dir) < LIMIT && free(dir) > FREE
     }
 
     /// Returns false if it was told to stop.

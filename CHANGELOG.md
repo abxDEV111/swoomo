@@ -10,6 +10,25 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.15.0 (25 December 2026)
+
+### New
+
+- A clean voice: Swoomo takes the noise out of your microphone and makes all words about equally loud. New recordings get that by themselves. There is also Podcast, Loud, and Off. All of it happens on your computer.
+- Volumes for the microphone, for the computer's sound and for single segments, also while the video plays.
+- If nobody speaks in a recording, its microphone is muted, and a message says so.
+- GIFs: the export window can save one, up to 1080p. It says how large it gets before it starts.
+- The recording bar says when the computer is muted, because its sound would then be missing in the video.
+
+### Changed
+
+- The buttons of the export window always stay in sight, also in a small window.
+
+### Fixed
+
+- When the microphone and the computer's sound were both loud, the video crackled.
+- On a slow computer, the camera's box became too large when one pulled its corner.
+
 ## 0.14.0 (24 December 2026)
 
 ### New

@@ -156,6 +156,14 @@ echo '{}' >"$settings"; start; shot welcome
 is "nothing listens before the welcome page was seen" "$([ -n "$(panel)" ] && echo welcome) $(ears)" "welcome 0"
 press Mic; is "using the bar closes it for good" "$(panel)$(key setup_seen)" True; press Mic 1
 is "the microphone and the computer sound have live levels" "$(key microphone) $(ears)" "True 2"
+# R7. With PulseAudio, muted speakers also mute what is recorded.
+muted="The computer’s sound is muted"
+pactl set-sink-mute silent 1; sleep 1.8; is "a muted computer is said" "$(has "$muted")" yes; shot muted
+sleep 6; is "but not for ever" "$(has "$muted")" no
+# shellcheck disable=SC2046
+x mousemove $(spot Sound); sleep 1; is "its button can still tell" "$(has "$muted")" yes
+press Sound; x mousemove 100 500; sleep 1; press Sound 2; is "and who switches it on hears it again" "$(has "$muted")" yes
+pactl set-sink-mute silent 0; x mousemove 100 500; sleep 1.8; is "nothing is said about a computer that can be heard" "$(has "$muted")" no
 stop; echo '{"setup_seen":true,"countdown":3}' >"$settings"
 
 start
@@ -190,7 +198,8 @@ is "a minimised bar films nobody" "$(light)$(mirror)" "camera off"
 target/release/swoomo-app >/dev/null; sleep 1.5; is "opening Swoomo again brings both back" "$(light) $(mirror)" "camera on 1658 916 252 154 "
 press Record 1.5; is "it closes before the recording" "$(light)$(mirror)" "camera off"; is "the countdown is a small bar" "$(bar)" "719 958 482 122 "
 press Cancel 1.2; is "Cancel brings the bar back" "$(bar)" "$usual"; is "nothing is recorded" "$(ls "$videos")" ""
-press Record 5; x key ctrl+alt+r; sleep 3; is "Record, and the shortcut stops it" "$(find "$videos" -name recording.json | wc -l)" 1
+press Record 4; target/release/swoomo-app >/dev/null; pactl set-sink-mute silent 1; sleep 1.8; is "also while it records" "$(has "$muted")" yes; shot muted-recording; pactl set-sink-mute silent 0
+x key ctrl+alt+r; sleep 3; is "Record, and the shortcut stops it" "$(find "$videos" -name recording.json | wc -l)" 1
 is "with the camera" "$(find "$videos" -name 'camera-0001.mkv' -size +100k | wc -l)" 1
 is "it stays off while the editor is open" "$(editors) $(light)" "1 camera off"
 stop

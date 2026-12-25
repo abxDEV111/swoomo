@@ -1,19 +1,22 @@
 use crate::disk::{LateFile, Later};
 use crate::{Msg, Status, Warning, lock};
+use anyhow::ensure;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use swoomo_audio::{Audio, ClockReading, Input, RATE, Stream, WavWriter};
+use swoomo_audio::{Audio, ClockReading, Input, RATE, Stream, WavReader, WavWriter};
 use swoomo_capture::now_ns;
 use swoomo_project::Track;
 
 #[derive(Debug, Clone)]
 pub enum Sound {
     Input(Input),
-    /// A tone for tests, whose clock runs fast by this many parts per million.
+    /// A tone for tests, whose clock runs fast by this many parts per million. With
+    /// SWOOMO_FAKE_VOICE=FILE, the microphone says what is in this file, again and
+    /// again.
     Fake { fast_ppm: i64 },
 }
 
@@ -107,7 +110,11 @@ impl Recorded {
                 debug_assert_eq!(stream.channels, channels);
                 (Live::Real(stream), channels)
             }
-            Sound::Fake { fast_ppm } => (Live::Fake(Fake::start(*fast_ppm, move |b| lock(&s).take(b, 1))?), 1),
+            Sound::Fake { fast_ppm } => {
+                let voice = std::env::var_os("SWOOMO_FAKE_VOICE").filter(|v| track == Track::Microphone && !v.is_empty());
+                let voice = voice.map(|v| read(v.as_ref())).transpose()?;
+                (Live::Fake(Fake::start(*fast_ppm, voice, move |b| lock(&s).take(b, 1))?), 1)
+            }
         };
         Ok(Self { track, channels, live, shared })
     }
@@ -211,8 +218,18 @@ struct Fake {
     stop: Arc<AtomicBool>,
 }
 
+/// All of a file with one channel.
+fn read(path: &Path) -> anyhow::Result<Vec<i16>> {
+    let mut file = WavReader::open(path)?;
+    ensure!(file.channels == 1 && file.samples > 0, "a made-up voice needs one channel");
+    let mut all = vec![0; file.samples as usize];
+    let n = file.read(&mut all)?;
+    all.truncate(n);
+    Ok(all)
+}
+
 impl Fake {
-    fn start(fast_ppm: i64, mut write: impl FnMut(&[i16]) + Send + 'static) -> anyhow::Result<Self> {
+    fn start(fast_ppm: i64, voice: Option<Vec<i16>>, mut write: impl FnMut(&[i16]) + Send + 'static) -> anyhow::Result<Self> {
         let (start, rate) = (now_ns(), f64::from(RATE) * (1.0 + fast_ppm as f64 / 1e6));
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
@@ -220,8 +237,11 @@ impl Fake {
             let mut sent = 0u64;
             while !s.load(Relaxed) {
                 let due = ((now_ns() - start) as f64 / 1e9 * rate) as u64;
-                // Every sample tells its own number, so tests see gaps.
-                let block: Vec<i16> = (sent..due).map(|n| (n % 30_000) as i16).collect();
+                let block: Vec<i16> = match &voice {
+                    Some(v) => (sent..due).map(|n| v[n as usize % v.len()]).collect(),
+                    // Every sample tells its own number, so tests see gaps.
+                    None => (sent..due).map(|n| (n % 30_000) as i16).collect(),
+                };
                 sent = due;
                 write(&block);
                 std::thread::sleep(Duration::from_millis(10));
@@ -259,7 +279,7 @@ mod tests {
         // for a microphone (late), or after it for desktop sound (early).
         let sec = |samples: i64| 10_000_000_000 + samples * 1_000_000_000 / i64::from(RATE);
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let live = Live::Fake(Fake::start(0, |_| {}).unwrap());
+        let live = Live::Fake(Fake::start(0, None, |_| {}).unwrap());
         let r = Recorded { track: Track::System, channels: 1, live, shared: shared.clone() };
         lock(&shared).clock = Some(ClockReading { t: sec(0), sample: 1000 });
         let feed = |from, len| lock(&shared).take(&block(from, len), 1);

@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_audio::{Audio, Input, RATE, now_ns};
+use swoomo_audio::{Audio, Input, RATE, Silent, now_ns};
 
 /// Waits for the first sound to arrive. The silent speaker prepares 2 s in one
 /// go when nobody listens, and only then becomes quick.
@@ -79,4 +79,38 @@ fn meters_follow_the_sound() {
     assert!((15..=30).contains(&loud.len()), "{}", loud.len());
     assert!((loud.last().unwrap() - 0.5).abs() < 0.02 && *quiet.last().unwrap() == 0.0);
     assert!(peaks.lock().unwrap().is_empty(), "it goes on after the drop");
+}
+
+/// R7: when `silent` says so, nothing but zeros are recorded, and else they are not.
+#[test]
+#[ignore = "plays a tone and mutes the speakers"]
+fn r7_muted_speakers_are_noticed() {
+    let pactl = |args: &[&str]| assert!(std::process::Command::new("pactl").args(args).status().unwrap().success());
+    let audio = Audio::connect().unwrap();
+    let mut n = 0usize;
+    let _playing = audio.play(move |out| {
+        for v in out.chunks_mut(2) {
+            v.fill((16384.0 * (n as f64 * 0.05).sin()) as i16);
+            n += 1;
+        }
+        out.len()
+    }).unwrap();
+    let loudest = Arc::new(Mutex::new(vec![]));
+    let l = loudest.clone();
+    let _recording = audio.record(&Input::System, move |b| l.lock().unwrap().push(b.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0))).unwrap();
+    arrived(&loudest);
+    let muted = Some(Silent::Muted);
+    for (what, to, expected) in [("volume", "100%", None), ("mute", "1", muted), ("mute", "0", None), ("volume", "0%", muted), ("volume", "20%", None)] {
+        pactl(&[&format!("set-sink-{what}"), "silent", to]);
+        std::thread::sleep(Duration::from_millis(700));
+        loudest.lock().unwrap().clear();
+        std::thread::sleep(Duration::from_millis(400));
+        let peak = loudest.lock().unwrap().iter().copied().max().unwrap();
+        println!("{what} {to}: {:?}, loudest {peak}", audio.silent().unwrap());
+        assert_eq!(audio.silent().unwrap(), expected);
+        assert_eq!(peak == 0, expected.is_some(), "{peak}");
+    }
+    pactl(&["load-module", "module-null-sink", "sink_name=auto_null"]);
+    pactl(&["set-default-sink", "auto_null"]);
+    assert_eq!(audio.silent().unwrap(), Some(Silent::NoSpeakers));
 }

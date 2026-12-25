@@ -110,8 +110,9 @@ fn unread(all: &[Drawn], controls: &[(Rect, String)]) -> Vec<String> {
         if t.behind {
             continue;
         }
-        // It lies in the middle of a button, or starts at its left.
-        let points = [t.letters.center(), t.letters.left_center()];
+        // It lies in the middle of a button, or starts at its left. What is scrolled
+        // away lies nowhere.
+        let points = [t.seen().center(), t.seen().left_center()];
         let around = controls.iter().filter(|(r, _)| points.iter().any(|p| r.contains(*p))).min_by(|a, b| a.0.area().total_cmp(&b.0.area()));
         if let Some((r, name)) = around.filter(|(r, _)| t.seen().left() < r.left() - 1.0 || t.seen().right() > r.right() + 1.0) {
             add("out", &format!("{name} ({:.0} in {:.0})", t.letters.width(), r.width()));

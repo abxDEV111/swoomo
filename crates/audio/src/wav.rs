@@ -92,6 +92,7 @@ pub struct WavReader {
     pub rate: u32,
     /// Per channel.
     pub samples: u64,
+    buf: Vec<u8>,
 }
 
 impl WavReader {
@@ -107,7 +108,7 @@ impl WavReader {
             "this is not a Swoomo sound file"
         );
         ensure!(matches!(channels, 1 | 2) && (8_000..=192_000).contains(&rate), "unsupported sound file");
-        Ok(Self { file, channels, rate, samples: (len - HEADER) / (u64::from(channels) * 2) })
+        Ok(Self { file, channels, rate, samples: (len - HEADER) / (u64::from(channels) * 2), buf: vec![] })
     }
 
     /// Goes to a sample, counted per channel. Past the end, nothing is read.
@@ -118,17 +119,20 @@ impl WavReader {
 
     /// Fills `out` with interleaved samples. Returns how many were read.
     pub fn read(&mut self, out: &mut [i16]) -> anyhow::Result<usize> {
+        self.buf.resize(out.len() * 2, 0);
         let mut n = 0;
-        let mut b = [0; 2];
-        while n < out.len() {
-            match self.file.read_exact(&mut b) {
-                Ok(()) => out[n] = i16::from_le_bytes(b),
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+        while n < self.buf.len() {
+            match self.file.read(&mut self.buf[n..]) {
+                Ok(0) => break,
+                Ok(more) => n += more,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e.into()),
             }
-            n += 1;
         }
-        Ok(n)
+        for (o, b) in out.iter_mut().zip(self.buf[..n].as_chunks::<2>().0) {
+            *o = i16::from_le_bytes(*b);
+        }
+        Ok(n / 2)
     }
 }
 

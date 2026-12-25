@@ -41,6 +41,15 @@ pub enum Input {
     System,
 }
 
+/// R7. Why a recording of the computer's sound would be silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Silent {
+    /// The speakers are muted or at 0%, and what is recorded with them.
+    Muted,
+    /// There are no speakers. Programs may not play anything then.
+    NoSpeakers,
+}
+
 /// Sample `sample` was heard at `t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockReading {
@@ -86,14 +95,28 @@ impl Audio {
         Ok(match input {
             Input::Microphone(Some(id)) => (CString::new(id.as_str())?, 1),
             Input::Microphone(None) => (protocol::DEFAULT_SOURCE.to_owned(), 1),
-            Input::System => {
-                let sink = pollster::block_on(self.client.server_info())?
-                    .default_sink_name
-                    .context("there is no sound output to record")?;
-                let sink = pollster::block_on(self.client.sink_info_by_name(sink))?;
-                (sink.monitor_source_name.context("the sound output cannot be recorded")?, 2)
-            }
+            Input::System => (self.output()?.0.monitor_source_name.context("the sound output cannot be recorded")?, 2),
         })
+    }
+
+    /// The default output, and whether PipeWire runs it.
+    fn output(&self) -> anyhow::Result<(protocol::SinkInfo, bool)> {
+        let server = pollster::block_on(self.client.server_info())?;
+        let sink = server.default_sink_name.context("there is no sound output to record")?;
+        let is_pipewire = server.server_name.is_some_and(|n| text(&n).contains("PipeWire"));
+        Ok((pollster::block_on(self.client.sink_info_by_name(sink))?, is_pipewire))
+    }
+
+    /// Whether the computer's sound would be recorded as silence. PulseAudio
+    /// mutes what is recorded together with the speakers. With PipeWire that
+    /// only happens where an output says so, and real ones do not.
+    pub fn silent(&self) -> anyhow::Result<Option<Silent>> {
+        let (sink, is_pipewire) = self.output()?;
+        let follows = !is_pipewire || sink.props.get_bytes(c"monitor.channel-volumes").is_some_and(|v| v.starts_with(b"true"));
+        let is_off = sink.muted || sink.cvolume.channels().iter().all(|v| *v == protocol::Volume::MUTED);
+        // Both servers call their stand-in like this.
+        let nobody_hears = sink.name.to_bytes() == b"auto_null";
+        Ok(if nobody_hears { Some(Silent::NoSpeakers) } else { (follows && is_off).then_some(Silent::Muted) })
     }
 
     /// Follows how loud a sound is, for a level meter. About 12 times a second,

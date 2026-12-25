@@ -1,7 +1,7 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, Clip, Item, Note, Project, Rows, Title, Wall, ZoomPart, write_atomic};
+use crate::{CameraLook, Clip, Item, Note, Project, Rows, Sound, Title, Wall, ZoomPart, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
@@ -20,7 +20,8 @@ use swoomo_motion::{Smoothing, Style};
 /// 10: title cards in `clips`. Version 9 is the same without them.
 /// 11: `shape`, `fill`, `frame.wall` and `frame.blur`. Version 10 is the same
 /// without them.
-pub const EDIT_SCHEMA: u32 = 11;
+/// 12: `sound`, and `volume` in `clips`. Version 11 sounds as it was recorded.
+pub const EDIT_SCHEMA: u32 = 12;
 
 const EDIT: &str = "project.json";
 
@@ -75,6 +76,8 @@ pub struct Edit {
     pub notes: Vec<Note>,
     /// U1. What is hidden or locked on the timeline.
     pub rows: Rows,
+    /// A1, A2.
+    pub sound: Sound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -158,6 +161,7 @@ impl Default for Edit {
             items: vec![],
             notes: vec![],
             rows: Rows::default(),
+            sound: Sound::default(),
         }
     }
 }
@@ -212,6 +216,7 @@ impl Edit {
             click: ClickEffect { kind: Effect::None, ..ClickEffect::default() },
             click_dip: false,
             camera: CameraLook::hidden(),
+            sound: Sound::plain(),
             ..Self::default()
         }
     }
@@ -242,6 +247,7 @@ impl Edit {
         self.markers.sort_by_key(|m| m.t);
         self.camera.repair();
         self.rows.video.hidden = false;
+        self.sound.repair();
         if let Some(z) = &mut self.zooms {
             z.retain_mut(ZoomPart::repair);
             z.sort_by_key(|z| z.start);
@@ -278,6 +284,10 @@ pub(crate) fn read(mut all: serde_json::Value) -> anyhow::Result<Edit> {
             z.insert("auto".into(), auto.into());
         }
     }
+    // Nothing may sound different all of a sudden.
+    if version < 12 {
+        all["sound"] = serde_json::to_value(Sound::plain())?;
+    }
     all["schema_version"] = EDIT_SCHEMA.into();
     let mut edit: Edit = serde_json::from_value(all)?;
     edit.repair();
@@ -305,7 +315,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BoxShape, Form, Kind, Motion, NoteKind, Row, Title, View};
+    use crate::{BoxShape, Form, Kind, Motion, NoteKind, Row, Title, View, Voice};
 
     #[test]
     fn settings_come_back_and_bad_ones_are_repaired() {
@@ -386,6 +396,15 @@ mod tests {
         }
         write(r#"{"schema_version": 11, "frame": {"wall": {"drawn": "of the future"}}}"#);
         assert_eq!(p.load_edit().unwrap().frame.unwrap().wall, Some(Wall::Drawn("of the future".into())));
+        // A1, A2. Before that, everything sounded as it was recorded, and so it
+        // stays.
+        write(r#"{"schema_version": 11, "clips": [{"start": 0, "end": 1000000000}]}"#);
+        let e = p.load_edit().unwrap();
+        assert_eq!((e.sound, e.clips[0].volume, e.sound.voice, e.sound.heard), (Sound::plain(), 1.0, Voice::Off, true));
+        write(r#"{"schema_version": 12, "sound": {"microphone": 99, "system": -1, "voice": "loud"}, "clips": [{"start": 0, "end": 1000000000, "volume": -3}]}"#);
+        let e = p.load_edit().unwrap();
+        assert_eq!(e.sound, Sound { microphone: 2.0, system: 0.0, voice: Voice::Loud, heard: false });
+        assert_eq!(crate::Cuts::new(&e.clips, 5_000_000_000).clips()[0].volume, 0.0);
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));
         write("{");

@@ -300,7 +300,7 @@ The new licence, x264 for exports, recording a camera (R5, R19), its views (L5, 
 - **The bar listens as soon as someone uses it.** It waited for "Get started" on the welcome page, and one can use the whole bar without pressing that. The owner's meters stood still for that reason. Now whatever closes the page counts as having seen it. A meter that hears nothing for 4 s connects again.
 - **Microphones pop when they wake up.** The owner's is at full volume for 0.3 s and fades within 1 s, in each of four tries. The meter ignores that first second, or it would say "Too loud" each time. Because the bar now keeps the microphone awake, the pop is over before a recording starts.
 - **After a restart on Wayland, Swoomo waits for the recorder's last word.** Without that it sometimes said "This recording was interrupted" about a good one, and did not open the editor. It happened in 14 of 19 runs with three desktops at once, and in 0 of 6 since.
-- **Muted speakers make silent recordings** on the owner's PC (PulseAudio 15, speakers muted at 0%): the desktop sound was recorded as zeros. Not tested: muted at another volume, and PipeWire. Swoomo does not say so yet. To do in part 3.
+- **Muted speakers make silent recordings** on the owner's PC (PulseAudio 15, speakers muted at 0%): the desktop sound was recorded as zeros. Not tested: muted at another volume, and PipeWire. Swoomo does not say so yet. (Done in step 10, with PipeWire measured.)
 - **A busy graphics card is not a broken one.** With four test desktops starting at once, the window once waited over 4 s for the card, and the editor drew its preview without the card from then on. Now it keeps the card. It did not happen again in three runs before this change, so the change itself is untested.
 
 **The camera's strip, second design (L5, L6).** The owner could not cut the first one, and answered eight questions on 23 December 2026:
@@ -660,6 +660,69 @@ Sizes (L3), backgrounds (L1, without Unsplash), looks with a name (L13) and the 
 - **Test: `scripts/test-editor.sh x11-looks gnome-looks`** does all of it like a person, with a made-up desktop that also answers “save as”. It records three times to see how a new recording looks.
 - **Speed of saving**: 82 and 75 pictures a second with `scripts/export-speed.sh 20 "typing scroll" gpu:x264`, against 83 and 76 before. 12 s with sound and camera, in turns: 92 to 95 with 0.13.0, 92 to 94 now. With a wallpaper 90 and 93, upright 90 and 91. Right after hours of tests, the same laptop gave only 58 and 54, so let it rest first.
 - **Checks of 0.14.0** (24 December 2026): `scripts/check.sh x11`: 287 tests passed. `scripts/test-bar.sh`: 231 checks. `scripts/test-editor.sh`: 809 checks. `scripts/test-languages.py`: 59 states of the editor in six languages, now also with the narrowest settings, and nothing is cut off. `scripts/export-speed.sh`: 82 and 75 pictures a second (before: 83 and 76). The packages install and start on CentOS 7, Ubuntu 16.04 and 18.04, and Debian 10.
+
+## Phase 3, step 10 of 11: sound and GIF
+
+Volumes (A1), a clean voice (A2) and GIFs (X2). The bar also says now when the computer’s sound would be missing (R7).
+
+**Decision (24 December 2026): RNNoise 0.2 takes out the noise.** The plan named two others, `nnnoiseless` 0.5 and `deep_filter` 0.2. Six voices from LibriVox (CC0) were read over four noises. “ESTOI” says how well one understands the words, 1 is perfect. “DNSMOS” guesses how people would rate the sound, from 1 to 5.
+
+| | As recorded | nnnoiseless 0.5.2 | RNNoise 0.2 | DeepFilterNet 3 |
+| --- | --- | --- | --- | --- |
+| ESTOI, loud fan (10 dB) | 0.638 | 0.727 | 0.766 | 0.803 |
+| ESTOI, quiet fan (20 dB) | 0.846 | 0.879 | 0.889 | 0.903 |
+| ESTOI, keyboard | 0.920 | 0.911 | 0.907 | 0.962 |
+| ESTOI, street | 0.768 | 0.817 | 0.824 | 0.864 |
+| ESTOI, no noise at all | 1 | 0.970 | 0.952 | 0.985 |
+| DNSMOS, loud fan, quiet fan, keyboard | 2.10, 2.69, 2.86 | 2.88, 3.23, 3.12 | 3.05, 3.29, 3.15 | 3.25, 3.35, 3.30 |
+| Noise left in pauses, quiet fan | −25 dB | −51 dB | −62 dB | −47 dB |
+| Only hiss, nobody speaks | 0 dB | −3 dB | −74 dB | −17 dB |
+| Times faster than the sound, one core | | 163 to 166 | 86 to 92 | 10 to 11 |
+| Larger download, for each program | | 0.5 MB | 1.2 MB | 14 MB |
+
+- **Why not the best one:** the crate `deep_filter` contains neither the network nor what runs it. `deep-filter-rt` 0.2.0 does, but the .deb would grow from 18 to about 46 MB, and an hour of voice would take six minutes on one core and not 40 seconds. If the owner ever wants it more than a small program, only `crates/voice/src/noise.rs` changes.
+- **RNNoise is C code** (BSD-3-Clause), and lies unchanged in `crates/voice/rnnoise`. Like the Rust ones, it is built into the programs. It delivers 20 ms late, which `noise.rs` corrects.
+- **A trace of the original stays, at −36 dB.** Without it, a clean voice loses a little (0.952), and with it hardly anything (0.974). The noise cannot be heard any more either way.
+- **The noise is taken out once, and the result kept** beside the small copy in `~/.cache/swoomo`. An hour of voice takes 40 seconds on one core, and less on several. What the modes do is quick (560 to 985 times faster than the sound), and happens while it plays. So one can switch between them at once.
+- **The modes.** Clean: no noise, no rumble below 75 Hz, about equal loudness. Podcast: also a little warmer and denser. Loud: clearer and dense, for phones. Measured: −16.0, −16.0 and −14.0 LUFS, and never above −1.8 dB. Two halves of a voice that were 9.2 dB apart are 3.0, 0.9 and 0.2 dB apart after it. All of these are my choices, and nobody but me has listened to them yet.
+- **New recordings get Clean, older ones stay as they were recorded.** The mode of the last changed video goes over to the next recording. A look with a name does not change it.
+- **Somebody speaks, if at least half a second of voice was found.** A normal voice of 8 s gives 5.0 s, one that is 1000 times weaker still 2.7 s, and a fan, a keyboard, hiss and silence 0.0 s. If nobody speaks, the microphone is muted once, and a message says so. It is no step to undo, and who switches it on again is never asked again.
+- **Music counts as a voice**, at least made-up music did in a test, and is then “cleaned”, which harms it. Who records an instrument has to choose Off. The hint at the mode says so.
+- **One mixing path**, as planned: preview, export and the waves in the timeline read the same `Mixer` or the same curves. Volumes go from 0 to 200%, for each sound and for each segment, and change while it plays without a click. Two loud sounds together are held below full scale by a limiter, which leaves all else alone, to the last bit.
+- **Not done: music drops under speech.** That belongs to background music (A3), in a later phase.
+
+**Decision (24 December 2026): `gifski` 1.34 makes the GIFs**, not FFmpeg’s palette filters. It is under the AGPL and needs `imagequant` under the GPL 3, which both fit ours; `deny.toml` names them. Its extra part `gifsicle` stays off, because its licence is not clear. 8 s of typing, 1280×720, 15 pictures a second; “likeness” is SSIM, 1 is the original:
+
+| | Size | Time | Likeness |
+| --- | --- | --- | --- |
+| FFmpeg, one palette | 21.9 MB | 5.6 s | 0.9938 |
+| FFmpeg, a palette for each picture | 37 MB | | |
+| gifski, quality 100 | 19.2 MB | 9.6 s | 0.9943 |
+| gifski, quality 80 | 16.3 MB | 8.2 s | 0.9826 |
+
+- **“High” is gifski’s quality 100, and “Balanced” 70.** With whole videos (background, pointer and a zoom, 6 s), Balanced is 9.4 instead of 19.0 MB for typing, and 15.4 instead of 26.1 MB for scrolling. Side by side, texts look the same. Soft runs of colour, such as the background, get very fine stripes.
+- **A GIF is large.** The window says how large before it starts, from a short piece of the video, and warns above 50 MB. 6 s of film noise took 71.5 MB and 42 s.
+- **gifski makes large pictures smaller if one does not say the size.** So the size is always given.
+- **The pictures come from the same place as those of a video**, so masks and covers count for GIFs too. A test compares them.
+- **In a small window, only the choices scroll.** The buttons of the export window always stay in sight; with the longer list for GIFs, “Export GIF” was out of it at 720×480.
+
+**The bar warns when the computer’s sound would be missing (R7).** Measured with a tone and `parec`:
+
+| | Usual | Muted | Volume 0% | Volume 50% |
+| --- | --- | --- | --- | --- |
+| PulseAudio 12, output without a volume of its own | 9005 | 0 | 0 | 1126 |
+| PipeWire 0.3.65, made by hand like that | 9000 | 0 | 0 | 1125 |
+| PipeWire 0.3.65, set up like a sound card | 9000 | 9000 | 9000 | 9000 |
+
+- **PulseAudio mutes the recording together with the speakers**, as on the owner’s PC (PulseAudio 15, a real card). PipeWire does so only for an output with the property `monitor.channel-volumes`, so Swoomo asks for it. The warning therefore never says something that is not true.
+- **Without any speakers** both servers have a stand-in called `auto_null`. Programs can play into it, and then it is recorded. So the text says that the sound “may” be missing.
+- It shows for 6 s when it becomes true, also while recording. The button stays yellow and says it again under the mouse. The system check in the settings and `swoomo record` say it too.
+- **Open: a low volume makes quiet recordings, where the output has no volume of its own** (often Bluetooth and HDMI) and PulseAudio runs. At 50% the recording is 18 dB quieter, at 20% 42 dB. To correct it, Swoomo would have to know the exact moment of every change. Whoever has that can turn the output up and the loudspeaker down.
+
+- **Tests.** `SWOOMO_FAKE_VOICE` is a file that the made-up microphone reads aloud; the box scripts set it to 8 s from LibriVox (CC0). Empty, it is a sound in which nobody speaks. `scripts/test-editor.sh x11-sound gnome-sound` also measures how loud the editor plays while someone pulls the slider. `cargo run --release -p swoomo-voice --example voice-modes` writes a voice in all modes.
+- **Found on a slow computer, and corrected:** who pulled a corner of the camera’s box got 0.47 to 0.49 instead of 0.39. While someone pulls, the editor remembers a scale, because the picture is a little behind. It forgot it one moment too early, when the mouse lets go. It came out after the laptop had started with an almost empty battery. `taskset -c 0,1` in front of the editor test imitates that: four of four were wrong before, and none after.
+- **Open: the speed of exports.** `scripts/export-speed.sh` gave 74 and 50 pictures a second, and 57 and 50 a little later, against 82 and 75 for 0.14.0. The owner was using the browser meanwhile, and nothing that this program measures has changed in this step (drawing, encoding, motion). Whole exports of 0.14.0 and 0.15.0 have not been compared yet. To be measured on a free laptop.
+- **Checks of 0.15.0** (25 December 2026): `scripts/check.sh x11`: 311 tests passed. `scripts/test-bar.sh`: 243 checks. `scripts/test-editor.sh`: 879 checks. `scripts/test-languages.py`: 68 states of the editor and 23 of the bar in six languages, and nothing is cut off. `scripts/editor-sync.sh x11`: the editor adds at most 15 ms between sound and picture, with title cards 19 ms (limit 40). One more run, right after two minutes of compiling, had a single picture that was 49 ms late. The packages install and start on CentOS 7, Ubuntu 16.04 and 18.04, and Debian 10, where a cleaned voice has −16.0 LUFS and a GIF is saved. The .deb has 21.6 MB (before: 18.7).
 
 ## Phase 0 checks
 

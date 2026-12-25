@@ -1,6 +1,7 @@
 //! U1. The icons at the far right. Each opens one group of settings in the
 //! panel beside them, and below are the keys and the settings of the app.
 
+use super::timeline::Lane;
 use crate::icons::{Icon, icon};
 use crate::theme::{colors, focus_ring, hint_left, named};
 use crate::words::editor as w;
@@ -20,6 +21,7 @@ pub enum Group {
     Clicks,
     Zoom,
     Camera,
+    Sound,
     Looks,
 }
 
@@ -31,6 +33,7 @@ impl Group {
             Self::Clicks => w().clicks,
             Self::Zoom => w().zoom,
             Self::Camera => w().camera,
+            Self::Sound => w().sound,
             Self::Looks => w().looks,
         }
     }
@@ -42,7 +45,17 @@ impl Group {
             Self::Clicks => Icon::Click,
             Self::Zoom => Icon::Zoom,
             Self::Camera => Icon::Camera,
+            Self::Sound => Icon::Speaker,
             Self::Looks => Icon::Palette,
+        }
+    }
+
+    /// Whether the recording has something for it.
+    fn is_there(self, lanes: &[Lane]) -> bool {
+        match self {
+            Self::Camera => lanes.contains(&Lane::Camera),
+            Self::Sound => lanes.iter().any(|l| l.is_sound()),
+            _ => true,
         }
     }
 }
@@ -70,13 +83,14 @@ fn button(ui: &mut Ui, i: Icon, name: &str, say: &str, lit: bool) -> bool {
     r.clicked()
 }
 
-/// `lit` is the group that is open. In a low window the icons scroll.
-pub fn show(ui: &mut Ui, camera: bool, lit: Option<Group>) -> Option<Go> {
+/// `lanes` are the rows of the timeline, and `lit` is the group that is open. In a
+/// low window the icons scroll.
+pub fn show(ui: &mut Ui, lanes: &[Lane], lit: Option<Group>) -> Option<Go> {
     let mut go = None;
     let place = ui.max_rect();
     ui.painter().vline(place.left() + 0.5, place.y_range(), Stroke::new(1.0, colors().line));
-    let groups = [Group::Background, Group::Cursor, Group::Clicks, Group::Zoom, Group::Camera, Group::Looks];
-    let groups: Vec<Group> = groups.into_iter().filter(|g| camera || *g != Group::Camera).collect();
+    let groups = [Group::Background, Group::Cursor, Group::Clicks, Group::Zoom, Group::Camera, Group::Sound, Group::Looks];
+    let groups: Vec<Group> = groups.into_iter().filter(|g| g.is_there(lanes)).collect();
     let all = 2.0 * EDGE + (groups.len() + 2) as f32 * (BUTTON + GAP) - GAP;
     let free = ui.available_height() - all;
     ui.spacing_mut().item_spacing = vec2(0.0, GAP);

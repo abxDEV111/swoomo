@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
-use swoomo_audio::{Audio, Device, Input, Listening};
+use swoomo_audio::{Audio, Device, Input, Listening, Silent};
 use swoomo_capture::portal::{Choice, Kind, NotChosen, Portal};
 use swoomo_capture::x11::{self, Area, Monitor, Outline, Target, WindowInfo, X11};
 use swoomo_capture::{Still, still};
@@ -78,6 +78,7 @@ pub struct App {
     pub microphones: Shared<Vec<Device>>,
     microphone: Option<Ear>,
     system: Option<Ear>,
+    speakers: Option<Speakers>,
     /// R5. Names of the cameras. `None` until they are known.
     pub cameras: Shared<Option<Vec<String>>>,
     pub eye: Option<Eye>,
@@ -169,6 +170,63 @@ impl Ear {
         // Devices that are asleep or gone say nothing more.
         let (level, at) = *lock(&e.level);
         Some(if at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) { level } else { 0.0 })
+    }
+}
+
+/// R7. Looks every second whether the computer's sound would be missing, because
+/// the speakers are muted. Looks as long as it is here.
+struct Speakers {
+    silent: Shared<Option<Silent>>,
+    /// What the bar knows, and since when.
+    known: Option<(Silent, Instant)>,
+}
+
+impl Speakers {
+    /// How long the bar says it by itself. Its button shows it all the time.
+    const SAYS: Duration = Duration::from_secs(6);
+
+    fn start(ctx: egui::Context) -> Self {
+        let silent = Shared::default();
+        let owner = Arc::downgrade(&silent);
+        std::thread::spawn(move || {
+            let mut audio = None;
+            while let Some(silent) = owner.upgrade() {
+                audio = audio.or_else(|| Audio::connect().ok());
+                let now = audio.as_ref().map(Audio::silent);
+                // The sound server may have started again.
+                if !matches!(now, Some(Ok(_))) {
+                    audio = None;
+                }
+                let now = now.and_then(Result::ok).flatten();
+                if std::mem::replace(&mut *lock(&silent), now) != now {
+                    ctx.request_repaint_after_for(Duration::ZERO, ViewportId::ROOT);
+                }
+                drop(silent);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        Self { silent, known: None }
+    }
+
+    /// Looks or not, and remembers what is new.
+    fn watch(speakers: &mut Option<Self>, want: bool, ctx: &egui::Context) {
+        if !want {
+            *speakers = None;
+            return;
+        }
+        let s = speakers.get_or_insert_with(|| Self::start(ctx.clone()));
+        let now = *lock(&s.silent);
+        if s.known.map(|k| k.0) != now {
+            s.known = now.map(|n| (n, Instant::now()));
+        }
+    }
+}
+
+/// Why the computer's sound would be missing.
+pub fn why_silent(s: Silent) -> &'static str {
+    match s {
+        Silent::Muted => w().computer_muted,
+        Silent::NoSpeakers => w().no_speakers,
     }
 }
 
@@ -315,6 +373,7 @@ impl App {
             microphones: Shared::default(),
             microphone: None,
             system: None,
+            speakers: None,
             cameras: Shared::default(),
             eye: None,
             too_loud: None,
@@ -441,6 +500,16 @@ impl eframe::App for App {
         if !matches!(v.stage, Stage::Opening) && (self.away || !matches!(v.stage, Stage::Ready)) {
             (self.microphone, self.system) = (None, None);
         }
+        let listens = match v.stage {
+            Stage::Ready => {
+                let s = lock(&self.me.settings);
+                !self.away && s.setup_seen && s.system
+            }
+            Stage::Opening | Stage::Countdown(_) => self.speakers.is_some(),
+            Stage::Recording { .. } => v.system.is_some(),
+            _ => false,
+        };
+        Speakers::watch(&mut self.speakers, listens, ctx);
         // The recorder needs the camera for itself, and nobody is filmed while
         // the bar is away.
         if self.away || !matches!(v.stage, Stage::Ready) {
@@ -682,6 +751,7 @@ impl App {
             picked: picked.as_deref(),
             microphone: s.microphone.then(|| microphone.unwrap_or(0.0)),
             system: s.system.then(|| system.unwrap_or(0.0)),
+            silent: self.silent(),
             camera: s.camera,
             countdown: s.countdown,
             open: self.panel,
@@ -694,11 +764,16 @@ impl App {
         let how = self.how_to_stop(v.hidden);
         let now = match v.stage {
             Stage::Countdown(left) => Now::Countdown(left, v.countdown as f32, &how),
-            Stage::Recording { paused } => Now::Recording { seconds: v.seconds, paused, microphone: v.microphone, system: v.system, camera: v.camera, sure: self.sure },
+            Stage::Recording { paused } => Now::Recording { seconds: v.seconds, paused, microphone: v.microphone, system: v.system, silent: self.silent().is_some(), camera: v.camera, sure: self.sure },
             Stage::Saving => Now::Saving,
             _ => Now::Opening(if self.x11 { w().opening } else { w().may_ask }),
         };
         bar::small(ui, r, &now)
+    }
+
+    /// Why the computer's sound would be missing.
+    fn silent(&self) -> Option<&'static str> {
+        self.speakers.as_ref()?.known.map(|k| why_silent(k.0))
     }
 
     fn shortcut_works(&self) -> bool {
@@ -715,6 +790,11 @@ impl App {
 
     /// The name of the button under the pointer, or something to know.
     fn hint(&mut self, ui: &mut Ui, r: Rect, out: &Out, v: &View) -> Option<Rect> {
+        let silent = self.speakers.as_ref().and_then(|s| s.known).filter(|k| k.1.elapsed() < Speakers::SAYS && self.panel.is_none());
+        if let Some((s, since)) = silent.filter(|_| matches!(v.stage, Stage::Recording { .. })) {
+            ui.ctx().request_repaint_after(Speakers::SAYS - since.elapsed());
+            return Some(bar::pill(ui, r, r.center().x, why_silent(s), colors().yellow));
+        }
         if matches!(v.stage, Stage::Recording { .. }) && !v.warnings.is_empty() {
             // Only one line fits, so they take turns. The newest comes first.
             let n = v.warnings.len();
@@ -727,7 +807,7 @@ impl App {
         let to_know = match (&v.note, &self.too_loud) {
             (Some((text, until)), _) if *until > Instant::now() => Some((text.as_str(), colors().text)),
             (_, Some(t)) if t.elapsed() < Duration::from_secs(4) && self.panel.is_none() => Some((w().too_loud, colors().yellow)),
-            _ => None,
+            _ => silent.map(|k| (why_silent(k.0), colors().yellow)),
         };
         if let Some((text, color)) = to_know {
             ui.ctx().request_repaint_after(Duration::from_millis(500));

@@ -1,4 +1,5 @@
-//! The export window: choices, a guess of size and time, and the progress.
+//! X1, X2. The export window: an MP4 or a GIF, choices, a guess of size and time,
+//! and the progress.
 
 use crate::engine::{free_name, lock};
 use crate::icons::{Icon, icon};
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_export::{Estimate, Missing, Movie, Quality, Settings, estimate, export};
+use swoomo_export::{Estimate, GifQuality, GifSettings, Missing, Movie, Quality, Settings, estimate, estimate_gif, export, export_gif};
 use swoomo_project::{Edit, Project};
 
 struct Running {
@@ -20,8 +21,28 @@ struct Running {
     since: Instant,
 }
 
+/// What the video becomes.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Format {
+    #[default]
+    Mp4,
+    Gif,
+}
+
+/// The same with its settings.
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Mp4(Settings),
+    Gif(GifSettings),
+}
+
+/// A larger GIF is hard to send, and loads slowly.
+const LARGE: u64 = 50_000_000;
+/// The row with the buttons below the choices, and the gap above it.
+const DECIDE: f32 = 46.0;
+
 struct Guess {
-    settings: Settings,
+    what: What,
     cancel: Arc<AtomicBool>,
     result: Arc<Mutex<Option<Result<Estimate, String>>>>,
 }
@@ -39,7 +60,9 @@ enum Stage {
 #[derive(Default)]
 pub struct Export {
     stage: Stage,
+    format: Format,
     settings: Settings,
+    gif: GifSettings,
     guess: Option<Guess>,
     /// Samples begin once the choices have been left alone for a moment.
     changed: Option<Instant>,
@@ -98,13 +121,26 @@ impl Export {
         self.stage = Stage::Closed;
     }
 
+    fn what(&self) -> What {
+        match self.format {
+            Format::Mp4 => What::Mp4(self.settings),
+            Format::Gif => What::Gif(self.gif),
+        }
+    }
+
     fn start_guess(&mut self, movie: &Arc<Movie>, edit: &Edit, ctx: &egui::Context) {
         self.stop_guess();
-        let g = Guess { settings: self.settings, cancel: Arc::default(), result: Arc::default() };
-        let (movie, edit, settings) = (movie.clone(), edit.clone(), self.settings);
+        let what = self.what();
+        let g = Guess { what, cancel: Arc::default(), result: Arc::default() };
+        let (movie, edit) = (movie.clone(), edit.clone());
         let (cancel, result, ctx) = (g.cancel.clone(), g.result.clone(), ctx.clone());
         let _ = std::thread::Builder::new().name("estimate".into()).spawn(move || {
-            match estimate(&movie, &edit, &settings, &|| !cancel.load(Relaxed)) {
+            let go_on = || !cancel.load(Relaxed);
+            let guess = match what {
+                What::Mp4(s) => estimate(&movie, &edit, &s, &go_on),
+                What::Gif(s) => estimate_gif(&movie, &edit, &s, &go_on),
+            };
+            match guess {
                 Ok(Some(e)) => *lock(&result) = Some(Ok(e)),
                 Ok(None) => {}
                 Err(e) => *lock(&result) = Some(Err(why(&e))),
@@ -118,12 +154,17 @@ impl Export {
         self.stop_guess();
         let (progress, cancel, (tx, result)) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)), channel());
         let (p, c) = (progress.clone(), cancel.clone());
-        let (project, edit, settings, out) = (project.clone(), edit.clone(), self.settings, free_name(project.dir()));
+        let (project, edit, what) = (project.clone(), edit.clone(), self.what());
+        let out = free_name(project.dir(), if self.format == Format::Gif { "gif" } else { "mp4" });
         let started = std::thread::Builder::new().name("export".into()).spawn(move || {
-            let r = export(&project, &edit, &settings, &out, |v| {
+            let progress = |v| {
                 p.store((v * 10_000.0) as u32, Relaxed);
                 !c.load(Relaxed)
-            });
+            };
+            let r = match what {
+                What::Mp4(s) => export(&project, &edit, &s, &out, progress),
+                What::Gif(s) => export_gif(&project, &edit, &s, &out, progress),
+            };
             let _ = tx.send(r.map(|()| out).map_err(|e| why(&e)));
         });
         self.stage = match started {
@@ -132,8 +173,9 @@ impl Export {
         };
     }
 
-    /// `hidden` are the names of the rows that will be missing.
-    pub fn show(&mut self, ctx: &egui::Context, project: &Project, movie: &Arc<Movie>, edit: &Edit, hidden: &[String]) {
+    /// `missing` are the names of the rows that are hidden, and of those that are
+    /// muted.
+    pub fn show(&mut self, ctx: &egui::Context, project: &Project, movie: &Arc<Movie>, edit: &Edit, missing: [&[String]; 2]) {
         if let Stage::Working(r) = &self.stage {
             ctx.request_repaint_after(Duration::from_millis(100));
             match r.result.try_recv() {
@@ -153,9 +195,13 @@ impl Export {
             // A dialog keeps the height it had, and would never grow again.
             ui.set_max_height(room);
             ui.spacing_mut().item_spacing.y = 10.0;
-            ScrollArea::vertical().max_height(room).show(ui, |ui| match &self.stage {
+            // In a small window the choices scroll, but never the button that
+            // everybody looks for.
+            let choosing = matches!(self.stage, Stage::Choosing);
+            let choices = if choosing { room - DECIDE } else { room };
+            ScrollArea::vertical().max_height(choices).show(ui, |ui| match &self.stage {
                 Stage::Closed => {}
-                Stage::Choosing => self.choose(ui, project, movie, edit, hidden),
+                Stage::Choosing => self.choose(ui, movie, edit, missing),
                 Stage::Working(_) => self.working(ui),
                 Stage::Done(_) => self.done(ui),
                 Stage::Failed(why) => {
@@ -170,6 +216,9 @@ impl Export {
                     });
                 }
             });
+            if choosing {
+                self.decide(ui, project, edit);
+            }
         });
         // Escape or a click beside it. A running export stays.
         if modal.should_close() && !self.is_working() {
@@ -177,16 +226,29 @@ impl Export {
         }
     }
 
-    fn choose(&mut self, ui: &mut Ui, project: &Project, movie: &Arc<Movie>, edit: &Edit, hidden: &[String]) {
+    fn choose(&mut self, ui: &mut Ui, movie: &Arc<Movie>, edit: &Edit, [hidden, muted]: [&[String]; 2]) {
         title(ui, w().export);
-        let before = self.settings;
+        let (before, s, g) = (self.what(), &mut self.settings, &mut self.gif);
+        heading(ui, w().format);
+        segments(ui, &mut self.format, &[(Format::Mp4, w().video_mp4), (Format::Gif, "GIF")]);
+        let gif = self.format == Format::Gif;
         heading(ui, w().lines);
-        segments(ui, &mut self.settings.lines, &[(Some(720), "720p"), (Some(1080), "1080p"), (Some(2160), "4K"), (None, w().original_size)]);
-        heading(ui, w().fps);
-        segments(ui, &mut self.settings.fps, &[(24, "24"), (30, "30"), (60, "60")]);
-        heading(ui, w().quality);
-        segments(ui, &mut self.settings.quality, &[(Quality::High, w().high), (Quality::Medium, w().quality_medium), (Quality::Small, w().small_file)]);
-        if self.settings != before {
+        if gif {
+            segments(ui, &mut g.lines, &[(480, "480p"), (720, "720p"), (1080, "1080p")]);
+            heading(ui, w().fps);
+            segments(ui, &mut g.fps, &[(10, "10"), (15, "15"), (20, "20"), (30, "30")]);
+            heading(ui, w().quality);
+            segments(ui, &mut g.quality, &[(GifQuality::Balanced, w().balanced), (GifQuality::High, w().high)]);
+            heading(ui, w().plays);
+            segments(ui, &mut g.plays, &[(None, w().for_ever), (Some(1), "1×"), (Some(2), "2×"), (Some(3), "3×"), (Some(5), "5×")]);
+        } else {
+            segments(ui, &mut s.lines, &[(Some(720), "720p"), (Some(1080), "1080p"), (Some(2160), "4K"), (None, w().original_size)]);
+            heading(ui, w().fps);
+            segments(ui, &mut s.fps, &[(24, "24"), (30, "30"), (60, "60")]);
+            heading(ui, w().quality);
+            segments(ui, &mut s.quality, &[(Quality::High, w().high), (Quality::Medium, w().quality_medium), (Quality::Small, w().small_file)]);
+        }
+        if self.what() != before {
             self.stop_guess();
             self.changed = Some(Instant::now());
         }
@@ -199,8 +261,9 @@ impl Export {
                 self.start_guess(movie, edit, ui.ctx());
             }
         }
-        let (width, height) = movie.size(edit, self.settings.lines);
-        let known = self.guess.as_ref().filter(|g| g.settings == self.settings).and_then(|g| lock(&g.result).clone());
+        let (width, height) = movie.size(edit, if gif { Some(self.gif.lines) } else { self.settings.lines });
+        let known = self.guess.as_ref().filter(|g| g.what == self.what()).and_then(|g| lock(&g.result).clone());
+        let large = gif && matches!(&known, Some(Ok(e)) if e.bytes > LARGE);
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.set_height(20.0);
@@ -214,14 +277,26 @@ impl Export {
                 }
             }
         });
-        if !hidden.is_empty() {
-            // Nobody should find out only in the finished video.
-            let say = if hidden.len() == 1 { w().left_out } else { w().left_out_several };
+        if gif {
+            ui.label(dim(w().gif_hint));
+        }
+        let warn = |ui: &mut Ui, i, text: &str| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                icon(ui.painter(), Icon::EyeOff, r.center(), 16.0, colors().yellow);
-                ui.add(egui::Label::new(RichText::new(say(&numbers().list(hidden))).size(12.0).color(colors().yellow)).wrap());
+                icon(ui.painter(), i, r.center(), 16.0, colors().yellow);
+                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colors().yellow)).wrap());
             });
+        };
+        if large {
+            warn(ui, Icon::Info, w().gif_large);
+        }
+        // Nobody should find out only in the finished video.
+        if !hidden.is_empty() {
+            let say = if hidden.len() == 1 { w().left_out } else { w().left_out_several };
+            warn(ui, Icon::EyeOff, &say(&numbers().list(hidden)));
+        }
+        if !muted.is_empty() && !gif {
+            warn(ui, Icon::SpeakerOff, &(w().silent)(&numbers().list(muted)));
         }
         for m in &self.missing {
             let text = match m {
@@ -234,8 +309,11 @@ impl Export {
         if edit.rows.items.hidden && edit.items.iter().any(|i| i.kind.hides()) {
             ui.label(RichText::new(w().uncovered).size(12.0).color(colors().red));
         }
+    }
+
+    fn decide(&mut self, ui: &mut Ui, project: &Project, edit: &Edit) {
         ui.horizontal(|ui| {
-            if primary(ui, w().export_mp4).clicked() {
+            if primary(ui, if self.format == Format::Gif { w().export_gif } else { w().export_mp4 }).clicked() {
                 self.start(project, edit);
             } else if button(ui, w().cancel).clicked() {
                 self.close();
@@ -266,17 +344,18 @@ impl Export {
     fn done(&mut self, ui: &mut Ui) {
         let Stage::Done(path) = &self.stage else { return };
         let path = path.clone();
+        let gif = path.extension().is_some_and(|e| e == "gif");
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 14.0, colors().green.gamma_multiply(0.18));
             icon(ui.painter(), Icon::Check, r.center(), 17.0, colors().green);
-            title(ui, w().ready);
+            title(ui, if gif { w().gif_ready } else { w().ready });
         });
         let size = std::fs::metadata(&path).map_or(String::new(), |m| format!(" ({})", size_text(m.len())));
         ui.add(egui::Label::new(dim(format!("{}{size}", path.display()))).wrap());
         // Three buttons can need two lines in some languages.
         ui.horizontal_wrapped(|ui| {
-            if primary(ui, w().play_video).clicked() {
+            if primary(ui, if gif { w().open_gif } else { w().play_video }).clicked() {
                 let _ = crate::desktop::open(&path);
             }
             if button(ui, w().open_folder).clicked()

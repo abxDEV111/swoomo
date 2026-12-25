@@ -141,3 +141,35 @@ fn r11_a_killed_recorder_loses_under_two_seconds() {
     println!("20 kills, at most {worst} ms lost");
     assert!(worst < 2000);
 }
+
+#[test]
+fn x2_a_gif_is_saved_from_the_terminal() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let mut child = start(home, &["--seconds", "1", "--name", "short", "--folder", home.to_str().unwrap()]);
+    assert!(child.wait().unwrap().success());
+    let project = home.join("short.swoomo");
+    let export = |args: &[&str]| output(home, &[&["export", project.to_str().unwrap()], args].concat());
+    let out = home.join("short.gif");
+    let file = out.to_str().unwrap();
+    let (ok, text) = export(&[file, "--size", "480", "--fps", "5", "--quality", "high", "--plays", "2"]);
+    assert!(ok && text.contains(file), "{text}");
+    let data = std::fs::read(&out).unwrap();
+    // Its size, and that it starts once more.
+    assert_eq!((&data[..6], u16::from_le_bytes([data[8], data[9]])), (&b"GIF89a"[..], 480));
+    let again = data.windows(11).position(|w| w == b"NETSCAPE2.0").unwrap();
+    assert_eq!(data[again + 11..again + 15], [3, 1, 1, 0]);
+
+    for (args, why) in [
+        (&[file][..], "exists"),
+        (&[file, "--force", "--size", "4k"], "480, 720 or 1080"),
+        (&[file, "--force", "--fps", "60"], "1 to 50"),
+        (&[file, "--force", "--plays", "0"], "at least once"),
+        (&["--plays", "2"], "only a GIF"),
+        (&["--quality", "balanced"], "high, medium or small"),
+    ] {
+        let (ok, text) = export(args);
+        assert!(!ok && text.contains(why), "{args:?}: {text}");
+    }
+    assert_eq!(std::fs::read(&out).unwrap(), data);
+}

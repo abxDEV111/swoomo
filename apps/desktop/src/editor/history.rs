@@ -24,6 +24,11 @@ impl History {
         }
     }
 
+    /// Changes all steps, so that going back and forth never changes it.
+    pub fn always(&mut self, change: impl Fn(&mut Edit)) {
+        self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]).for_each(change);
+    }
+
     pub fn can_undo(&self, edit: &Edit) -> bool {
         !self.past.is_empty() || *edit != self.now
     }
@@ -56,6 +61,27 @@ mod tests {
     use crate::editor::chosen::{Chosen, Thing};
     use crate::editor::zoom::Zooms;
     use swoomo_project::{Crop, Cuts, Effect, Item, Kind, Marker, Note, NoteKind, Title, ZoomPart};
+
+    #[test]
+    fn a1_what_was_always_so_is_no_step() {
+        let mut edit = Edit::default();
+        let mut h = History::new(edit.clone());
+        edit.cursor_size = 2.0;
+        h.note(&edit, false);
+        edit.cursor_size = 3.0;
+        h.note(&edit, false);
+        h.undo(&mut edit);
+        let mute = |e: &mut Edit| e.rows.microphone.hidden = true;
+        mute(&mut edit);
+        h.always(mute);
+        assert!(h.can_redo(&edit), "it is no change of its own");
+        h.redo(&mut edit);
+        assert_eq!((edit.cursor_size, edit.rows.microphone.hidden), (3.0, true));
+        while h.undo(&mut edit) {
+            assert!(edit.rows.microphone.hidden);
+        }
+        assert!(edit.cursor_size == Edit::default().cursor_size);
+    }
 
     #[test]
     fn e14_a_thousand_changes_can_be_undone_and_redone() {

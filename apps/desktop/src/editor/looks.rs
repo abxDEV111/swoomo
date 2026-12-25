@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
 use swoomo_control::recordings_folder;
-use swoomo_project::{Edit, Look};
+use swoomo_project::{Edit, Look, Voice};
 
 #[derive(Default)]
 pub struct Looks {
@@ -222,7 +222,7 @@ impl Sending {
 /// R20. Remembers how the last video looked, whenever someone changes that. A
 /// thread does it, because a picture may have to be copied.
 pub struct Memory {
-    known: (Edit, i32),
+    known: (Edit, i32, Voice),
     to: Option<Sender<Edit>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -244,8 +244,8 @@ impl Memory {
         Self { known: Self::what(edit), to: Some(to), thread: Some(thread) }
     }
 
-    fn what(edit: &Edit) -> (Edit, i32) {
-        (edit.look(), edit.camera.delay)
+    fn what(edit: &Edit) -> (Edit, i32, Voice) {
+        (edit.look(), edit.camera.delay, edit.sound.voice)
     }
 
     pub fn follow(&mut self, edit: &Edit) {

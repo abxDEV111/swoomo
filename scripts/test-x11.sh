@@ -10,6 +10,7 @@ run() { scripts/x11-box.sh cargo test -q -p "$1" --test "$2" -- --ignored --noca
 run swoomo-capture x11 & tests=$!
 run swoomo-audio play the_clock & tests="$tests $!"
 run swoomo-audio play meters & tests="$tests $!"
+run swoomo-audio play muted & tests="$tests $!"
 failed=0
 for t in $tests; do wait "$t" || failed=1; done
 exit $failed

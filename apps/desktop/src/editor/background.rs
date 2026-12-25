@@ -52,7 +52,7 @@ impl Background {
         self.small().filter(|_| making).map(|s| s.done()).filter(|d| *d < 1.0)
     }
 
-    /// Of the microphone and of the computer's sound.
+    /// Of the microphone as it was recorded, and of the computer's sound.
     pub fn waves(&self) -> [Option<Arc<Wave>>; 2] {
         lock(&self.0.waves).clone()
     }
@@ -64,10 +64,29 @@ impl Drop for Background {
     }
 }
 
-/// This thread gets the processor only when others leave some of it.
+/// This thread, and those that it starts, get the processor only when others
+/// leave some of it.
 pub fn be_nice(by: i32) {
     // SAFETY: a plain C call. On Linux, 0 is the thread that calls.
     unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, by) };
+}
+
+/// A recording must never lose pictures to work that can wait.
+#[derive(Default)]
+pub struct Recorder(Cell<Option<(bool, Instant)>>);
+
+impl Recorder {
+    /// Whether something is being recorded. It looks once a second.
+    pub fn runs(&self) -> bool {
+        match self.0.get() {
+            Some((runs, at)) if at.elapsed() < Duration::from_secs(1) => runs,
+            _ => {
+                let runs = swoomo_control::running(Who::Recorder);
+                self.0.set(Some((runs, Instant::now())));
+                runs
+            }
+        }
+    }
 }
 
 fn work(movie: &Movie, copy: bool, s: &State, ctx: &egui::Context) {
@@ -80,23 +99,19 @@ fn work(movie: &Movie, copy: bool, s: &State, ctx: &egui::Context) {
     s.making.store(copy, Relaxed);
     *lock(&s.small) = Some(small.clone());
     ctx.request_repaint();
-    // A recording must never lose pictures to this.
-    let recording = Cell::new((swoomo_control::running(Who::Recorder), Instant::now()));
+    let recorder = Recorder::default();
     let go_on = || loop {
         if s.quit.load(Relaxed) {
             return false;
         }
-        if recording.get().1.elapsed() > Duration::from_secs(1) {
-            recording.set((swoomo_control::running(Who::Recorder), Instant::now()));
-        }
-        if !s.wait.load(Relaxed) && !recording.get().0 {
+        if !s.wait.load(Relaxed) && !recorder.runs() {
             return true;
         }
         std::thread::sleep(Duration::from_millis(50));
     };
     // The waves are quick to make, and the timeline looks empty without them.
     for (i, track) in [Track::Microphone, Track::System].into_iter().enumerate() {
-        match Wave::open(movie, &small, track, go_on) {
+        match Wave::open(movie, small.dir(), track, go_on) {
             Ok(w) => lock(&s.waves)[i] = w.map(Arc::new),
             Err(e) => eprintln!("a sound has no wave: {e:#}"),
         }

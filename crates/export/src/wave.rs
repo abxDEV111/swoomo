@@ -1,10 +1,11 @@
 //! E6. How loud a sound is at every moment of the recording, for the timeline.
 
 use crate::Movie;
-use crate::small::Small;
 use crate::sound::Source;
+use crate::voice::Spoken;
 use std::fs;
-use swoomo_project::Track;
+use std::path::Path;
+use swoomo_project::{Track, Voice};
 
 /// One value for this much time.
 const STEP: i64 = 5_000_000;
@@ -17,19 +18,41 @@ pub struct Wave {
 }
 
 impl Wave {
-    /// None if there is no such sound. `go_on` returns false to stop.
-    pub fn open(movie: &Movie, small: &Small, track: Track, go_on: impl Fn() -> bool) -> anyhow::Result<Option<Self>> {
+    /// As it was recorded. `dir` is a folder to keep it in. None if there is no such
+    /// sound. `go_on` returns false to stop.
+    pub fn open(movie: &Movie, dir: Option<&Path>, track: Track, go_on: impl Fn() -> bool) -> anyhow::Result<Option<Self>> {
         if !movie.has_sound(track) {
             return Ok(None);
         }
-        let count = (movie.length() / STEP + 1) as usize;
-        let saved = small.dir().map(|d| d.join(if track == Track::Microphone { "microphone.wave" } else { "system.wave" }));
-        if let Some(v) = saved.as_ref().and_then(|f| fs::read(f).ok()).filter(|v| v.len() == count) {
+        let saved = dir.map(|d| d.join(if track == Track::Microphone { "microphone.wave" } else { "system.wave" }));
+        if let Some(v) = saved.as_ref().and_then(|f| fs::read(f).ok()).filter(|v| v.len() == Self::count(movie)) {
             return Ok(Some(Self::new(v)));
         }
+        let Some(all) = Self::read(movie, track, None, go_on)? else { return Ok(None) };
+        if let Some(f) = saved {
+            // It is quick to make again, so trouble here does not matter.
+            let part = f.with_extension(format!("{}.part", std::process::id()));
+            if fs::write(&part, &all).and_then(|()| fs::rename(&part, &f)).is_err() {
+                let _ = fs::remove_file(part);
+            }
+        }
+        Ok(Some(Self::new(all)))
+    }
+
+    /// A2. The microphone as this mode makes it. The mode must be ready.
+    pub fn of_voice(movie: &Movie, spoken: &Spoken, voice: Voice, go_on: impl Fn() -> bool) -> anyhow::Result<Option<Self>> {
+        Ok(Self::read(movie, Track::Microphone, Some((spoken, voice)), go_on)?.map(Self::new))
+    }
+
+    fn count(movie: &Movie) -> usize {
+        (movie.length() / STEP + 1) as usize
+    }
+
+    fn read(movie: &Movie, track: Track, voice: Option<(&Spoken, Voice)>, go_on: impl Fn() -> bool) -> anyhow::Result<Option<Vec<u8>>> {
+        let count = Self::count(movie);
         let mut all = vec![0; count];
         for i in 0..movie.spans.len() {
-            let Some(mut source) = Source::of(movie, i, track)? else { continue };
+            let Some(mut source) = Source::of(movie, i, track, voice)? else { continue };
             let span = &movie.spans[i];
             let first = (span.start / STEP) as usize;
             let last = ((span.start + span.length) / STEP) as usize;
@@ -41,14 +64,7 @@ impl Wave {
                 *v = source.loudest(t(n), t(n + 1))?;
             }
         }
-        if let Some(f) = saved {
-            // It is quick to make again, so trouble here does not matter.
-            let part = f.with_extension(format!("{}.part", std::process::id()));
-            if fs::write(&part, &all).and_then(|()| fs::rename(&part, &f)).is_err() {
-                let _ = fs::remove_file(part);
-            }
-        }
-        Ok(Some(Self::new(all)))
+        Ok(Some(all))
     }
 
     fn new(first: Vec<u8>) -> Self {

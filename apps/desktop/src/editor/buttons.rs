@@ -131,23 +131,28 @@ fn progress_width(p: &egui::Painter) -> f32 {
     wide(w().copying) + 12.0 + wide(&numbers().percent(1.0))
 }
 
-/// E21. How far the small copy is. Nobody has to wait for it, so it only takes a
-/// place in the row at the top.
-fn progress(ui: &mut Ui, done: f32, names: bool) {
+/// How far something is that nobody has to wait for, from 0.0 to 1.0. `named` shows
+/// what it is, too.
+pub(super) fn progress(ui: &mut Ui, done: f32, name: &str, named: bool, width: f32) -> egui::Response {
     let p = ui.painter().clone();
     let text = |t: String| p.layout_no_wrap(t, egui::FontId::proportional(11.5), colors().dim);
-    let name = text(if names { w().copying.into() } else { String::new() });
+    let shown = text(if named { name.into() } else { String::new() });
     let number = text(numbers().percent((done * 100.0).floor() / 100.0));
-    let width = if names { progress_width(&p) } else { SMALL_BAR };
     let (all, r) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
-    r.widget_info(|| egui::WidgetInfo { value: Some(f64::from(done)), ..egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, w().copying) });
-    p.galley(all.min, name, colors().dim);
+    r.widget_info(|| egui::WidgetInfo { value: Some(f64::from(done)), ..egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, name) });
+    p.galley(all.min, shown, colors().dim);
     p.galley(pos2(all.right() - number.size().x, all.top()), number, colors().dim);
     let bar = all.with_min_y(all.bottom() - 5.0);
     p.rect_filled(bar, 2.5, colors().track);
     p.rect_filled(bar.with_max_x(bar.left() + (bar.width() * done).max(5.0)), 2.5, colors().accent);
-    r.on_hover_text(w().copying_hint);
     ui.ctx().request_repaint_after(Duration::from_millis(400));
+    r
+}
+
+/// E21. How far the small copy is, in the row at the top.
+fn copy_progress(ui: &mut Ui, done: f32, names: bool) {
+    let width = if names { progress_width(ui.painter()) } else { SMALL_BAR };
+    progress(ui, done, w().copying, names, width).on_hover_text(w().copying_hint);
 }
 
 impl Editor {
@@ -238,7 +243,7 @@ impl Editor {
                         let room = if copying.is_some() { SMALL_BAR + 8.0 } else { 0.0 };
                         name(ui, &text, ui.available_width() - TWO - size - 16.0 - room, false);
                         if let Some(done) = copying {
-                            progress(ui, done, false);
+                            copy_progress(ui, done, false);
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(4.0);
@@ -266,7 +271,7 @@ impl Editor {
                     ui.label(dim(if self.changed.is_some() { w().saving } else { w().saved }));
                     if let Some(done) = copying {
                         divider(ui);
-                        progress(ui, done, true);
+                        copy_progress(ui, done, true);
                     }
                 });
             });

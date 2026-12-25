@@ -68,6 +68,7 @@ fn moved(n: &Now, was: &Range<i64>, t: i64, room: &Range<i64>) -> Range<i64> {
 pub fn sound(ui: &Ui, lane: Lane, row: Rect, n: &Now) {
     let (c, p, off) = (colors(), ui.painter(), lane.of(&n.g.rows).hidden);
     let wave = n.g.waves[usize::from(lane == Lane::Sound)].as_deref();
+    let volume = if lane == Lane::Sound { n.g.sound.system } else { n.g.sound.microphone };
     // E20. Title cards are silent.
     for (i, clip) in n.g.cuts.clips().iter().enumerate().filter(|c| !c.1.is_card()) {
         let place = n.g.cuts.place(i);
@@ -76,8 +77,10 @@ pub fn sound(ui: &Ui, lane: Lane, row: Rect, n: &Now) {
         if !r.intersects(ui.clip_rect()) {
             continue;
         }
-        // Faster than this, nothing can be understood, so it is left out.
-        let silent = off || clip.speed > 4.0;
+        // A1. As loud as in the video. Faster than this, nothing can be understood,
+        // so it is left out.
+        let loud = volume * clip.volume;
+        let silent = off || clip.speed > 4.0 || loud == 0.0;
         p.rect_filled(r, CORNERS, mix(c.panel, lane.color(), if silent { 0.05 } else { 0.13 }));
         let color = if silent { c.track } else { mix(c.panel, lane.color(), 0.75) };
         if let Some(w) = wave.filter(|_| r.width() > 8.0) {
@@ -88,7 +91,7 @@ pub fn sound(ui: &Ui, lane: Lane, row: Rect, n: &Now) {
             for i in number(seen.left())..number(seen.right()) {
                 let x = first + i as f32 * EACH;
                 let at = |x: f32| clip.start + ((n.s.t(x) - place.start) as f64 * f64::from(clip.speed)) as i64;
-                let high = height(w.loudest(at(x), at(x + EACH))) * (r.height() - 6.0);
+                let high = height((w.loudest(at(x), at(x + EACH)) * loud).min(1.0)) * (r.height() - 6.0);
                 all.add_colored_rect(Rect::from_center_size(pos2(x + 1.0, r.center().y), vec2(2.0, high.max(2.0))), color);
             }
             p.add(all);

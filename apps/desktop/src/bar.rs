@@ -164,6 +164,8 @@ pub struct Bar<'a> {
     /// The levels, or `None` when switched off.
     pub microphone: Option<f32>,
     pub system: Option<f32>,
+    /// Why the computer's sound would be missing.
+    pub silent: Option<&'a str>,
     pub camera: bool,
     /// In seconds.
     pub countdown: u32,
@@ -338,7 +340,8 @@ impl<'a> Row<'a> {
         p.rect_filled(r, 9.0, fill);
         let color = if on { colors().text } else { colors().dim };
         let c = pos2(r.left() + 18.0, r.center().y);
-        icon(p, i, c, 17.0, color);
+        // The one icon that warns.
+        icon(p, i, c, 17.0, if i == Icon::SpeakerOff { colors().yellow } else { color });
         if !on {
             let d = vec2(7.5, -7.5);
             let behind = colors().panel.lerp_to_gamma(colors().hover, over);
@@ -418,11 +421,14 @@ pub fn bar(ui: &mut Ui, whole: Rect, b: &Bar) -> Out {
     let camera = row.switch(r, Icon::Camera, w().camera, says(if b.camera { w().cam } else { w().cam_off }), b.camera, Press::Camera);
     row.more(w().choose_camera, is_open(Panel::Cameras), Panel::Cameras);
     let r = row.next(wide(widths.sound, 60.0));
-    let sound = row.sound(r, Icon::Speaker, w().sound, says(if b.system.is_some() { w().sound } else { w().sound_off }), b.system, Press::System);
+    let sound = row.sound(r, if b.silent.is_some() { Icon::SpeakerOff } else { Icon::Speaker }, w().sound, says(if b.system.is_some() { w().sound } else { w().sound_off }), b.system, Press::System);
     if b.narrow {
-        for (b, name) in [(mic, w().microphone), (camera, w().camera), (sound, w().computer_sound)] {
-            row.hint(&b, name);
+        for (b, name) in [(&mic, w().microphone), (&camera, w().camera), (&sound, w().computer_sound)] {
+            row.hint(b, name);
         }
+    }
+    if let Some(why) = b.silent {
+        row.hint(&sound, why);
     }
     row.line();
 
@@ -502,6 +508,8 @@ pub enum Now<'a> {
         paused: bool,
         microphone: Option<f32>,
         system: Option<f32>,
+        /// The computer's sound is missing.
+        silent: bool,
         camera: Option<bool>,
         /// Asks whether to delete it.
         sure: bool,
@@ -543,7 +551,7 @@ pub fn small(ui: &mut Ui, r: Rect, now: &Now) -> Out {
             let (_, color) = row.button(keep, w().keep, None, Press::Keep);
             row.ui.painter().text(keep.center(), Align2::CENTER_CENTER, w().keep, FontId::proportional(13.0), color.lerp_to_gamma(colors().text, 0.7));
         }
-        Now::Recording { seconds, paused, microphone, system, camera, .. } => {
+        Now::Recording { seconds, paused, microphone, system, silent, camera, .. } => {
             let c = pos2(row.x + 14.0, y);
             let p = row.ui.painter();
             if paused {
@@ -560,7 +568,8 @@ pub fn small(ui: &mut Ui, r: Rect, now: &Now) -> Out {
             row.line();
             for (i, level) in [(Icon::Microphone, microphone), (Icon::Speaker, system)] {
                 if let Some(l) = level {
-                    icon(row.ui.painter(), i, pos2(row.x + 12.0, y), 14.0, colors().dim);
+                    let (i, color) = if silent && i == Icon::Speaker { (Icon::SpeakerOff, colors().yellow) } else { (i, colors().dim) };
+                    icon(row.ui.painter(), i, pos2(row.x + 12.0, y), 14.0, color);
                     bars(row.ui.painter(), pos2(row.x + 34.0, y), l);
                     row.x += 50.0;
                 }

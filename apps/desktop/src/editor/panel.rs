@@ -3,8 +3,10 @@
 
 use super::behind::Behind;
 use super::camera;
+use super::hearing::Hearing;
 use super::looks::Looks;
 use super::rail::Group;
+use super::sound;
 use super::timeline::{Lane, clock};
 use crate::icons::{Icon, icon};
 use crate::settings::NewLook;
@@ -82,6 +84,10 @@ pub struct Video<'a> {
     /// Width by height of the recording.
     pub own: f32,
     pub new_look: &'a NewLook,
+    /// A2. What has become of the microphone.
+    pub hearing: &'a Hearing,
+    /// The rows that there is something for.
+    pub lanes: &'a [Lane],
 }
 
 pub struct Panel {
@@ -177,19 +183,26 @@ pub(super) fn tiles(ui: &mut Ui, count: usize, row: usize, height: f32, mut each
     }
 }
 
-/// Says that the row is hidden or locked, with a button to change that.
+/// Says that the row is hidden, muted or locked, with a button to change that.
 /// Returns whether it is locked.
-fn notices(ui: &mut Ui, lane: Lane, rows: &mut Rows) -> bool {
+pub(super) fn notices(ui: &mut Ui, lane: Lane, rows: &mut Rows) -> bool {
     let row = lane.of_mut(rows);
-    for (on, i, text, back) in [(&mut row.hidden, Icon::EyeOff, w().row_hidden, w().show), (&mut row.locked, Icon::Lock, w().row_locked, w().unlock)] {
+    let (gone, text, back) = if lane.is_sound() { (Icon::SpeakerOff, w().row_muted, w().unmute) } else { (Icon::EyeOff, w().row_hidden, w().show) };
+    for (on, i, text, back) in [(&mut row.hidden, gone, text, back), (&mut row.locked, Icon::Lock, w().row_locked, w().unlock)] {
         if *on {
-            egui::Frame::new().fill(colors().raised).corner_radius(10.0).inner_margin(10.0).show(ui, |ui| ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                icon(ui.painter(), i, r.center(), 17.0, colors().dim);
-                let room = ui.available_width() - 76.0;
-                ui.allocate_ui(vec2(room, 0.0), |ui| ui.add(egui::Label::new(dim(text(lane.name()))).wrap()));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, back).clicked() { *on = false; });
-            }));
+            egui::Frame::new().fill(colors().raised).corner_radius(10.0).inner_margin(10.0).show(ui, |ui| {
+                // The text gets what the button leaves. All three stand on one line.
+                let wide = ui.painter().layout_no_wrap(back.into(), egui::TextStyle::Button.resolve(ui.style()), colors().text).size().x + 2.0 * ui.spacing().button_padding.x;
+                let room = ui.available_width() - 18.0 - wide - 2.0 * ui.spacing().item_spacing.x;
+                let text = ui.painter().layout(text(lane.name()), FontId::proportional(12.0), colors().dim, room);
+                ui.spacing_mut().interact_size.y = text.size().y.max(32.0);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    icon(ui.painter(), i, r.center(), 17.0, colors().dim);
+                    ui.label(text);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| if button(ui, back).clicked() { *on = false; });
+                });
+            });
         }
     }
     row.locked
@@ -240,6 +253,7 @@ impl Panel {
             Group::Cursor => self.cursor(ui, edit),
             Group::Clicks => clicks(ui, edit),
             Group::Zoom => self.zoom(ui, edit),
+            Group::Sound => sound::settings(ui, edit, video.hearing, video.lanes),
             Group::Camera => {
                 let locked = notices(ui, Lane::Camera, &mut edit.rows);
                 let look = &mut edit.camera;

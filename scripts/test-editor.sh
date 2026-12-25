@@ -6,13 +6,14 @@
 # and light ones. SWAP=1 is the other way round.
 # Needs `cargo build --release --workspace` first, and xclip. Takes about five minutes.
 # scripts/test-editor.sh x11-zooms gnome-zooms runs only these parts.
+# With `taskset -c 0,1` in front, it is a slow computer: other mistakes show up.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms items notes shapes titles several design settings looks fast; do jobs+=(x11-$part gnome-$part); done
+    for part in tools camera zooms items notes shapes titles several design settings looks sound fast; do jobs+=(x11-$part gnome-$part); done
     jobs+=(x11-screen x11-small x11-notebook x11-middle x11-tall x11-large)
   fi
   for j in "${jobs[@]}"; do
@@ -118,6 +119,7 @@ put = lambda n: tuple(round(N[n][k], 3) for k in ("x", "y", "width", "height"))
 when = lambda n: (round(N[n]["start"] / 1e9, 1), round(N[n]["end"] / 1e9, 1))
 T = [i["title"] for i in e["clips"] if i.get("title")]
 F = e.get("frame") or {}
+S = e.get("sound", {})
 long = [round(i["length"] / 1e9, 1) for i in T]
 try:
     print(eval(sys.argv[2]))
@@ -138,7 +140,7 @@ for l in open(sys.argv[1]):
 P
 }
 
-if [[ $part = camera || $part = small || $part = notebook || $part = middle || $part = tall || $part = large ]]; then what=(--camera --seconds 8); else what=(--seconds 12); fi
+if [[ $part = camera || $part = small || $part = notebook || $part = middle || $part = tall || $part = large ]]; then what=(--camera --mic --seconds 8); elif [ $part = sound ]; then what=(--mic --seconds 12); else what=(--seconds 12); fi
 target/release/swoomo record --fake --system "${what[@]}" --name demo --folder "$home" >"$home/log" 2>&1
 p=$home/demo.swoomo
 open() {
@@ -649,7 +651,7 @@ key Escape Home; sleep .4; to "The camera's box" $(places picture .096 .148); sh
 saved "the small box can be dragged, and snaps to a corner" 'at(0)' "(0.0, 0.0, 0.26)"
 saved "other parts keep their place" 'at(2)' "(1.0, 1.0, 0.26)"
 a=($(area "The camera's box")); by "Corner of the camera's box" $((a[2] / 2)) $((a[3] / 2)) last; at $((a[0] + a[2] / 2)) $((a[1] + a[3] / 2)); sleep .3; shot 17-larger
-saved "a corner makes it larger, and the other one stays" '0.36 < at(0)[2] < 0.42, abs(at(0)[0]) + abs(at(0)[1]) < 0.01' "(True, True)"
+saved "a corner makes it larger, and the other one stays" '"yes" if 0.36 < at(0)[2] < 0.42 and abs(at(0)[0]) + abs(at(0)[1]) < 0.01 else at(0)' yes
 press "Camera: settings"; press Circle; saved "it can be a circle" '[i["shape"] for i in cam["parts"]]' "['circle', 'square', 'square']"
 at $(places picture .8 .5); sleep .3; shot 18-circle
 click "$(c 5)" $row; key c; click "$(c 6)" $row; key x; sleep .3; shot 19-cut
@@ -841,15 +843,81 @@ record() { # prints how the new recording looks
   for _ in $(seq 30); do new=$(ls -d "$home"/Videos/Swoomo/*.swoomo/project.json 2>/dev/null | tail -1); [ -z "$new" ] || break; sleep .1; done
   sleep .5; kill $bar 2>/dev/null; wait $bar 2>/dev/null || true; bar=
   pkill -f -- "--edit $home/Videos" || true
-  [ -n "$new" ] || { echo usual; return; }
+  # Without a file, everything is as usual.
+  [ -n "$new" ] || { echo "None None pop 0"; return; }
   python3 -c "import json; e = json.load(open('$new')); print(e['shape'], e['frame']['wall'], e['cursor_style'], len(e['clips']))"
 }
 press "Background: settings"; press "Own picture"; press "Favourite 1"; saved "its own picture again" 'F["wall"]' "{'own': '1.png'}"; sleep .5
 is "a new recording looks like it" "$(record), $(ls "$home"/Videos/Swoomo/*.swoomo/pictures)" "[1, 1] {'own': '1.png'} dark 0, 1.png"
-press "Looks: settings"; press "Look of new recordings: "; press "The usual one"; is "or as usual" "$(setting new_look), $(record)" "usual, usual"
+press "Looks: settings"; press "Look of new recordings: "; press "The usual one"; is "or as usual" "$(setting new_look), $(record)" "usual, None None pop 0"
 press "Look of new recordings: "; press "Für c"; is "or like a look" "$(setting new_look), $(record)" "{'named': 'Für c'}, [1, 1] None dark 0"
 press "Für c: more"; press "Delete look"; sleep .3; press Delete; is "which is not deleted for them only" "$(setting new_look)" last
 kill -0 $app && is "it still runs after all this" yes yes
+
+elif [ $part = sound ]; then
+# A1, A2. Somebody reads something in this recording.
+row=$(high "$video") heads=$([ $small = 1 ] && echo "Microphone: row" || echo "Mute: Microphone") cache=$home/.cache/swoomo
+clean() { places state "Voice: $1" | cut -d' ' -f1; }
+press "Sound: settings"; sleep .3; shot 140-sound
+is "a new recording gets a clean voice" "$(clean Clean)" on
+for _ in $(seq 80); do [ "$(find "$cache" -name '*.talk' | wc -l)" = 0 ] || break; sleep .1; done; sleep .5
+is "the clean voice is there, and nothing says that it is made" "$(find "$cache" -name '*.talk' | wc -l), $(count 'Taking out the noise')" "1, 0"
+saved "somebody speaks, so nothing is muted" 'row("microphone").get("hidden", False)' False
+by "Volume: Microphone" -40 0; saved "the microphone can be quieter" '0 < S["microphone"] < .95, S["system"]' "(True, 1.0)"
+key ctrl+z; saved "one pull is one step" 'S["microphone"]' 1.0
+press "Voice: Loud"; saved "loud, for phones" 'S["voice"]' loud; press "Voice: Podcast"; saved "like on the radio" 'S["voice"]' podcast; shot 141-podcast
+press "Voice: Off"; saved "or as it was recorded" 'S["voice"]' off; press "Voice: Clean"; saved "and clean again" 'S["voice"]' clean
+press "Cursor: settings"; is "another group" "$(count 'Voice: Clean')" 0
+click "$(s 5 12.02)" "$(high "$heads")"; is "a click on a sound's row shows its settings" "$(count 'Voice: Clean')" 1
+change Mute Microphone; saved "a sound can be muted" 'row("microphone")["hidden"], row("system").get("hidden", False)' "(True, False)"; shot 142-muted
+is "its settings say so" "$(count 'The row “Microphone” is muted')" 1
+press Unmute; saved "and bring it back" 'row("microphone")["hidden"]' False
+
+# A single segment, and several.
+click "$(s 6 12.02)" $row; key c; press "Segment 2 of"; by "Volume" -30 0; shot 143-segment
+saved "a segment can be quieter than the others" 'e["clips"][0]["volume"], 0 < e["clips"][1]["volume"] < .95' "(1.0, True)"
+with ctrl "Segment 1 of"; is "several can have different ones" "$(count 'Volume')" 1; by "Volume" -30 0
+saved "and get the same" '0 < e["clips"][0]["volume"] < .95, e["clips"][0]["volume"] == e["clips"][1]["volume"]' "(True, True)"
+key Escape; often 9 ctrl+z; saved "all of it can be undone" 'len(c), S["microphone"], S["voice"]' "(0, 1.0, 'clean')"
+
+# What one hears. In here, the computer's sound rises and falls again every
+# 30000 samples, so that many are always equally loud.
+loud() {
+  timeout 4 parec -d silent.monitor --rate=48000 --channels=1 --format=s16le --latency-msec=50 2>/dev/null | python3 -c '
+import array, math, sys
+a = array.array("h", sys.stdin.buffer.read(90000))[-30000:]
+print(round(math.sqrt(sum(v * v for v in a) / max(1, len(a)))))' || true
+}
+change Mute Microphone; press "Sound: settings"; by "Volume: Computer sound" -8 0; first=$(get 'S["system"]')
+key Home space; sleep .3; a=$(loud); by "Volume: Computer sound" -35 0; second=$(get 'S["system"]'); b=$(loud)
+is "a volume can be heard while it plays ($a at $first, $b at $second)" "$(python3 -c "print($a > 3000 and abs($b / $a - $second / $first) < .04)")" True
+# All of it would not fit into this recording.
+t=$(now); is "it went on playing ($t)" "$(python3 -c "print($t > 3)")" True; key Home
+change Mute "Computer sound"; sleep .2; is "and so can muting" "$(loud)" 0
+change Unmute "Computer sound"; sleep .2; is "and the end of it" "$(python3 -c "print(abs($(loud) / $b - 1) < .04)")" True
+key space; t=$(now); is "and it went on playing ($t)" "$(python3 -c "print($t > 3)")" True
+often 12 ctrl+z
+
+# X2. A GIF, from the window for exports.
+press Export; press GIF; press 480p; press 10; press "2×"; for _ in $(seq 60); do [ "$(count 'About ')" = 0 ] || break; sleep .1; done; shot 144-gif
+is "it says how large it gets" "$(count '854 × 480'), $(count 'About ')" "1, 1"
+press "Export GIF"; for _ in $(seq 400); do [ "$(count 'Open the GIF')" = 0 ] || break; sleep .1; done; shot 145-ready
+is "a GIF is saved" "$(ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,r_frame_rate,nb_read_frames -of csv=p=0 "$home/demo.gif")" "gif,854,480,10/1,120"
+is "it plays twice" "$(python3 -c "d = open('$home/demo.gif', 'rb').read(); i = d.index(b'NETSCAPE2.0'); print(int.from_bytes(d[i + 13:i + 15], 'little') + 1)")" 2
+press "Back to editing"
+
+# A2. A recording with a microphone in which nobody speaks.
+kill $app; wait $app 2>/dev/null || true
+SWOOMO_FAKE_VOICE='' target/release/swoomo record --fake --mic --system --seconds 6 --name quiet --folder "$home" >>"$home/log" 2>&1
+p=$home/quiet.swoomo; open
+for _ in $(seq 80); do [ "$(count 'Nobody speaks in this')" = 0 ] || break; sleep .1; done; shot 146-nobody
+is "nobody speaks, and Swoomo says so" "$(count 'Nobody speaks in this')" 1
+saved "the microphone is muted" 'row("microphone")["hidden"], S["heard"]' "(True, True)"
+key ctrl+z; saved "that is no step to undo" 'row("microphone")["hidden"]' True
+change Unmute Microphone; saved "who wants to hear it can bring it back" 'row("microphone")["hidden"]' False
+kill $app; wait $app 2>/dev/null || true; open; sleep 2
+saved "and then it stays" 'row("microphone")["hidden"]' False
+kill -0 $app && is "it still runs with sounds" yes yes
 
 elif [ $part = fast ]; then
 # L3. In a small window, the progress of the copy stands before this button.
@@ -953,7 +1021,7 @@ seen() { # a name for it
 }
 for size in $sizes; do
   W=${size%x*} H=${size#*x}; size $W $H
-  for g in Background Cursor Clicks Zoom Camera Looks; do press "$g: settings"; seen "all of $g can be reached"; done
+  for g in Background Cursor Clicks Zoom Camera Sound Looks; do press "$g: settings"; seen "all of $g can be reached"; done
   shot "60-$size"
   press "Zoom 2 from"; press "Stay at a spot"; seen "all of a zoom"; key Escape ctrl+z
   key shift+z Home; sleep .4; key h; seen "all of a highlight"; key b; seen "all of a blur"; press Cover; seen "all of a cover"; shot "64-$size-items"; key Escape ctrl+z ctrl+z ctrl+z ctrl+z
@@ -966,7 +1034,7 @@ for size in $sizes; do
   key Home m; press "Marker at 0:00.0"; seen "all of a marker"; with ctrl "Segment 1 of"; seen "all of several things"; key Escape ctrl+z
   crop; sleep .3; seen "all of the crop"; key Escape
   key ctrl+slash; sleep .3; shot "61-$size-keys"; key Escape
-  press Export; sleep .8; shot "62-$size-export"; key Escape
+  press Export; sleep .8; shot "62-$size-export"; press GIF; sleep .5; shot "67-$size-gif"; press "Video (MP4)"; key Escape
 done
 fi
 if grep -i "panic\|error" "$home/log"; then wrong=1; fi

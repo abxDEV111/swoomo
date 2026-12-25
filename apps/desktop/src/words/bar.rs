@@ -47,6 +47,8 @@ words! { Bar {
     hides_keys(keys: &str): format!("This bar hides. Stop with {keys}."),
     hides: "This bar hides. To stop, open Swoomo.",
     too_loud: "Too loud. Turn your microphone down in the sound settings.",
+    computer_muted: "The computer’s sound is muted, so it will be missing in the video.",
+    no_speakers: "No speakers were found, so the computer’s sound may be missing.",
     asks_window: "Your desktop asks which window when you press Record.",
     folder_gone(usual: &str): format!("Your folder for recordings is not there. They go to {usual} now."),
     not_saved(why: &str): format!("Your settings could not be saved: {why}"),

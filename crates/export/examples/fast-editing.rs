@@ -157,7 +157,7 @@ fn measure(project: &Project, cache: &Path) -> anyhow::Result<()> {
     let small = Arc::new(Small::open(&movie, Some(cache))?);
     println!("open: {:.1} ms", ms(t));
     let t = Instant::now();
-    let wave = Wave::open(&movie, &small, Track::Microphone, || true)?;
+    let wave = Wave::open(&movie, small.dir(), Track::Microphone, || true)?;
     println!("wave: {:.0} ms for a minute of sound, {}", ms(t) * 60.0 / seconds, if wave.is_some() { "made" } else { "no sound" });
     let t = Instant::now();
     small.make(|| 0, || true);

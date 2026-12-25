@@ -6,6 +6,7 @@ use super::item::{self, Items};
 use super::note;
 use super::chosen::{Chosen, Thing};
 use super::panel::{Ask, Panel, body, thing_head};
+use super::sound;
 use super::timeline::{clock, length, times};
 use super::title;
 use super::zoom::{self, Zooms};
@@ -26,10 +27,12 @@ pub struct About<'a> {
     pub upright: bool,
     /// Width and height of the whole recorded picture.
     pub shape: (f32, f32),
+    /// The recording has some.
+    pub sound: bool,
 }
 
 pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cuts: &mut Cuts, about: &About) -> Option<Ask> {
-    let (c, &About { zooms, items, written, ref note, upright, shape }) = (colors(), about);
+    let (c, &About { zooms, items, written, ref note, upright, shape, sound }) = (colors(), about);
     match chosen.only() {
         Some(Thing::Clip(i)) if i < cuts.clips().len() => {
             let (clip, (n, count)) = (cuts.clips()[i].clone(), cuts.number(i));
@@ -51,6 +54,10 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cu
                 let same = cuts.clips().iter().all(|c| c.is_card() || c.speed == now);
                 if count > 1 && ui.add_enabled_ui(!same, |ui| button(ui, w().same_for_all)).inner.clicked() {
                     (0..cuts.clips().len()).for_each(|k| cuts.set_speed(k, now));
+                }
+                if sound {
+                    ui.add_space(2.0);
+                    volume(ui, cuts, &[i]);
                 }
             });
             ask
@@ -108,7 +115,7 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cu
             });
             ask
         }
-        _ => several(ui, edit, cuts, chosen),
+        _ => several(ui, edit, cuts, chosen, sound),
     }
 }
 
@@ -139,7 +146,7 @@ fn marker(ui: &mut Ui, panel: &mut Panel, edit: &mut Edit, cuts: &Cuts, i: usize
 }
 
 /// E17. For several things at once.
-fn several(ui: &mut Ui, edit: &Edit, cuts: &mut Cuts, chosen: &Chosen) -> Option<Ask> {
+fn several(ui: &mut Ui, edit: &Edit, cuts: &mut Cuts, chosen: &Chosen, sound: bool) -> Option<Ask> {
     let only_parts = chosen.numbers(Thing::Part).len() == chosen.len();
     let bin = if only_parts { w().hide_camera_there } else { w().delete_these };
     let can = chosen.can_go(edit, cuts);
@@ -154,6 +161,9 @@ fn several(ui: &mut Ui, edit: &Edit, cuts: &mut Cuts, chosen: &Chosen) -> Option
         clips.retain(|i| !cuts.clips()[*i].is_card());
         if !clips.is_empty() {
             speed(ui, cuts, &clips);
+            if sound {
+                volume(ui, cuts, &clips);
+            }
         }
         if ui.add_enabled_ui(can, |ui| button(ui, bin)).inner.on_hover_text(w().delete_key).clicked() {
             ask = Some(Ask::Delete);
@@ -183,5 +193,18 @@ fn speed(ui: &mut Ui, cuts: &mut Cuts, which: &[usize]) {
     }
     if which.iter().any(|i| cuts.clips()[*i].speed > 4.0) {
         ui.label(dim(w().sound_off));
+    }
+}
+
+/// A1. How loud these segments are. There is at least one.
+fn volume(ui: &mut Ui, cuts: &mut Cuts, which: &[usize]) {
+    let first = cuts.clips()[which[0]].volume;
+    let same = which.iter().all(|i| cuts.clips()[*i].volume == first);
+    let mut to = first;
+    // Where all are too fast, there is nothing to hear.
+    let heard = which.iter().any(|i| cuts.clips()[*i].speed <= 4.0);
+    ui.add_enabled_ui(heard, |ui| sound::volume(ui, w().volume, &mut to, (!same).then_some(w().mixed)));
+    if to != first {
+        which.iter().for_each(|i| cuts.set_volume(*i, to));
     }
 }

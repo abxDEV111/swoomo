@@ -22,6 +22,7 @@ mod look;
 mod note;
 mod recording;
 mod rows;
+mod sound;
 mod title;
 mod zoom;
 
@@ -34,6 +35,7 @@ pub use look::{Look, Wall};
 pub use note::{Motion, Note, NoteKind, TextStyle};
 pub use recording::*;
 pub use rows::{Row, Rows};
+pub use sound::{Sound, VOLUMES, Voice};
 pub use title::Title;
 pub use zoom::ZoomPart;
 

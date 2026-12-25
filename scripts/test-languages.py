@@ -45,7 +45,7 @@ CANCEL = ["Cancel", "Abbrechen", "Annuler", "Annulla", "Отмена", "取消"]
 KEEP = ["Keep", "Behalten", "Garder", "Conserva", "Оставить", "保留"]
 PAGES = ["General", "Recording", "Editor", "Shortcuts", "Storage", "About"]
 # Names are the same everywhere, and so is what a person has written.
-SAME = r"Swoomo|Recording \d|English|Deutsch|Français|Italiano|Ctrl|Shift|Esc$|Inter|/|x264|FFmpeg|egui|wgpu|MIT|BSD|GPL|OFL|OpenH264|cosmic-text|libjpeg|Made-up camera|Your (text|title)|(Twitter|YouTube|Instagram)$"
+SAME = r"Swoomo|Recording \d|English|Deutsch|Français|Italiano|Ctrl|Shift|Esc$|Inter|/|x264|FFmpeg|egui|wgpu|MIT|BSD|GPL|OFL|OpenH264|cosmic-text|libjpeg|Made-up camera|Your (text|title)|(Twitter|YouTube|Instagram)$|^GIF$"
 
 
 class Walk:
@@ -186,9 +186,14 @@ class Editor(Walk):
         self.id = None
         # Narrower than possible, so it is as narrow as possible.
         self.set(setup_seen=True, panel_width=1 if self.height > 1000 and self.width < 1100 else None)
-        make = ["record", "--fake", "--system", "--camera", "--seconds", "8", "--name", "Recording 1", "--folder", self.home]
+        self.open("Recording 1", 8)
+
+    def open(self, name, seconds):
+        """Makes a recording and opens it."""
+        make = ["record", "--fake", "--mic", "--system", "--camera", "--seconds", str(seconds), "--name", name, "--folder", self.home]
         subprocess.run([ROOT / "target/release/swoomo", *make], check=True)
-        self.start("--edit", self.home / "Recording 1.swoomo")
+        self.id = None
+        self.start("--edit", self.home / f"{name}.swoomo")
         self.until(lambda: self.count("Segment 1 of"), 20)
         self.id = self.x("search", "--onlyvisible", "--name", "Swoomo").split()[-1]
         self.x("windowsize", self.id, self.width, self.height, "sleep", 0.8, "windowfocus", "--sync", self.id)
@@ -240,6 +245,15 @@ class Editor(Walk):
     def shapes(self):
         self.press("Shapes" if self.count("Shapes$") else "More tools")
 
+    def change(self, what, row):
+        """The buttons of a row. In a small window they are in a menu."""
+        if self.count(f"{row}: row"):
+            self.press(f"{row}: row")
+            self.press(what)
+            self.key("Escape")
+        else:
+            self.press(f"{what}: {row}")
+
     def menu(self, name):
         """A click on the recording's name opens it. A small window has one button."""
         self.press("This recording" if self.count("This recording$") else "Menu")
@@ -248,11 +262,19 @@ class Editor(Walk):
 
     def walk(self):
         self.show("start")
-        for group in ("Cursor", "Clicks", "Zoom", "Camera", "Looks", "Background"):
+        for group in ("Cursor", "Clicks", "Zoom", "Camera", "Sound", "Looks", "Background"):
             self.press(f"{group}: settings")
             if group == "Clicks":
                 self.press("Ripple")
             self.show(group.lower())
+        self.press("Sound: settings")
+        for voice in ("Off", "Podcast", "Loud"):
+            self.press(f"Voice: {voice}")
+            self.show(f"voice-{voice}")
+        self.change("Mute", "Microphone")
+        self.show("muted")
+        self.undo(4)
+        self.press("Background: settings")
         for page in ("Wallpapers", "Own picture"):
             self.press(page)
             self.show(page)
@@ -386,6 +408,7 @@ class Editor(Walk):
         self.menu("Delete this recording")
         self.show("delete")
         self.key("Escape")
+        self.change("Mute", "Computer sound")
         self.press("Export", 1.5)
         self.show("export")
         for choice in ("720p", "24", "Small file"):
@@ -393,6 +416,25 @@ class Editor(Walk):
         self.press("Export MP4")
         self.until(lambda: self.count("Play the video"), 120)
         self.show("exported")
+        self.press("Back to editing")
+        self.press("Export")
+        self.press("GIF", 1.5)
+        self.show("export-gif")
+        for choice in ("480p", "10"):
+            self.press(choice)
+        self.press("Export GIF")
+        self.until(lambda: self.count("Open the GIF"), 120)
+        self.show("exported-gif")
+        self.stop()
+        # A microphone in which nobody speaks.
+        os.environ["SWOOMO_FAKE_VOICE"] = ""
+        self.open("Recording 2", 4)
+        self.until(lambda: self.count("Nobody speaks"))
+        # It stays in the language that it came in.
+        self.press("Close this message")
+        self.press("Sound: settings")
+        self.press("Unmute")
+        self.show("no-voice")
 
 
 class Bar(Walk):
@@ -449,6 +491,9 @@ class Bar(Walk):
             self.show(list)
             if list != "Settings":
                 self.key("Escape")
+        # Muted speakers are said there, and above the bar.
+        mute = lambda to: subprocess.run(["pactl", "set-sink-mute", "silent", to], check=True)
+        mute("1")
         for page in PAGES[1:]:
             self.press(page)
             self.show(f"settings-{page}")
@@ -456,6 +501,10 @@ class Bar(Walk):
         self.press("Language: ")
         self.show("languages")
         self.key("Escape", "Escape")
+        self.x("mousemove", *self.spot("Sound"))
+        self.until(lambda: self.count("The computer’s sound is muted"))
+        self.show("muted")
+        mute("0")
         self.press("Mic")
         self.press("Sound")
         self.show("without-sound")

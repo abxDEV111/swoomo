@@ -12,7 +12,7 @@ if [ "${1:-}" != --inside ]; then
   [ $# -gt 0 ] || set -- centos:7 ubuntu:16.04 ubuntu:18.04 debian:10
   jobs=()
   for image in "$@"; do
-    docker run --rm --cpus 3 -m 3g --shm-size 512m -v "$PWD/target/package:/package:ro" -v "$PWD/scripts/old-systems.sh:/run.sh:ro" \
+    docker run --rm --cpus 3 -m 3g --shm-size 512m -v "$PWD/target/package:/package:ro" -v "$PWD/scripts/old-systems.sh:/run.sh:ro" -v "$PWD/crates/voice/tests/voice.wav:/voice.wav:ro" \
       -v "$out:/out" -e OWNER="$(id -u):$(id -g)" "$image" bash /run.sh --inside & jobs+=($!)
   done
   failed=0
@@ -24,7 +24,12 @@ if [ "${1:-}" != --inside ]; then
     .deps/sw/bin/ffmpeg -v error -y -ss 2 -i "${f%.mp4}-editor.mp4" -frames:v 1 "$out/$name-editor.png"
     streams=$(.deps/sw/bin/ffprobe -v error -show_entries stream=codec_name,width,height,duration -of csv=p=0 "$f" | tr '\n' ' ')
     volume=$(ffmpeg -hide_banner -i "$f" -af volumedetect -vn -f null - 2>&1 | sed -n 's/.*mean_volume: //p')
-    echo "PASS  $name: $streams sound $volume"
+    # A2, X2. A cleaned voice is about -16 LUFS loud. The GIF lasts 5 s.
+    loud=$(ffmpeg -hide_banner -i "${f%.mp4}-voice.mp4" -af ebur128 -vn -f null - 2>&1 | awk '$1 == "I:" { v = $2 } END { print v }')
+    gif=$(ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames -of csv=p=0 "${f%.mp4}.gif" || true)
+    result=PASS
+    awk -v l="${loud:-0}" 'BEGIN { exit !(l > -17.5 && l < -14.5) }' && [[ $gif =~ ^gif,854,480,(49|50|51)$ ]] || result=FAIL failed=1
+    echo "$result  $name: $streams sound $volume, voice $loud LUFS, $gif"
   done
   exit $failed
 fi
@@ -80,6 +85,10 @@ swoomo export "$HOME/Videos/Swoomo/$name.swoomo" "/out/$name.mp4" --force >/tmp/
 said=$(grep -c 'font "Font of Nobody" is not on this computer\|no font on this computer has all letters of "你好"' /tmp/e.log)
 [ "$said" = 2 ] && [ "$(grep -c 'on this computer' /tmp/e.log)" = 2 ] || fail "saying what is missing for the texts" /tmp/e.log
 echo "texts: a missing font and missing letters are named" | say
+# A2, X2. Somebody reads something: without its noise, and as a GIF.
+{ SWOOMO_FAKE_VOICE=/voice.wav swoomo record --fake --mic --name voice --seconds 5 \
+  && swoomo export "$HOME/Videos/Swoomo/voice.swoomo" "/out/$name-voice.mp4" --size 720 --fps 30 --force \
+  && swoomo export "$HOME/Videos/Swoomo/voice.swoomo" "/out/$name.gif" --size 480 --fps 10 --force; } >/tmp/v.log 2>&1 || fail "a clean voice and a GIF" /tmp/v.log
 # The editor, filmed by the recorder.
 SWOOMO_STATS=play app --edit "$HOME/Videos/Swoomo/$name.swoomo" >/tmp/ed.log 2>&1 & sleep 3
 swoomo record --name editor --seconds 4 >/tmp/r2.log 2>&1 || fail "recording the editor" /tmp/r2.log

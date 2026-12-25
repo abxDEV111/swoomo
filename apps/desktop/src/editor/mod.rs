@@ -7,6 +7,7 @@ mod camera;
 mod chosen;
 mod crop;
 mod export;
+mod hearing;
 mod history;
 mod item;
 mod keys;
@@ -19,6 +20,7 @@ mod play;
 mod preview;
 mod rail;
 mod sizes;
+mod sound;
 mod thing;
 mod thumbs;
 mod timeline;
@@ -38,6 +40,7 @@ use chosen::Thing;
 use crop::{Cropping, Done};
 use eframe::egui::{self, Color32, CursorIcon, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2};
 use export::Export;
+use hearing::Hearing;
 use history::History;
 use item::{Items, New};
 pub use keys::key_table;
@@ -51,8 +54,8 @@ use rail::{Go, Group};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_export::{Held, Movie, title_whole};
-use swoomo_project::{CameraLook, ClickEffect, Clip, Crop, Cuts, Edit, Effect, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Title, Track as Sound, View, Wall, ZoomPart};
+use swoomo_export::{Held, Movie, Sounds, Wave, title_whole};
+use swoomo_project::{CameraLook, ClickEffect, Clip, Crop, Cuts, Edit, Effect, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Sound, Title, Track as Heard, View, Wall, ZoomPart};
 use swoomo_render::Area;
 use timeline::{Act, Given, Lane, Timeline, Track};
 use zoom::Zooms;
@@ -103,6 +106,8 @@ struct Open {
     panel: Panel,
     /// `edit.clips`, ready to use.
     cuts: Arc<Cuts>,
+    /// A1, A2. The microphone without its noise.
+    hearing: Hearing,
     background: Background,
     /// E21. It makes the small copy, and the preview uses it.
     copy: bool,
@@ -114,6 +119,28 @@ impl Open {
     /// The white line's moment in the recording.
     fn at(&self) -> i64 {
         self.cuts.recording(self.transport.now().min(self.cuts.length() - 1))
+    }
+
+    /// A1, A2. How it sounds now. A voice that is not ready yet sounds as it was
+    /// recorded.
+    fn sounds(&self, edit: &Edit) -> Sounds {
+        Sounds::new(edit, &self.cuts, self.hearing.ready(edit.sound.voice))
+    }
+
+    fn play(&self, t: i64, edit: &Edit) {
+        self.hearing.look();
+        self.transport.play(t, &self.cuts, self.sounds(edit));
+    }
+
+    /// Shows this moment, and goes on playing if it did.
+    fn go_to(&self, t: i64, edit: &Edit) {
+        if self.transport.playing() { self.play(t, edit) } else { self.transport.stop(t) }
+    }
+
+    /// E6. The waves of the microphone and of the computer's sound.
+    fn waves(&self, edit: &Edit) -> [Option<Arc<Wave>>; 2] {
+        let [microphone, system] = self.background.waves();
+        [self.hearing.wave(edit.sound.voice).or(microphone), system]
     }
 }
 
@@ -226,14 +253,15 @@ impl Stats {
     }
 }
 
-/// The settings as the preview needs them. Markers, locks and sounds change no
-/// picture, and to crop or to choose the spot of a zoom, one has to see
+/// The settings as the preview needs them. Markers, locks and all about sounds
+/// change no picture, and to crop or to choose the spot of a zoom, one has to see
 /// everything. L3: also what a video of another shape leaves out.
 fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
     let hidden = |r: Row| Row { hidden: r.hidden, locked: false };
     let rows = Rows { zoom: hidden(e.rows.zoom), camera: hidden(e.rows.camera), items: hidden(e.rows.items), notes: hidden(e.rows.notes), ..Rows::default() };
     let shape = e.shape.filter(|_| !(cropping || aiming && e.fill));
-    let e = Edit { rows, shape, markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
+    let clips = e.clips.iter().map(|c| Clip { volume: 1.0, ..c.clone() }).collect();
+    let e = Edit { rows, shape, clips, sound: Sound::default(), markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
     if !cropping {
         return e;
     }
@@ -350,14 +378,14 @@ impl Editor {
         }
         let now = o.transport.now();
         // At the end: from the start.
-        o.transport.play(if now >= o.cuts.length() - 50_000_000 { 0 } else { now }, &o.cuts, self.edit.rows);
+        o.play(if now >= o.cuts.length() - 50_000_000 { 0 } else { now }, &self.edit);
     }
 
     /// Shows another moment, and goes on playing if it did.
     fn jump(&self, t: i64) {
-        let Some(o) = &self.open else { return };
-        let t = t.clamp(0, o.cuts.length());
-        if o.transport.playing() { o.transport.play(t, &o.cuts, self.edit.rows) } else { o.transport.stop(t) }
+        if let Some(o) = &self.open {
+            o.go_to(t.clamp(0, o.cuts.length()), &self.edit);
+        }
     }
 
     /// Uses other cuts. The same moment stays on the screen.
@@ -369,11 +397,27 @@ impl Editor {
         }
         let (at, same) = (cuts.follow(&o.cuts, o.transport.now()), cuts.same_times(&o.cuts));
         o.cuts = Arc::new(cuts);
-        // E20. Another look of a title card must not interrupt the sound.
-        if same {
-            return;
+        // A1, E20. Another look of a title card must not interrupt the sound, and
+        // neither must another volume.
+        if !same {
+            o.go_to(at, &self.edit);
         }
-        if o.transport.playing() { o.transport.play(at, &o.cuts, self.edit.rows) } else { o.transport.stop(at) }
+    }
+
+    /// A1. If nobody speaks in a new recording, its microphone gets muted, but only
+    /// once. Nobody can undo that by mistake, because it is as if the recording
+    /// had begun like this.
+    fn follow_voice(&mut self) {
+        let Some(speaks) = self.open.as_ref().and_then(|o| o.hearing.speaks()).filter(|_| !self.edit.sound.heard) else { return };
+        let change = |e: &mut Edit| {
+            e.sound.heard = true;
+            e.rows.microphone.hidden |= !speaks;
+        };
+        change(&mut self.edit);
+        self.history.always(change);
+        if !speaks {
+            self.message = Some(Message::note(w().nobody_speaks));
+        }
     }
 
     /// E20. Shows all of this title card, after a change. Not while it plays.
@@ -557,9 +601,9 @@ impl Editor {
         self.items().place(i).filter(|r| r.start <= now && now <= r.end).map(|_| i)
     }
 
-    /// U1. Names of the rows that would be in the video if they were not
-    /// hidden.
-    fn left_out(&mut self) -> Vec<String> {
+    /// U1. Names of the rows that would be in the video if they were not hidden,
+    /// and of those that are muted.
+    fn left_out(&mut self) -> [Vec<String>; 2] {
         let (zooms, items, notes) = (!self.zooms().shown.is_empty(), !self.items().shown.is_empty(), !self.written().shown.is_empty());
         let e = &self.edit;
         let there = |l: &Lane| match l {
@@ -569,7 +613,8 @@ impl Editor {
             Lane::Camera => e.camera.parts.iter().any(|p| p.view != View::Screen),
             _ => true,
         };
-        self.lanes.iter().filter(|l| l.of(&e.rows).hidden && there(l)).map(|l| l.name().into()).collect()
+        let (muted, hidden): (Vec<&Lane>, _) = self.lanes.iter().filter(|l| l.of(&e.rows).hidden && there(l)).partition(|l| l.is_sound());
+        [hidden, muted].map(|all| all.into_iter().map(|l| l.name().into()).collect())
     }
 
     fn canvas(&mut self, ui: &mut Ui, frame: &eframe::Frame, tiny: bool) {
@@ -593,22 +638,33 @@ impl Editor {
 
         let copy = lock(&self.settings).small_copy;
         let o = self.open.get_or_insert_with(|| {
-            let transport = Transport::new(movie.clone());
-            let cuts = Arc::new(movie.cuts(&self.edit));
-            // Plays by itself in tests without a keyboard.
-            if std::env::var_os("SWOOMO_STATS").is_some_and(|v| v == "play") { transport.play(0, &cuts, self.edit.rows) } else { transport.stop(0) }
-            self.lanes = timeline::lanes(!self.edit.notes.is_empty(), !self.edit.items.is_empty(), movie.has_camera(), movie.has_sound(Sound::Microphone), movie.has_sound(Sound::System));
+            self.lanes = timeline::lanes(!self.edit.notes.is_empty(), !self.edit.items.is_empty(), movie.has_camera(), movie.has_sound(Heard::Microphone), movie.has_sound(Heard::System));
             let background = Background::start(movie.clone(), copy, ui.ctx().clone());
             // E18. Looking for all fonts takes a moment.
             let notes = movie.notes().clone();
             std::thread::spawn(move || notes.prepare());
-            Open { transport, panel: Panel::new(ui.ctx(), &movie, &self.edit, self.project.pictures()), cuts, movie: movie.clone(), background, copy, little: None }
+            let o = Open {
+                transport: Transport::new(movie.clone()),
+                panel: Panel::new(ui.ctx(), &movie, &self.edit, self.project.pictures()),
+                cuts: Arc::new(movie.cuts(&self.edit)),
+                hearing: Hearing::start(movie.clone(), ui.ctx().clone()),
+                movie: movie.clone(),
+                background,
+                copy,
+                little: None,
+            };
+            // Plays by itself in tests without a keyboard.
+            if std::env::var_os("SWOOMO_STATS").is_some_and(|v| v == "play") {
+                o.play(0, &self.edit);
+            }
+            o
         });
         // Switched on or off in the settings.
         if o.copy != copy {
             (o.background, o.copy, o.little) = (Background::start(movie.clone(), copy, ui.ctx().clone()), copy, None);
         }
         o.background.tell(o.at(), o.transport.playing() || self.export.is_working());
+        o.hearing.tell(&self.edit);
         if o.little.is_none()
             && let Some(small) = o.background.small()
         {
@@ -725,19 +781,22 @@ impl Editor {
         let (cuts, now, frozen) = (o.cuts.clone(), o.transport.now(), self.cropping.is_some());
         let filmed = movie.filmed(i64::from(self.edit.camera.delay) * 1_000_000);
         let camera = movie.has_camera().then_some(Track { parts: &self.edit.camera.parts, filmed: &filmed });
-        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, items: &items, kinds: &self.edit.items, written: &written, notes: &self.edit.notes, clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.background.waves(), small: !fit.names, frozen };
+        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, items: &items, kinds: &self.edit.items, written: &written, notes: &self.edit.notes, clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.waves(&self.edit), sound: self.edit.sound, small: !fit.names, frozen };
         let act = ui.scope_builder(egui::UiBuilder::new().max_rect(all.with_min_y(tools.bottom() + 1.0)), |ui| self.timeline.show(ui, &given)).inner;
         if let Some(l) = &o.little {
             l.finish(self.edit.crop);
+        }
+        if let Some(Act::Sound(_)) = act {
+            self.group = Group::Sound;
         }
         match act {
             Some(Act::To(t, true)) => {
                 self.resume |= o.transport.playing();
                 o.transport.stop(t);
             }
-            Some(Act::To(t, false)) => {
+            Some(Act::To(t, false) | Act::Sound(t)) => {
                 if std::mem::take(&mut self.resume) || o.transport.playing() {
-                    o.transport.play(t.clamp(0, cuts.length()), &o.cuts, self.edit.rows);
+                    o.play(t.clamp(0, cuts.length()), &self.edit);
                 } else {
                     o.transport.stop(t);
                 }
@@ -835,14 +894,14 @@ impl Editor {
         let upright = width < height;
         if self.timeline.chosen.is_empty() {
             let (w, h) = o.movie.shape(self.edit.crop);
-            let video = Video { cuts: &o.cuts, part, upright, own: w / h, new_look: &new_look };
+            let video = Video { cuts: &o.cuts, part, upright, own: w / h, new_look: &new_look, hearing: &o.hearing, lanes: &self.lanes };
             if let Some(ask) = o.panel.group(ui, self.group, &mut self.edit, &video) {
                 self.answer(ui.ctx(), ask);
             }
             return;
         }
         let (mut cuts, parts) = ((*o.cuts).clone(), self.edit.camera.parts.len());
-        let about = thing::About { zooms: &zooms, items: &items, written: &written, note: note::About { notes: o.movie.notes(), held: self.held.as_ref(), drawing: self.pen.is_some() }, upright, shape: o.movie.shape(None) };
+        let about = thing::About { zooms: &zooms, items: &items, written: &written, note: note::About { notes: o.movie.notes(), held: self.held.as_ref(), drawing: self.pen.is_some() }, upright, shape: o.movie.shape(None), sound: self.lanes.iter().any(|l| l.is_sound()) };
         let ask = thing::show(ui, &mut o.panel, &self.timeline.chosen, &mut self.edit, &mut cuts, &about);
         // The numbers are others now.
         if self.edit.camera.parts.len() != parts {
@@ -1111,6 +1170,7 @@ impl eframe::App for Editor {
         let ctx = ui.ctx().clone();
         let before = self.edit.clone();
         self.fit_screen(&ctx);
+        self.follow_voice();
         self.keys(&ctx);
         self.follow_items();
         let size = ui.max_rect().size();
@@ -1131,11 +1191,10 @@ impl eframe::App for Editor {
         }
         let still = self.cropping.is_some();
         let lit = (self.timeline.chosen.is_empty() && !still).then_some(self.group);
-        let has_camera = self.lanes.contains(&Lane::Camera);
         // The crop tool shows the plain recording, so no other setting would.
         // Its line is drawn inside, because egui would take the place for it from
         // the icons.
-        let go = egui::Panel::right("rail").exact_size(rail::WIDTH).resizable(false).show_separator_line(false).frame(part(0)).show(ui, |ui| ui.add_enabled_ui(!still, |ui| rail::show(ui, has_camera, lit)).inner).inner;
+        let go = egui::Panel::right("rail").exact_size(rail::WIDTH).resizable(false).show_separator_line(false).frame(part(0)).show(ui, |ui| ui.add_enabled_ui(!still, |ui| rail::show(ui, &self.lanes, lit)).inner).inner;
         egui::Panel::right("side").exact_size(width).resizable(false).frame(part(0)).show(ui, |ui| self.side(ui));
         match go {
             Some(Go::Group(g)) => {
@@ -1147,6 +1206,10 @@ impl eframe::App for Editor {
             None => {}
         }
 
+        if self.edit.rows.microphone.hidden != before.rows.microphone.hidden {
+            // A1. Whoever says so knows better than `follow_voice`.
+            self.edit.sound.heard = true;
+        }
         if self.edit != before {
             self.changed = Some(Instant::now());
             ctx.request_repaint_after(SAVE);
@@ -1168,12 +1231,9 @@ impl eframe::App for Editor {
             self.look = Arc::new(look);
         }
         self.history.note(&self.edit, busy);
-        // U1. A sound that is muted while it plays stops at once.
-        let sounds = |r: &Rows| (r.microphone.hidden, r.system.hidden);
-        if sounds(&self.edit.rows) != sounds(&before.rows)
-            && let Some(o) = self.open.as_ref().filter(|o| o.transport.playing())
-        {
-            self.jump(o.transport.now());
+        // A1, A2, U1. All changes to the sound can be heard at once.
+        if let Some(o) = self.open.as_ref().filter(|o| o.transport.playing()) {
+            o.transport.hear(o.sounds(&self.edit));
         }
 
         let picture = egui::CentralPanel::default().frame(egui::Frame::new().fill(colors().ground)).show(ui, |ui| {
@@ -1183,9 +1243,9 @@ impl eframe::App for Editor {
         }).inner;
         self.borders(ui, picture, [least, most]);
         if self.export.is_open() {
-            let hidden = self.left_out();
+            let [hidden, muted] = self.left_out();
             if let Some(o) = &self.open {
-                self.export.show(&ctx, &self.project, &o.movie, &self.edit, &hidden);
+                self.export.show(&ctx, &self.project, &o.movie, &self.edit, [&hidden, &muted]);
             }
         }
         self.follow_own(&ctx);

@@ -21,7 +21,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
 use swoomo_export::Wave;
-use swoomo_project::{CameraPart, Cuts, Item, Marker, Note, Row, Rows, ZoomPart};
+use swoomo_project::{CameraPart, Cuts, Item, Marker, Note, Row, Rows, Sound, ZoomPart};
 
 const RULER: f32 = 26.0;
 /// A row with bars, or one line of it.
@@ -92,7 +92,7 @@ impl Lane {
         }
     }
 
-    fn is_sound(self) -> bool {
+    pub fn is_sound(self) -> bool {
         matches!(self, Self::Microphone | Self::Sound)
     }
 
@@ -157,6 +157,8 @@ pub fn heights(lanes: &[Lane], lines: Lines, small: bool) -> [f32; 3] {
 pub enum Act {
     /// Show this moment. The flag is set while the mouse is still down.
     To(i64, bool),
+    /// A1. A sound was clicked: show this moment, and the settings for sounds.
+    Sound(i64),
     /// Move an end of a segment to this moment of the recording.
     Edge { clip: usize, start: bool, to: i64 },
     BringBack(usize),
@@ -218,6 +220,8 @@ pub struct Given<'a> {
     pub shape: (f32, f32),
     /// Of the microphone and the computer's sound, once they are made.
     pub waves: [Option<Arc<Wave>>; 2],
+    /// A1. How loud both are.
+    pub sound: Sound,
     /// Heads without names, and lower rows.
     pub small: bool,
     /// Only the white line can be moved.
@@ -568,10 +572,14 @@ impl Timeline {
             }
             band = Some(box_.intersect(field));
         } else if let Some(at) = back.interact_pointer_pos().filter(|_| back.dragged() || back.clicked() && !more) {
+            let t = n.moment(at);
+            act = Some(Act::To(t, back.dragged()));
             if back.clicked() {
                 self.chosen.clear();
+                if placed.iter().any(|(l, r)| l.is_sound() && r.contains(at)) {
+                    act = Some(Act::Sound(t));
+                }
             }
-            act = Some(Act::To(n.moment(at), back.dragged()));
         }
         if back.drag_stopped() && self.band.is_none() {
             // The last movement can come together with letting go.

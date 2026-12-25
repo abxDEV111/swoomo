@@ -1,13 +1,14 @@
 //! Plays the recording's sound, and tells which moment is heard. The preview
-//! follows that clock, so sound and picture stay together.
+//! follows that clock, so sound and picture stay together. While it plays, one
+//! can change how it sounds, and it goes on without a break.
 
 use crate::engine::lock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use swoomo_audio::{Audio, Playing, RATE, now_ns};
-use swoomo_export::{Mixer, Movie};
-use swoomo_project::{Cuts, Rows};
+use swoomo_export::{Mixer, Movie, Sounds, Switch};
+use swoomo_project::Cuts;
 
 /// Speakers that sleep need a moment. After this, the picture goes on alone.
 const WAIT: i64 = 2_000_000_000;
@@ -33,13 +34,17 @@ impl Clock {
 }
 
 enum Order {
-    Play(u64, i64, Arc<Cuts>, Rows),
+    Play(u64, i64, Arc<Cuts>, Sounds),
+    /// Other sounds, from where it is now.
+    Change(Sounds),
     Stop,
 }
 
 pub struct Transport {
     clock: Arc<Mutex<Clock>>,
     send: Sender<Order>,
+    /// What is heard since the last start.
+    sounds: Mutex<Option<Sounds>>,
 }
 
 impl Transport {
@@ -48,7 +53,7 @@ impl Transport {
         let (send, inbox) = channel();
         let c = clock.clone();
         let _ = std::thread::Builder::new().name("sound".into()).spawn(move || run(&movie, &c, &inbox));
-        Self { clock, send }
+        Self { clock, send, sounds: Mutex::default() }
     }
 
     /// The moment to show, in nanoseconds of the video.
@@ -60,11 +65,22 @@ impl Transport {
         lock(&self.clock).playing
     }
 
-    /// `cuts` and `rows` say what is heard. Times are those of the video.
-    pub fn play(&self, from: i64, cuts: &Arc<Cuts>, rows: Rows) {
+    /// `cuts` and `sounds` say what is heard. Times are those of the video.
+    pub fn play(&self, from: i64, cuts: &Arc<Cuts>, sounds: Sounds) {
+        *lock(&self.sounds) = Some(sounds.clone());
         let mut c = lock(&self.clock);
         *c = Clock { number: c.number + 1, playing: true, at: from, since: None };
-        let _ = self.send.send(Order::Play(c.number, from, cuts.clone(), rows));
+        let _ = self.send.send(Order::Play(c.number, from, cuts.clone(), sounds));
+    }
+
+    /// A1, A2. The same video sounds like this from now on. The cuts must still be
+    /// the same.
+    pub fn hear(&self, sounds: Sounds) {
+        let mut now = lock(&self.sounds);
+        if now.as_ref().is_none_or(|n| !n.follow(&sounds)) {
+            let _ = self.send.send(Order::Change(sounds.clone()));
+            *now = Some(sounds);
+        }
     }
 
     pub fn pause(&self) {
@@ -82,8 +98,18 @@ impl Transport {
     }
 }
 
-fn start(movie: &Movie, audio: &mut Option<Audio>, cuts: &Cuts, rows: &Rows, from: i64) -> anyhow::Result<Option<Playing>> {
-    let Some(mut mixer) = Mixer::open(movie, cuts, rows, from)? else { return Ok(None) };
+/// What is being played.
+struct Now {
+    /// The number of its start, and when that was.
+    number: u64,
+    begun: i64,
+    playing: Playing,
+    switch: Switch,
+}
+
+fn start(movie: &Movie, audio: &mut Option<Audio>, cuts: &Cuts, sounds: &Sounds, from: i64) -> anyhow::Result<Option<(Playing, Switch)>> {
+    let Some(mut mixer) = Mixer::open(movie, cuts, sounds, from)? else { return Ok(None) };
+    let switch = mixer.switch();
     let a = match audio.take() {
         Some(a) => a,
         None => Audio::connect()?,
@@ -91,38 +117,60 @@ fn start(movie: &Movie, audio: &mut Option<Audio>, cuts: &Cuts, rows: &Rows, fro
     // Kept only if it works: the sound server may have been restarted.
     let p = a.play(move |out| mixer.read(out).unwrap_or(0))?;
     *audio = Some(a);
-    Ok(Some(p))
+    Ok(Some((p, switch)))
 }
 
 fn run(movie: &Movie, clock: &Mutex<Clock>, inbox: &Receiver<Order>) {
     let mut audio = None;
-    let mut now: Option<(u64, i64, Playing)> = None;
+    let mut cuts = Arc::new(Cuts::new(&[], 0));
+    let mut now: Option<Now> = None;
+    let mut begin = |number: u64, from: i64, cuts: &Cuts, sounds: &Sounds| {
+        let begun = now_ns();
+        let sound = start(movie, &mut audio, cuts, sounds, from).or_else(|_| start(movie, &mut audio, cuts, sounds, from));
+        let now = sound.ok().flatten().map(|(playing, switch)| Now { number, begun, playing, switch });
+        if now.is_none() {
+            follow(clock, number, now_ns());
+        }
+        now
+    };
     loop {
         let order = match &now {
             None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some((n, ..)) => {
-                let waiting = lock(clock).since.is_none() && lock(clock).number == *n;
+            Some(n) => {
+                let waiting = lock(clock).since.is_none() && lock(clock).number == n.number;
                 inbox.recv_timeout(Duration::from_millis(if waiting { 10 } else { 300 }))
             }
         };
         match order {
-            Ok(Order::Play(n, from, cuts, rows)) => {
+            Ok(Order::Play(number, from, c, sounds)) => {
                 drop(now.take());
-                let begun = now_ns();
-                let sound = start(movie, &mut audio, &cuts, &rows, from).or_else(|_| start(movie, &mut audio, &cuts, &rows, from));
-                now = sound.ok().flatten().map(|p| (n, begun, p));
-                if now.is_none() {
-                    follow(clock, n, now_ns());
-                }
+                cuts = c;
+                now = begin(number, from, &cuts, &sounds);
             }
+            Ok(Order::Change(sounds)) => match &now {
+                // If that fails, one hears what one heard before.
+                Some(n) => drop(n.switch.to(movie, &sounds)),
+                // Until now there was nothing to hear, so nothing plays yet.
+                None => {
+                    let (number, from) = {
+                        let mut c = lock(clock);
+                        if !c.playing {
+                            continue;
+                        }
+                        (c.at, c.since) = (c.now(), None);
+                        (c.number, c.at)
+                    };
+                    now = begin(number, from, &cuts, &sounds);
+                }
+            },
             Ok(Order::Stop) => now = None,
             Err(RecvTimeoutError::Timeout) => {
-                let Some((n, begun, p)) = &now else { continue };
-                match p.clock() {
-                    Ok(Some(r)) => follow(clock, *n, r.t - (r.sample as i128 * 1_000_000_000 / i128::from(RATE)) as i64),
-                    _ if now_ns() - begun > WAIT => {
+                let Some(n) = &now else { continue };
+                match n.playing.clock() {
+                    Ok(Some(r)) => follow(clock, n.number, r.t - (r.sample as i128 * 1_000_000_000 / i128::from(RATE)) as i64),
+                    _ if now_ns() - n.begun > WAIT => {
                         let mut c = lock(clock);
-                        if c.number == *n && c.since.is_none() {
+                        if c.number == n.number && c.since.is_none() {
                             c.since = Some(now_ns());
                         }
                     }

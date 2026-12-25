@@ -1,0 +1,51 @@
+//! A1, A2. The group for sounds: how loud they are, and what happens to the
+//! microphone. `hearing.rs` does the work.
+
+use super::buttons::progress;
+use super::hearing::Hearing;
+use super::panel::notices;
+use super::timeline::Lane;
+use crate::theme::{PERCENT, Unit, colors, dim, heading, segments_called, slider_called};
+use crate::words::editor as w;
+use eframe::egui::{self, RichText, Ui};
+use swoomo_project::{Edit, VOLUMES, Voice};
+
+/// `name` is what a screen reader says.
+pub(super) fn volume(ui: &mut Ui, name: &str, value: &mut f32, mixed: Option<&str>) {
+    slider_called(ui, w().volume, name, value, VOLUMES, Unit { zero: Some(w().off), ..PERCENT }, mixed);
+}
+
+/// `lanes` are the rows of the timeline.
+pub(super) fn settings(ui: &mut Ui, edit: &mut Edit, hearing: &Hearing, lanes: &[Lane]) {
+    if lanes.contains(&Lane::Microphone) {
+        heading(ui, Lane::Microphone.name());
+        let locked = notices(ui, Lane::Microphone, &mut edit.rows);
+        ui.add_enabled_ui(!locked, |ui| {
+            volume(ui, &(w().for_row)(w().volume, Lane::Microphone.name()), &mut edit.sound.microphone, None);
+            ui.add_space(2.0);
+            ui.label(w().voice);
+            let all = [(Voice::Off, w().voice_off), (Voice::Clean, w().voice_clean), (Voice::Podcast, w().voice_podcast), (Voice::Loud, w().voice_loud)];
+            segments_called(ui, &mut edit.sound.voice, &all, |v| (w().for_row)(w().voice, v));
+        });
+        let about = match edit.sound.voice {
+            Voice::Off => w().voice_off_hint,
+            _ if hearing.speaks() == Some(false) => w().no_voice,
+            Voice::Clean => w().voice_clean_hint,
+            Voice::Podcast => w().voice_podcast_hint,
+            Voice::Loud => w().voice_loud_hint,
+        };
+        ui.label(dim(about));
+        if let Some(why) = hearing.error() {
+            ui.add(egui::Label::new(RichText::new((w().voice_failed)(&why)).color(colors().red)).wrap());
+        } else if let Some(part) = hearing.progress() {
+            progress(ui, part, w().cleaning, true, ui.available_width());
+            ui.label(dim(w().cleaning_hint));
+        }
+    }
+    if lanes.contains(&Lane::Sound) {
+        ui.add_space(4.0);
+        heading(ui, Lane::Sound.name());
+        let locked = notices(ui, Lane::Sound, &mut edit.rows);
+        ui.add_enabled_ui(!locked, |ui| volume(ui, &(w().for_row)(w().volume, Lane::Sound.name()), &mut edit.sound.system, None));
+    }
+}

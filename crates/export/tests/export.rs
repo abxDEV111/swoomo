@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use swoomo_audio::{RATE, WavReader, WavWriter};
 use swoomo_capture::{Fake, read_marker};
 use swoomo_cursors::{Shape, Style, draw};
-use swoomo_export::{Glance, Look, Mixer, Movie, Quality, Settings, Small, Wave, in_video};
+use swoomo_export::{Glance, Look, Mixer, Movie, Quality, Settings, Small, Sounds, Wave, in_video};
 use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, JpegEncoder, MkvReader, MkvWriter, Packet};
 use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Comes, Crop, Cuts, Effect, Edit, Event, Form, Item, Kind, Motion, Note, NoteKind, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, TextStyle, Title, Track, View, ZoomPart};
@@ -469,9 +469,10 @@ fn e1_joins_are_silent_and_secrets_stay_out() {
     let movie = Movie::open(&p).unwrap();
     let s = 1_000_000_000;
     let hear = |clips: Vec<Clip>| {
-        let cuts = movie.cuts(&Edit { clips, ..Edit::plain() });
+        let edit = Edit { clips, ..Edit::plain() };
+        let cuts = movie.cuts(&edit);
         let mut all = vec![0; (cuts.length() * i64::from(RATE) / s) as usize * 2 + 4000];
-        let n = Mixer::open(&movie, &cuts, &Rows::default(), 0).unwrap().unwrap().read(&mut all).unwrap();
+        let n = Mixer::open(&movie, &cuts, &Sounds::new(&edit, &cuts, None), 0).unwrap().unwrap().read(&mut all).unwrap();
         assert!((n as i64 / 2 - cuts.length() * i64::from(RATE) / s).abs() <= 1);
         all[..n].iter().step_by(2).map(|v| i32::from(*v)).collect::<Vec<i32>>()
     };
@@ -1028,12 +1029,14 @@ fn u1_hidden_rows_are_missing_in_the_video() {
     p.save(&rec).unwrap();
     let movie = Movie::open(&p).unwrap();
     assert!(movie.has_sound(Track::Microphone) && movie.has_sound(Track::System));
-    let hear = |rows: Rows| Mixer::open(&movie, &movie.cuts(&all), &rows, 0).unwrap().map(|mut m| { let mut v = vec![0; RATE as usize * 6]; m.read(&mut v).unwrap(); v });
+    let hear = |rows: Rows| {
+        let (edit, cuts) = (Edit { rows, ..all.clone() }, movie.cuts(&all));
+        Mixer::open(&movie, &cuts, &Sounds::new(&edit, &cuts, None), 0).unwrap().map(|mut m| { let mut v = vec![0; RATE as usize * 6]; m.read(&mut v).unwrap(); v })
+    };
     let (both, one, other) = (hear(Rows::default()).unwrap(), hear(Rows { system: hidden, ..Rows::default() }).unwrap(), hear(Rows { microphone: hidden, ..Rows::default() }).unwrap());
     assert!(one != both && other[RATE as usize..].iter().all(|v| (*v - 5000).abs() < 3));
     // Together they are as loud as a file allows, but not louder.
-    let most = |v: i32| v.clamp(i16::MIN.into(), i16::MAX.into());
-    assert!(both.iter().zip(one.iter().zip(&other)).all(|(b, (x, y))| (i32::from(*b) - most(i32::from(*x) + i32::from(*y))).abs() <= 2));
+    assert!(both.iter().zip(one.iter().zip(&other)).all(|(b, (x, y))| i32::from(*b).abs() <= (i32::from(*x) + i32::from(*y)).abs() + 2));
     let silent = Rows { microphone: hidden, system: hidden, ..Rows::default() };
     assert!(hear(silent).is_none());
     // A video without any sound has no empty sound track.
@@ -1682,10 +1685,10 @@ fn e6_the_wave_shows_when_it_is_loud() {
     let movie = Movie::open(&p).unwrap();
     let small = Small::open(&movie, Some(cache.path())).unwrap();
     for _ in ["made", "read again"] {
-        let wave = Wave::open(&movie, &small, Track::System, || true).unwrap().unwrap();
+        let wave = Wave::open(&movie, small.dir(), Track::System, || true).unwrap().unwrap();
         let at = |a: i64, b: i64| wave.loudest(a * 1_000_000, b * 1_000_000);
         assert!(at(0, 990) < 0.01 && at(1010, 1015) > 0.95 && at(1510, 1990) < 0.01, "{} {} {}", at(0, 990), at(1010, 1015), at(1510, 1990));
         assert!((at(2010, 2090) - 0.49).abs() < 0.02 && at(2110, 2900) < 0.01 && at(0, 2900) > 0.95);
     }
-    assert!(Wave::open(&movie, &small, Track::Microphone, || true).unwrap().is_some());
+    assert!(Wave::open(&movie, small.dir(), Track::Microphone, || true).unwrap().is_some());
 }

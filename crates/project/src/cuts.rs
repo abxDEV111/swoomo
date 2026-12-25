@@ -8,6 +8,7 @@
 //! camera, goes by that one, so a card changes nothing about it.
 
 use crate::Title;
+use crate::sound::volume;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::ops::Range;
@@ -19,6 +20,9 @@ pub struct Clip {
     pub end: i64,
     #[serde(default = "normal")]
     pub speed: f32,
+    /// A1. How loud this part is. 1.0 is as loud as the others.
+    #[serde(default = "normal")]
+    pub volume: f32,
     /// E20. There is nothing of the recording in a card. It lies where the
     /// segment before it ends, so what was cut out there comes after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,7 +39,7 @@ pub const SPEEDS: std::ops::RangeInclusive<f32> = 0.5..=8.0;
 
 impl Clip {
     pub fn new(start: i64, end: i64, speed: f32) -> Self {
-        Self { start, end, speed, title: None }
+        Self { start, end, speed, volume: 1.0, title: None }
     }
 
     pub fn is_card(&self) -> bool {
@@ -81,7 +85,7 @@ impl Cuts {
                 good.push(t.into());
                 continue;
             }
-            let c = Clip::new(c.start.clamp(from, whole), c.end.min(whole), speed(c.speed));
+            let c = Clip { volume: volume(c.volume), ..Clip::new(c.start.clamp(from, whole), c.end.min(whole), speed(c.speed)) };
             if c.end - c.start >= LEAST.min(whole) {
                 from = c.end;
                 good.push(c);
@@ -314,7 +318,7 @@ impl Cuts {
         self.clips[..i].iter().filter(|c| c.is_card()).map(Clip::length).sum()
     }
 
-    /// Whether only the look of cards is different.
+    /// Whether only the look of cards is different, or how loud something is.
     pub fn same_times(&self, other: &Self) -> bool {
         let times = |c: &Clip| (c.start, c.end, c.speed, c.is_card());
         self.starts == other.starts && self.clips.iter().map(times).eq(other.clips.iter().map(times))
@@ -389,7 +393,7 @@ impl Cuts {
                 // The next card takes over that it was cut here.
                 (_, Some(t)) => t.cut |= std::mem::take(&mut whole_again),
                 (Some(Clip { title: Some(t), .. }), None) => t.cut |= std::mem::take(&mut whole_again),
-                (Some(before), None) if std::mem::take(&mut whole_again) && before.end == c.start && before.speed == c.speed => {
+                (Some(before), None) if std::mem::take(&mut whole_again) && before.end == c.start && (before.speed, before.volume) == (c.speed, c.volume) => {
                     before.end = c.end;
                     continue;
                 }
@@ -425,6 +429,13 @@ impl Cuts {
         if !self.clips[i].is_card() {
             self.clips[i].speed = speed(to);
             self.settle();
+        }
+    }
+
+    /// A1. A card has no sound.
+    pub fn set_volume(&mut self, i: usize, to: f32) {
+        if !self.clips[i].is_card() {
+            self.clips[i].volume = volume(to);
         }
     }
 
@@ -553,6 +564,30 @@ mod tests {
         assert_eq!((c.recording(11 * S), c.video(14 * S)), (14 * S, Some(11 * S)));
         c.set_speed(1, 100.0);
         assert_eq!(c.clips()[1].speed, 8.0);
+    }
+
+    #[test]
+    fn a1_a_segment_keeps_its_loudness() {
+        let mut c = Cuts::new(&[Clip { volume: 0.5, ..clip(0, 30, 1.0) }], 30 * S);
+        assert_eq!(c.to_clips().len(), 1, "it is not as it was recorded");
+        assert!(c.cut(10 * S) && c.clips().iter().all(|c| c.volume == 0.5));
+        let same = c.clone();
+        c.set_volume(1, 9.0);
+        assert_eq!((c.clips()[0].volume, c.clips()[1].volume), (0.5, 2.0));
+        assert!(c.same_times(&same) && c != same && c.is_smooth(1), "the picture simply goes on");
+        c.set_volume(1, f32::NAN);
+        assert_eq!(c.clips()[1].volume, 1.0);
+        // What a card had cut in two becomes one again, unless one of them was
+        // made louder meanwhile.
+        for (loud, parts) in [(1.0, 1), (0.3, 2)] {
+            let mut c = Cuts::new(&[], 30 * S);
+            let i = c.add_title(10 * S, card(2));
+            c.set_volume(i, 0.0);
+            assert_eq!(c.clips()[i].volume, 1.0, "a card has no sound");
+            c.set_volume(i + 1, loud);
+            assert!(c.remove(i));
+            assert_eq!(c.clips().len(), parts);
+        }
     }
 
     #[test]
@@ -769,7 +804,7 @@ mod tests {
         assert_eq!(Cuts::new(&bad[..1], 30 * S), Cuts::new(&[], 30 * S));
         assert_eq!(Cuts::new(&[], 0).length(), 1);
         // A card has no times of its own, and no strange length.
-        let lost = Clip { start: 99, end: -7, speed: 0.1, title: Some(card(-5)) };
+        let lost = Clip { start: 99, end: -7, speed: 0.1, volume: 7.0, title: Some(card(-5)) };
         let c = Cuts::new(&[lost.clone(), clip(2, 4, 1.0), lost], 30 * S);
         assert_eq!(c.clips().iter().map(|c| (c.start, c.end, c.speed)).collect::<Vec<_>>(), [(0, 0, 1.0), (2 * S, 4 * S, 1.0), (4 * S, 4 * S, 1.0)]);
         assert_eq!(c.length(), 2 * S + 2 * Title::LENGTHS.start());

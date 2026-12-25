@@ -142,9 +142,9 @@ pub fn over(ui: &mut Ui, place: Rect, movie: &Movie, edit: &mut Edit, i: usize, 
     let look = &edit.camera.parts[i];
     let id = ui.scope_id().with("camera box");
     // A zoom may have made it smaller. While someone pulls it, the picture is a
-    // little behind, so this counts from before.
+    // little behind, so this counts from before. Letting go is a movement too.
     let kept = id.with("by");
-    let pulling = ui.ctx().is_being_dragged(id) || SIDES.iter().any(|s| ui.ctx().is_being_dragged(id.with(s)));
+    let pulling = [ui.ctx().dragged_id(), ui.ctx().drag_stopped_id()].into_iter().flatten().any(|d| d == id || SIDES.iter().any(|s| d == id.with(s)));
     let by = ui.data(|d| d.get_temp(kept)).filter(|_| pulling).unwrap_or((drawn.height() * canvas.1 / now.area(0.0, 0.0, 1.0).height).clamp(0.3, 1.0));
     ui.data_mut(|d| d.insert_temp(kept, by));
     let rect = |b: &SmallBox, l: &CameraPart| {

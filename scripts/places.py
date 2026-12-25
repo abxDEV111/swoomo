@@ -75,7 +75,11 @@ def spot(c):
         far = y - (bottom if y > at[1] else top + 50 * scale)
     else:
         # The rows of the timeline scroll below the pointer at their heads.
-        end = max(b.y + b.h for b in all if re.search(r": row|^Mute", b.name) and b.seen)
+        rows = [b.y + b.h for b in all if re.search(r": row|^Mute", b.name) and b.seen]
+        if not rows:
+            # A dialog lies over everything. Its middle is there too.
+            return int(rail / 2), int((top + bottom) / 2), 3 if y > (top + bottom) / 2 else -3
+        end = max(rows)
         at = 20 * scale, end - 10 * scale
         far = y - (end if y > at[1] else end - 60 * scale)
     # One turn of the wheel is 80.

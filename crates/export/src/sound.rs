@@ -1,11 +1,17 @@
 //! Places both sound tracks on the timeline, corrects their drift against the
-//! recording clock, and mixes them.
+//! recording clock, and mixes them. The preview and the export both listen here,
+//! so they sound the same.
 
 use crate::Movie;
+use crate::limit::Limiter;
 use crate::stretch::Stretcher;
+use crate::voice::Spoken;
+use anyhow::Context;
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use swoomo_audio::{RATE, WavReader, WavWriter};
-use swoomo_project::{Cuts, Event, Rows, Track};
+use swoomo_project::{Cuts, Edit, Event, Rows, Track, Voice};
+use swoomo_voice::Shaper;
 
 /// Samples handled at once.
 const BLOCK: usize = 4800;
@@ -94,6 +100,8 @@ pub(crate) struct Source {
     kept: Vec<i16>,
     start: i64,
     filter: Vec<[f32; TAPS * 2]>,
+    /// A2. What happens to a cleaned voice.
+    shaper: Option<Shaper>,
 }
 
 /// Finer than any audible error in timing.
@@ -116,8 +124,8 @@ fn filter() -> Vec<[f32; TAPS * 2]> {
 }
 
 impl Source {
-    /// One sound of one section, if there is one.
-    pub fn of(movie: &Movie, index: usize, track: Track) -> anyhow::Result<Option<Self>> {
+    /// One sound of one section, if there is one. `voice` is for the microphone.
+    pub fn of(movie: &Movie, index: usize, track: Track, voice: Option<(&Spoken, Voice)>) -> anyhow::Result<Option<Self>> {
         let s = &movie.spans[index].section;
         let Some(name) = (if track == Track::Microphone { &s.microphone } else { &s.system }) else { return Ok(None) };
         let readings: Vec<(f64, f64)> = movie
@@ -130,7 +138,11 @@ impl Source {
                 _ => None,
             })
             .collect();
-        Self::open(&movie.project.media(name)?, &readings).map(Some)
+        let Some((spoken, voice)) = voice.filter(|_| track == Track::Microphone) else {
+            return Self::open(&movie.project.media(name)?, &readings).map(Some);
+        };
+        let (path, shaper) = spoken.part(index, voice).context("the voice is not ready")?;
+        Ok(Some(Self { shaper: Some(shaper), ..Self::open(path, &readings)? }))
     }
 
     /// E6. The loudest sample between two moments, from 0 to 255. The moments
@@ -150,7 +162,7 @@ impl Source {
     fn open(path: &Path, readings: &[(f64, f64)]) -> anyhow::Result<Self> {
         let file = WavReader::open(path)?;
         let channels = usize::from(file.channels);
-        Ok(Self { file, channels, lines: fit(readings), kept: vec![], start: 0, filter: filter() })
+        Ok(Self { file, channels, lines: fit(readings), kept: vec![], start: 0, filter: filter(), shaper: None })
     }
 
     /// Loads the file up to sample `end` and forgets what lies before `begin`.
@@ -159,7 +171,15 @@ impl Source {
         if begin < self.start || begin > self.start + (self.kept.len() / self.channels) as i64 {
             self.kept.clear();
             self.start = begin;
-            self.file.seek(begin as u64)?;
+            // Filters have to hear what comes before.
+            let before = if self.shaper.is_some() { begin.min(Shaper::WARM as i64) } else { 0 };
+            self.file.seek((begin - before) as u64)?;
+            if let Some(s) = &mut self.shaper {
+                s.begin((begin - before) as u64);
+                let mut heard = vec![0; before as usize];
+                self.file.read(&mut heard)?;
+                s.run(&mut heard);
+            }
         }
         let drop = (begin - self.start).clamp(0, (self.kept.len() / self.channels) as i64) as usize;
         self.kept.drain(..drop * self.channels);
@@ -172,12 +192,16 @@ impl Source {
             if n == 0 {
                 break;
             }
+            if let Some(s) = &mut self.shaper {
+                s.run(&mut self.kept[at..]);
+            }
         }
         Ok(())
     }
 
-    /// Adds the sound heard from `t` on, in stereo.
-    fn add(&mut self, t: f64, out: &mut [[f32; 2]]) -> anyhow::Result<()> {
+    /// Adds the sound heard from `t` on, in stereo. `loud` is how loud at first,
+    /// and how much more with every sample.
+    fn add(&mut self, t: f64, out: &mut [[f32; 2]], loud: (f32, f32)) -> anyhow::Result<()> {
         let step = 1.0 / f64::from(RATE);
         let mut done = 0;
         while done < out.len() {
@@ -195,9 +219,10 @@ impl Source {
                 let whole = pos.floor();
                 let f = &self.filter[((pos - whole) * PHASES as f64).round() as usize];
                 let first = whole as i64 - (TAPS as i64 - 1) - self.start;
+                let loud = loud.0 + loud.1 * (done + k) as f32;
                 for (c, o) in o.iter_mut().enumerate() {
                     let c = c.min(self.channels - 1);
-                    *o += f.iter().zip(first..).filter(|(_, i)| (0..have).contains(i)).map(|(f, i)| {
+                    *o += loud * f.iter().zip(first..).filter(|(_, i)| (0..have).contains(i)).map(|(f, i)| {
                         f * f32::from(self.kept[i as usize * self.channels + c])
                     }).sum::<f32>();
                 }
@@ -208,50 +233,150 @@ impl Source {
     }
 }
 
+/// A1. How loud the microphone and the computer's sound are, and each segment.
+#[derive(Clone)]
+struct Loud {
+    tracks: [f32; 2],
+    clips: Vec<f32>,
+}
+
+/// A1, A2. What decides how a video sounds, besides its cuts.
+#[derive(Clone)]
+pub struct Sounds {
+    rows: Rows,
+    voice: Option<(Arc<Spoken>, Voice)>,
+    loud: Arc<Mutex<Loud>>,
+}
+
+const TRACKS: [Track; 2] = [Track::Microphone, Track::System];
+
+impl Sounds {
+    /// `spoken` is the cleaned microphone. Without it, it sounds as it was
+    /// recorded.
+    pub fn new(edit: &Edit, cuts: &Cuts, spoken: Option<Arc<Spoken>>) -> Self {
+        let voice = spoken.filter(|s| edit.sound.voice != Voice::Off && s.speaks()).map(|s| (s, edit.sound.voice));
+        let loud = Loud { tracks: [edit.sound.microphone, edit.sound.system], clips: cuts.clips().iter().map(|c| c.volume).collect() };
+        Self { rows: edit.rows, voice, loud: Arc::new(Mutex::new(loud)) }
+    }
+
+    /// Takes over how loud everything is in `new`, also while it plays. The segments
+    /// must still be the same. False if other sounds are to be heard there: then a
+    /// mixer has to go over to them.
+    pub fn follow(&self, new: &Self) -> bool {
+        let voices = |s: &Self| s.voice.as_ref().map(|(s, v)| (Arc::as_ptr(s), *v));
+        let hidden = |s: &Self| TRACKS.map(|t| s.rows.sound(t).hidden);
+        if (voices(self), hidden(self)) != (voices(new), hidden(new)) {
+            return false;
+        }
+        if !Arc::ptr_eq(&self.loud, &new.loud) {
+            let to = new.loud().clone();
+            *self.loud() = to;
+        }
+        true
+    }
+
+    fn loud(&self) -> MutexGuard<'_, Loud> {
+        self.loud.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether there is anything to hear.
+    pub(crate) fn any(movie: &Movie, rows: &Rows) -> bool {
+        TRACKS.into_iter().any(|t| !rows.sound(t).hidden && movie.has_sound(t))
+    }
+}
+
 /// The mixed sound of all sections, in recording time.
 struct Tape {
     parts: Vec<Part>,
+    /// What was heard until now, if that has just changed.
+    before: Option<Vec<Part>>,
+    /// How loud each track was at the end of the last piece.
+    loud: Option<[f32; 2]>,
 }
 
 struct Part {
     from: u64,
     to: u64,
-    sources: Vec<Source>,
+    /// With the number of their track.
+    sources: Vec<(usize, Source)>,
 }
 
 fn sample(t: i64) -> u64 {
     (i128::from(t.max(0)) * i128::from(RATE) / 1_000_000_000) as u64
 }
 
+/// Adds the sound of these parts from sample `at` on. Each track is as loud as in
+/// `was` at first, and as in `loud` at the end.
+fn add(parts: &mut [Part], at: u64, out: &mut [[f32; 2]], was: [f32; 2], loud: [f32; 2]) -> anyhow::Result<()> {
+    let end = at + out.len() as u64;
+    for p in parts.iter_mut().filter(|p| p.from < end && at < p.to) {
+        let (a, b) = (at.max(p.from), end.min(p.to));
+        for block in (a..b).step_by(BLOCK) {
+            let to = b.min(block + BLOCK as u64);
+            let here = (block - at) as usize..(to - at) as usize;
+            for (n, s) in &mut p.sources {
+                let more = (loud[*n] - was[*n]) / out.len() as f32;
+                let first = was[*n] + more * here.start as f32;
+                s.add((block - p.from) as f64 / f64::from(RATE), &mut out[here.clone()], (first, more))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Tape {
-    /// None if there is nothing to hear.
-    fn open(movie: &Movie, rows: &Rows) -> anyhow::Result<Option<Self>> {
+    fn open(movie: &Movie, sounds: &Sounds) -> anyhow::Result<Self> {
         let mut parts = vec![];
+        let voice = sounds.voice.as_ref().map(|(s, v)| (&**s, *v));
         for (index, span) in movie.spans.iter().enumerate() {
             let mut sources = vec![];
-            for track in [Track::Microphone, Track::System].into_iter().filter(|t| !rows.sound(*t).hidden) {
-                sources.extend(Source::of(movie, index, track)?);
+            for (n, track) in TRACKS.into_iter().enumerate().filter(|t| !sounds.rows.sound(t.1).hidden) {
+                sources.extend(Source::of(movie, index, track, voice)?.map(|s| (n, s)));
             }
             // Count from the start of the video, so rounding never adds up.
             parts.push(Part { from: sample(span.start), to: sample(span.start + span.length), sources });
         }
-        Ok(parts.iter().any(|p| !p.sources.is_empty()).then_some(Self { parts }))
+        Ok(Self { parts, before: None, loud: None })
     }
 
-    /// Fills `out` with the sound from sample `at` on. Silence outside.
-    fn read(&mut self, at: u64, out: &mut [[f32; 2]]) -> anyhow::Result<()> {
+    fn is_empty(&self) -> bool {
+        self.parts.iter().all(|p| p.sources.is_empty())
+    }
+
+    /// Fills `out` with the sound from sample `at` on. Silence outside. `loud` is
+    /// how loud each track is at its end.
+    fn read(&mut self, at: u64, out: &mut [[f32; 2]], loud: [f32; 2]) -> anyhow::Result<()> {
         out.fill([0.0; 2]);
-        let end = at + out.len() as u64;
-        for p in self.parts.iter_mut().filter(|p| p.from < end && at < p.to) {
-            let (a, b) = (at.max(p.from), end.min(p.to));
-            for block in (a..b).step_by(BLOCK) {
-                let to = b.min(block + BLOCK as u64);
-                for s in &mut p.sources {
-                    s.add((block - p.from) as f64 / f64::from(RATE), &mut out[(block - at) as usize..(to - at) as usize])?;
-                }
-            }
+        // Someone may just be moving the slider. A sudden step would crackle.
+        let was = self.loud.replace(loud).unwrap_or(loud);
+        add(&mut self.parts, at, out, was, loud)?;
+        let Some(mut before) = self.before.take() else { return Ok(()) };
+        let mut old = vec![[0.0; 2]; out.len()];
+        add(&mut before, at, &mut old, was, loud)?;
+        let step = 1.0 / out.len() as f32;
+        for (i, (new, old)) in out.iter_mut().zip(old).enumerate() {
+            let part = (i as f32 + 0.5) * step;
+            *new = [0, 1].map(|c| old[c] + (new[c] - old[c]) * part);
         }
         Ok(())
+    }
+}
+
+/// A1, A2. Lets a mixer go over to other sounds, while something else reads it.
+#[derive(Clone, Default)]
+pub struct Switch(Arc<Mutex<Option<(Tape, Sounds)>>>);
+
+impl Switch {
+    /// What is muted, and what happens to the voice, counts from the next samples
+    /// on. It goes over within a tenth of a second.
+    pub fn to(&self, movie: &Movie, sounds: &Sounds) -> anyhow::Result<()> {
+        let new = (Tape::open(movie, sounds)?, sounds.clone());
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(new);
+        Ok(())
+    }
+
+    fn take(&self) -> Option<(Tape, Sounds)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
 
@@ -260,6 +385,9 @@ const FASTEST: f32 = 4.0;
 /// Where something was cut out, the sound fades out and in for 4 ms. A sudden
 /// step would be heard as a click.
 const SOFT: u64 = 192;
+/// Where a segment is louder than the one before, or while someone changes that,
+/// silence becomes the usual loudness within 10 ms.
+const SLOWLY: f32 = 1.0 / 480.0;
 
 /// The sound of the video, from any moment on.
 pub struct Mixer {
@@ -269,6 +397,11 @@ pub struct Mixer {
     at: u64,
     stretcher: Option<(usize, Stretcher)>,
     block: Vec<[f32; 2]>,
+    sounds: Sounds,
+    switch: Switch,
+    /// How loud the segment was at the last sample.
+    loud: Option<f32>,
+    limiter: Limiter,
 }
 
 /// One part of the video, in samples.
@@ -285,8 +418,11 @@ struct Piece {
 
 impl Mixer {
     /// None when nothing was recorded but pictures, or all of it is muted.
-    pub fn open(movie: &Movie, cuts: &Cuts, rows: &Rows, from: i64) -> anyhow::Result<Option<Self>> {
-        let Some(tape) = Tape::open(movie, rows)? else { return Ok(None) };
+    pub fn open(movie: &Movie, cuts: &Cuts, sounds: &Sounds, from: i64) -> anyhow::Result<Option<Self>> {
+        let tape = Tape::open(movie, sounds)?;
+        if tape.is_empty() {
+            return Ok(None);
+        }
         let clips = cuts.clips().iter().enumerate().map(|(i, c)| {
             let place = cuts.place(i);
             Piece {
@@ -300,7 +436,12 @@ impl Mixer {
                 soft_end: i + 1 < cuts.clips().len() && !cuts.is_smooth(i + 1),
             }
         });
-        Ok(Some(Self { tape, clips: clips.collect(), at: sample(from), stretcher: None, block: vec![] }))
+        Ok(Some(Self { tape, clips: clips.collect(), at: sample(from), stretcher: None, block: vec![], sounds: sounds.clone(), switch: Switch::default(), loud: None, limiter: Limiter::default() }))
+    }
+
+    /// For changes while it is being read.
+    pub fn switch(&self) -> Switch {
+        self.switch.clone()
     }
 
     /// Fills `out` with stereo samples. Returns how many were written, which
@@ -308,50 +449,76 @@ impl Mixer {
     pub fn read(&mut self, out: &mut [i16]) -> anyhow::Result<usize> {
         let mut done = 0;
         while done + 1 < out.len() {
-            let Some(i) = self.clips.iter().position(|p| self.at < p.to) else { break };
-            let p = &self.clips[i];
-            let n = BLOCK.min((out.len() - done) / 2).min((p.to - self.at) as usize);
-            self.block.clear();
-            self.block.resize(n, [0.0; 2]);
-            let on = self.at - p.from;
-            if p.speed == 1.0 {
-                self.tape.read(p.start + on, &mut self.block)?;
-            } else if p.speed <= FASTEST {
-                let speed = f64::from(p.speed);
-                if self.stretcher.as_ref().is_none_or(|s| s.0 != i) {
-                    self.stretcher = Some((i, Stretcher::new(p.start as f64 + on as f64 * speed, speed)));
+            let n = self.limiter.take(&mut out[done..]);
+            done += n;
+            if n == 0 {
+                if self.limiter.is_over() {
+                    break;
                 }
-                let (tape, s) = (&mut self.tape, self.stretcher.as_mut().expect("made above"));
-                // Nothing that was cut out may be heard, not even a trace.
-                s.1.read(&mut self.block, &mut |at, to| {
-                    to.fill([0.0; 2]);
-                    let len = to.len() as i64;
-                    let (a, b) = ((p.start as i64 - at).clamp(0, len), (p.end as i64 - at).clamp(0, len));
-                    if a < b { tape.read((at + a) as u64, &mut to[a as usize..b as usize]) } else { Ok(()) }
-                })?;
-            }
-            for (k, v) in self.block.iter_mut().enumerate() {
-                let (after, left) = (on + k as u64, p.to - self.at - k as u64 - 1);
-                let near = if p.soft_start { after } else { SOFT }.min(if p.soft_end { left } else { SOFT });
-                if near < SOFT {
-                    let part = near as f32 / SOFT as f32;
-                    *v = v.map(|v| v * part);
+                match self.next()? {
+                    true => self.limiter.give(&self.block),
+                    false => self.limiter.end(),
                 }
             }
-            // Two loud tracks together can go over: `as` limits them.
-            for (o, v) in out[done..].iter_mut().zip(self.block.iter().flatten()) {
-                *o = v.round() as i16;
-            }
-            self.at += n as u64;
-            done += n * 2;
         }
         Ok(done)
+    }
+
+    /// Puts what comes next into `block`. False at the end.
+    fn next(&mut self) -> anyhow::Result<bool> {
+        let Some(i) = self.clips.iter().position(|p| self.at < p.to) else { return Ok(false) };
+        if let Some((tape, sounds)) = self.switch.take() {
+            self.tape.before = Some(std::mem::replace(&mut self.tape.parts, tape.parts));
+            self.sounds = sounds;
+        }
+        let p = &self.clips[i];
+        let n = BLOCK.min((p.to - self.at) as usize);
+        let (tracks, loud) = {
+            let l = self.sounds.loud();
+            (l.tracks, l.clips.get(i).copied().unwrap_or(1.0))
+        };
+        self.block.clear();
+        self.block.resize(n, [0.0; 2]);
+        let on = self.at - p.from;
+        if p.speed == 1.0 {
+            self.tape.read(p.start + on, &mut self.block, tracks)?;
+        } else if p.speed <= FASTEST {
+            let speed = f64::from(p.speed);
+            if self.stretcher.as_ref().is_none_or(|s| s.0 != i) {
+                self.stretcher = Some((i, Stretcher::new(p.start as f64 + on as f64 * speed, speed)));
+            }
+            let (tape, s) = (&mut self.tape, self.stretcher.as_mut().expect("made above"));
+            // Nothing that was cut out may be heard, not even a trace.
+            s.1.read(&mut self.block, &mut |at, to| {
+                to.fill([0.0; 2]);
+                let len = to.len() as i64;
+                let (a, b) = ((p.start as i64 - at).clamp(0, len), (p.end as i64 - at).clamp(0, len));
+                if a < b { tape.read((at + a) as u64, &mut to[a as usize..b as usize], tracks) } else { Ok(()) }
+            })?;
+        }
+        // Out of silence, it can begin at once.
+        let mut now = self.loud.filter(|_| on > 0 || !p.soft_start).unwrap_or(loud);
+        for v in &mut self.block {
+            now += (loud - now).clamp(-SLOWLY, SLOWLY);
+            *v = v.map(|v| v * now);
+        }
+        self.loud = Some(now);
+        for (k, v) in self.block.iter_mut().enumerate() {
+            let (after, left) = (on + k as u64, p.to - self.at - k as u64 - 1);
+            let near = if p.soft_start { after } else { SOFT }.min(if p.soft_end { left } else { SOFT });
+            if near < SOFT {
+                let part = near as f32 / SOFT as f32;
+                *v = v.map(|v| v * part);
+            }
+        }
+        self.at += n as u64;
+        Ok(true)
     }
 }
 
 /// Writes the sound of the whole video. Returns false when there is none.
-pub fn mix(movie: &Movie, cuts: &Cuts, rows: &Rows, out: &Path) -> anyhow::Result<bool> {
-    let Some(mut mixer) = Mixer::open(movie, cuts, rows, 0)? else { return Ok(false) };
+pub fn mix(movie: &Movie, cuts: &Cuts, sounds: &Sounds, out: &Path) -> anyhow::Result<bool> {
+    let Some(mut mixer) = Mixer::open(movie, cuts, sounds, 0)? else { return Ok(false) };
     let mut file = WavWriter::create(out, 2, RATE)?;
     let mut block = vec![0; BLOCK * 2];
     loop {
@@ -419,7 +586,7 @@ mod tests {
         let mut s = Source::open(&path, &[]).unwrap();
         for at in [70_000usize, 100, 40_000, 40_010, 0] {
             let mut out = vec![[0f32; 2]; 50];
-            s.add(at as f64 / 48_000.0, &mut out).unwrap();
+            s.add(at as f64 / 48_000.0, &mut out, (1.0, 0.0)).unwrap();
             assert!((out[40][0] - ((at + 40) % 30_000) as f32).abs() < 1.0, "{at}: {}", out[40][0]);
         }
     }
@@ -440,7 +607,7 @@ mod tests {
         for block in 0..680 {
             let t = f64::from(block) * 0.1;
             let mut out = vec![[0f32; 2]; 4800];
-            s.add(t, &mut out).unwrap();
+            s.add(t, &mut out, (1.0, 0.0)).unwrap();
             for (i, v) in out.iter().enumerate().skip(if block == 0 { 100 } else { 0 }) {
                 assert_eq!(v[0], v[1]);
                 worst = worst.max((f64::from(v[0]) - tone(t + i as f64 / 48_000.0)).abs());

@@ -16,3 +16,13 @@ private = { ignore = true }
 [[licenses.exceptions]]
 crate = "epaint_default_fonts"
 allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
+# GIFs (X2). Both fit into a program under the AGPL, like x264, which is no Rust
+# package. A program that is not under it could not use them.
+[[licenses.exceptions]]
+crate = "gifski"
+allow = ["AGPL-3.0-or-later"]
+
+[[licenses.exceptions]]
+crate = "imagequant"
+allow = ["GPL-3.0-or-later"]

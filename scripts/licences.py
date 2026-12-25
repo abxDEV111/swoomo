@@ -42,11 +42,12 @@ for i in seen:
 
 print("These Rust packages are part of Swoomo's programs, under the licences below.")
 for name, licence, home, who in sorted(without):
-    print(f"\n{name}: {licence}. {who or 'Its authors'}. {home or ''}\nIt brings no text of its own. The texts of these licences are below.")
+    where = "Its text is Swoomo's own licence, in the file `copyright` beside this one" if licence == "AGPL-3.0-or-later" else "The texts of these licences are below"
+    print(f"\n{name}: {licence}. {who or 'Its authors'}. {home or ''}\nIt brings no text of its own. {where}.")
 for text, names in sorted(texts.items(), key=lambda t: sorted(t[1])):
     print("\n" + "=" * 78 + "\n" + ", ".join(sorted(names)) + "\n" + "=" * 78 + "\n\n" + text)
-everything = "\n".join(texts)
-marks = {"MIT": "Permission is hereby granted, free of charge", "Apache-2.0": "Apache License", "BSD-3-Clause": "Redistribution and use in source and binary forms", "BSD-2-Clause": "Redistribution and use in source and binary forms", "Zlib": "This software is provided 'as-is'", "MPL-2.0": "Mozilla Public License", "BSL-1.0": "Boost Software License", "Unlicense": "This is free and unencumbered software", "ISC": "Permission to use, copy, modify, and"}
+everything = "\n".join([*texts, pathlib.Path("LICENSE").read_text()])
+marks = {"AGPL-3.0-or-later": "GNU AFFERO GENERAL PUBLIC LICENSE", "MIT": "Permission is hereby granted, free of charge", "Apache-2.0": "Apache License", "BSD-3-Clause": "Redistribution and use in source and binary forms", "BSD-2-Clause": "Redistribution and use in source and binary forms", "Zlib": "This software is provided 'as-is'", "MPL-2.0": "Mozilla Public License", "BSL-1.0": "Boost Software License", "Unlicense": "This is free and unencumbered software", "ISC": "Permission to use, copy, modify, and"}
 for name, licence, *_ in without:
     if not any(marks.get(l.strip("() "), "\0") in everything for l in (licence or "").replace("/", " OR ").replace(" AND ", " OR ").split(" OR ")):
         sys.exit(f"no licence text for {name}: {licence}")

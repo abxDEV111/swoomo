@@ -386,8 +386,9 @@ pub fn checks() -> Vec<Check> {
         Check { level: Level::Limited, command: Some(allow_clicks()), ..good(w().clicks, w().clicks_missing) }
     });
 
-    all.push(match swoomo_audio::Audio::connect().and_then(|a| a.microphones()) {
-        Ok(m) if m.is_empty() => Check { level: Level::Limited, ..good(w().sound, w().sound_no_microphone) },
+    all.push(match swoomo_audio::Audio::connect().and_then(|a| Ok((a.microphones()?, a.silent().ok().flatten()))) {
+        Ok((_, Some(s))) => Check { level: Level::Limited, ..good(w().sound, crate::app::why_silent(s)) },
+        Ok((m, _)) if m.is_empty() => Check { level: Level::Limited, ..good(w().sound, w().sound_no_microphone) },
         Ok(_) => good(w().sound, w().sound_good),
         Err(_) => Check { level: Level::Missing, ..good(w().sound, w().sound_none) },
     });
