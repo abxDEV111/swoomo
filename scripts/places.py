@@ -66,6 +66,10 @@ def spot(c):
     x, y = c.x + c.w // 2, c.y + c.h // 2
     if c.seen and c.seen[3] >= min(c.h, 12):
         return c.seen[0] + c.seen[2] // 2, c.seen[1] + c.seen[3] // 2, 0
+    if c.kind != "Label" and c.ready != "grey" and (foot := find("Open folder: ")) and not c.seen:
+        # U8. The projects scroll between the rows at the top and at the bottom.
+        at = foot.x // 2, foot.y // 2 + 30
+        return *at, 2 if y > at[1] else -2
     if c.kind == "Label" or c.ready == "grey" or not parts():
         return x, y, 0
     begin, rail, top, bottom, scale = parts()

@@ -819,6 +819,41 @@ The plan had eight. All pass on 25 December 2026:
 
 Other desktops (KDE, Sway, Hyprland, Xfce), other graphics cards and the beta were a part of Phase 3 once. The owner’s new plan of 25 December 2026 gives them a phase of their own.
 
+## Phase 4, step 1 of 5: all projects
+
+A window with all projects (U8), in the place of the short list in the bar. The owner chose cards with a switch to a list, the same name for project and folder, and the trash instead of deleting.
+
+- **It is a process of its own,** like the editor. A second start brings the first window to the front. On Wayland only a new window may do that, so there the program begins again.
+- **The trash is written by Swoomo itself,** after the rules of freedesktop.org, because the usual helper (`gio`) is missing on small desktops. It works without a desktop at all, and on other disks. If no trash can be written to, Swoomo asks first.
+- **A lock on the folder (`flock`) tells whether a project is open somewhere.** It ends by itself when a program crashes, and leaves no file behind. Without it, an editor would go on saving into a folder that is no longer there.
+- **The editor opens the recording again after it was renamed,** because its threads read files by their paths. What can be undone stays.
+- **Small pictures** show the video a third into it, with its real look. They are kept beside the small copy, and one is drawn anew once `project.json` has not changed for 3 s. None are drawn while Swoomo records.
+- **Only what can be seen is drawn,** and the pictures of the next half window are prepared.
+
+On the owner’s laptop, on invisible desktops, with 200 made-up projects:
+
+| | X11, without a graphics card | GNOME, with it |
+| --- | --- | --- |
+| From the start until all 200 are listed (limit 1 s) | 0.39 to 0.45 s | 0.25 to 0.34 s |
+| The same while three other tests run | 0.76 s | 0.64 s |
+| One small picture, the first time | 14 to 16 ms | 13 ms |
+| Scrolling, pictures a second | 28 to 35 | 63 to 64 |
+| Longest wait between two of them | 34 to 83 ms | 19 to 20 ms |
+
+The files were already in memory, and the recordings are short. The first start after switching on the computer will take longer, and so do pictures of long recordings in 4K. Neither has been measured.
+
+- **Found with the tests, and corrected:** the first arrow key chose a project, but `egui` moved the keyboard on to the button beside it, so F2 did nothing and Enter opened something else. Escape did not clear the search. End went to the first project when none was chosen. Tab stopped once at the empty ground, which has no name.
+- **Checks of 0.18.0** (25 December 2026), all on invisible desktops:
+  - `scripts/check.sh x11`: licences and build pass, 351 tests pass, and none fail. The lints found one type that was hard to read; they pass since it has a name.
+  - `scripts/test-projects.sh`: 148 checks in 12 parts, on both X11 desktops.
+  - `scripts/test-editor.sh`: 1018 checks in 36 parts. Two of them failed at first on both desktops, because the button for deleting has another name now. The test knows that since then, and those four parts passed again.
+  - `scripts/test-bar.sh`: 263 checks on X11, GNOME and Wayland.
+  - `scripts/test-languages.py`: the editor with 75 to 79 states in five sizes and colours, the bar with 25 in three, and the projects with 11 in two, in six languages.
+  - `scripts/editor-sync.sh x11`: the editor adds −31.9 to 23.1 ms, with title cards −8.3 to 15.8, with a film −0.7 to 25.9 (limit 40).
+  - `scripts/package.sh`: .deb 23 MB, AppImage 30 MB, source 75 MB. `scripts/old-systems.sh` passes on all four.
+  - On an invisible Wayland desktop, the window lists all projects with their pictures, and a second start works. Nobody has clicked in it there.
+  - Not tried: a trash on another disk, and the real screen, speakers and camera with this version.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

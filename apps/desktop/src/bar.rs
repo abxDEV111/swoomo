@@ -124,7 +124,6 @@ pub enum Panel {
     Countdown,
     /// R17. Videos of this computer.
     Videos,
-    Recent,
     Settings,
 }
 
@@ -135,6 +134,8 @@ pub enum Press {
     Camera,
     System,
     Open(Panel),
+    /// U8.
+    Projects,
     Record,
     Quit,
     /// The handle is being pulled.
@@ -442,7 +443,7 @@ pub fn bar(ui: &mut Ui, whole: Rect, b: &Bar) -> Out {
     row.ui.painter().text(pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
     row.hint(&timer, w().countdown);
     row.small(Icon::OpenVideo, w().open_video, Some(is_open(Panel::Videos)), Press::Open(Panel::Videos));
-    row.small(Icon::Recent, w().recent, Some(is_open(Panel::Recent)), Press::Open(Panel::Recent));
+    row.small(Icon::Cards, words::projects().title, None, Press::Projects);
     row.small(Icon::Gear, w().settings, Some(is_open(Panel::Settings)), Press::Open(Panel::Settings));
     row.x += 6.0;
 
@@ -659,7 +660,7 @@ mod tests {
     fn u5_no_two_buttons_have_the_same_name() {
         for l in &words::ALL {
             let w = &l.bar;
-            let large = [w.quit, w.move_bar, w.screen, w.window, w.area, w.mic, w.choose_microphone, w.camera, w.choose_camera, w.sound, w.countdown, w.open_video, w.recent, w.settings, w.record];
+            let large = [w.quit, w.move_bar, w.screen, w.window, w.area, w.mic, w.choose_microphone, w.camera, w.choose_camera, w.sound, w.countdown, w.open_video, l.projects.title, w.settings, w.record];
             let small = [w.move_bar, w.cancel, w.keep, w.delete, w.pause, w.resume, w.delete_this, w.stop];
             for all in [&large[..], &small] {
                 let different: std::collections::HashSet<_> = all.iter().collect();

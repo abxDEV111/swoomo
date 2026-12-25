@@ -8,10 +8,11 @@ mod engine;
 mod eye;
 mod icons;
 mod logo;
+mod manage;
 mod panels;
 mod picker;
 mod places;
-mod recent;
+mod projects;
 mod settings;
 mod settings_window;
 mod shelf;
@@ -33,6 +34,7 @@ Swoomo, a screen recorder with smooth zooms
 
   swoomo-app             open the recording bar
   swoomo-app --edit DIR  edit a recording
+  swoomo-app --projects  show all recordings
   swoomo-app --record    start recording at once, with the last settings
 
 For recording from a terminal, see `swoomo --help`.
@@ -49,6 +51,8 @@ struct Args {
     note: Option<String>,
     /// Opens the editor instead of the bar.
     edit: Option<PathBuf>,
+    /// U8. The same for the window with all projects.
+    projects: bool,
 }
 
 fn args() -> Result<Args, String> {
@@ -61,6 +65,7 @@ fn args() -> Result<Args, String> {
             Some("--done") => a.done = Some(all.next().ok_or("--done needs a project")?.into()),
             Some("--note") => a.note = all.next().map(|n| n.to_string_lossy().into_owned()),
             Some("--edit") => a.edit = Some(all.next().ok_or("--edit needs a recording\n")?.into()),
+            Some("--projects") => a.projects = true,
             Some("--version") => {
                 println!("swoomo-app {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -84,11 +89,12 @@ fn main() -> std::process::ExitCode {
     if let Some(p) = a.edit {
         return start(|gl| edit(&p, gl));
     }
-    let server = match Server::listen(Who::App) {
+    let who = if a.projects { Who::Projects } else { Who::App };
+    let server = match Server::listen(who) {
         Ok(s) => s,
         Err(e) => {
             // Already open: bring that one to the front.
-            return match send(Who::App, if a.record { "toggle" } else { "show" }) {
+            return match send(who, if a.record { "toggle" } else { "show" }) {
                 Ok(_) => 0.into(),
                 Err(_) => {
                     eprintln!("swoomo-app: {e:#}");
@@ -97,6 +103,9 @@ fn main() -> std::process::ExitCode {
             };
         }
     };
+    if a.projects {
+        return start(|gl| all_projects(server, gl));
+    }
     start(|gl| run(a, server, gl))
 }
 
@@ -163,6 +172,30 @@ fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
                 desktop::start_large(cc);
             }
             Ok(Box::new(editor::Editor::new(cc, project)?))
+        }),
+    )
+}
+
+/// U8.
+fn all_projects(server: Server, gl: bool) -> eframe::Result {
+    let options = eframe::NativeOptions {
+        renderer: if gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
+        viewport: egui::ViewportBuilder::default()
+            .with_title(format!("{} - Swoomo", words::projects().title))
+            .with_app_id("swoomo")
+            .with_icon(logo::window_icon())
+            .with_inner_size(projects::SIZE)
+            .with_min_inner_size(projects::LEAST_SIZE),
+        centered: true,
+        persist_window: false,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "swoomo",
+        options,
+        Box::new(move |cc| {
+            needs_card(cc)?;
+            Ok(Box::new(projects::Projects::new(cc, server)))
         }),
     )
 }

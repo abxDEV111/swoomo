@@ -3,7 +3,7 @@
 //! depend on that.
 
 use crate::desktop::{Notifier, this_app};
-use crate::settings::{self, Settings, Source};
+use crate::settings::{self, NewLook, Settings, Source};
 use crate::settings_window::place_name;
 use crate::shelf::Shelf;
 use crate::shortcuts::{Shortcuts, Taken, Way};
@@ -49,6 +49,9 @@ pub enum Do {
     OpenFolder(PathBuf),
     /// Opens the editor for this recording.
     Edit(PathBuf),
+    /// U8. Opens the window with all projects.
+    Projects,
+    /// To the trash, if there is one.
     Delete,
     Recover(PathBuf),
     IgnoreUnfinished,
@@ -159,10 +162,10 @@ impl Handle {
 
 /// Something long, on a thread of its own. It ends early if nobody waits for it
 /// any more.
-struct Work<T> {
+pub struct Work<T> {
     progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
-    result: Receiver<Result<T, String>>,
+    pub result: Receiver<Result<T, String>>,
 }
 
 impl<T: Send + 'static> Work<T> {
@@ -183,15 +186,15 @@ impl<T: Send + 'static> Work<T> {
 }
 
 impl<T> Work<T> {
-    fn part(&self) -> f32 {
+    pub fn part(&self) -> f32 {
         self.progress.load(Relaxed) as f32 / 1000.0
     }
 
-    fn cancel(&self) {
+    pub fn cancel(&self) {
         self.cancel.store(true, Relaxed);
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Relaxed)
     }
 }
@@ -203,10 +206,47 @@ impl<T> Drop for Work<T> {
 }
 
 /// R17. A project that was a video before. Its length is in seconds.
-struct Opened {
-    project: PathBuf,
+pub struct Opened {
+    pub project: PathBuf,
     seconds: f64,
-    note: Option<String>,
+    pub note: Option<String>,
+}
+
+/// R17. Makes a project from a video of this computer.
+pub fn import(file: PathBuf) -> anyhow::Result<Work<Opened>> {
+    let folder = recordings_folder()?;
+    Work::start("import", move |go_on| {
+        let i = swoomo_export::import(&file, &folder, go_on)?;
+        Ok(Opened { project: i.project.dir().to_owned(), seconds: i.length as f64 / 1e9, note: i.note.map(reason) })
+    })
+}
+
+/// R17, R20. Such a project has settings already: no zooms, and its sound as it is.
+/// The rest comes from the settings.
+pub fn dress_video(project: &Path, look: &NewLook) {
+    match Project::open(project).and_then(|p| p.load_edit()) {
+        Ok(edit) => dress(project, look, edit),
+        Err(e) => eprintln!("the video looks as usual: {e:#}"),
+    }
+}
+
+/// R20. Gives a new project the look that the settings say.
+fn dress(project: &Path, look: &NewLook, mut edit: Edit) {
+    let saved = Project::open(project).and_then(|p| {
+        let sound = edit.sound;
+        // The rest is still right when a look cannot be read.
+        if let Err(e) = Shelf::open().dress(look, &mut edit, &p.pictures()) {
+            eprintln!("the recording has the usual look: {e:#}");
+        }
+        // R17. The sound of a video is not a voice in the owner's microphone.
+        if p.load()?.import.is_some() {
+            edit.sound = sound;
+        }
+        if edit == Edit::default() { Ok(()) } else { p.save_edit(&edit) }
+    });
+    if let Err(e) = saved {
+        eprintln!("the recording looks as usual: {e:#}");
+    }
 }
 
 struct Engine {
@@ -490,7 +530,7 @@ impl Engine {
             }
             (Do::OpenVideo(p), Stage::Ready | Stage::Done(_)) => self.import(p),
             (Do::SaveMp4, Stage::Done(d)) => self.save_mp4(d),
-            (Do::Delete, Stage::Done(d)) => delete(&d.project).map(|()| self.stage(Stage::Ready)),
+            (Do::Delete, Stage::Done(d)) => self.throw_away(&d.project),
             (Do::Recover(p), Stage::Ready) => self.recover(&p),
             (Do::IgnoreUnfinished, _) => {
                 self.view().unfinished.clear();
@@ -503,6 +543,7 @@ impl Engine {
             }
             (Do::OpenFolder(p), _) => crate::desktop::open(&p),
             (Do::Edit(p), _) => crate::editor::open(&p),
+            (Do::Projects, _) => crate::projects::open(),
             (Do::Show, _) => {
                 self.show();
                 Ok(())
@@ -792,38 +833,17 @@ impl Engine {
         if project.join("project.json").exists() {
             return;
         }
-        let auto_zoom = lock(&self.me.settings).auto_zoom;
-        self.dress(project, Edit { auto_zoom, ..Edit::default() });
-    }
-
-    /// R20. Gives a new project the look that the settings say.
-    fn dress(&self, project: &Path, mut edit: Edit) {
-        let look = lock(&self.me.settings).new_look.clone();
-        let saved = Project::open(project).and_then(|p| {
-            let sound = edit.sound;
-            // The rest is still right when a look cannot be read.
-            if let Err(e) = Shelf::open().dress(&look, &mut edit, &p.pictures()) {
-                eprintln!("the recording has the usual look: {e:#}");
-            }
-            // R17. The sound of a video is not a voice in the owner's microphone.
-            if p.load()?.import.is_some() {
-                edit.sound = sound;
-            }
-            if edit == Edit::default() { Ok(()) } else { p.save_edit(&edit) }
-        });
-        if let Err(e) = saved {
-            eprintln!("the recording looks as usual: {e:#}");
-        }
+        let (auto_zoom, look) = {
+            let s = lock(&self.me.settings);
+            (s.auto_zoom, s.new_look.clone())
+        };
+        dress(project, &look, Edit { auto_zoom, ..Edit::default() });
     }
 
     /// R17. Makes a project from a video of this computer, and opens it in the
     /// editor.
     fn import(&mut self, file: PathBuf) -> anyhow::Result<()> {
-        let folder = recordings_folder()?;
-        let work = Work::start("import", move |go_on| {
-            let i = swoomo_export::import(&file, &folder, go_on)?;
-            Ok(Opened { project: i.project.dir().to_owned(), seconds: i.length as f64 / 1e9, note: i.note.map(reason) })
-        })?;
+        let work = import(file)?;
         self.view().error = None;
         self.tell_folder(Duration::from_secs(6));
         // Mostly it is done before anyone could read what the bar says.
@@ -861,11 +881,8 @@ impl Engine {
                 None
             }
             Some(Ok(o)) => {
-                // It has its own settings already: no zooms, and its sound as it is.
-                match Project::open(&o.project).and_then(|p| p.load_edit()) {
-                    Ok(edit) => self.dress(&o.project, edit),
-                    Err(e) => eprintln!("the video looks as usual: {e:#}"),
-                }
+                let look = lock(&self.me.settings).new_look.clone();
+                dress_video(&o.project, &look);
                 return match o.note {
                     None => self.edit(o.project, o.seconds),
                     note => self.done(o.project, o.seconds, note),
@@ -969,10 +986,27 @@ impl Engine {
         let edit = project.load_edit()?;
         let out = free_name(&d.project, "mp4");
         self.export = Some(Work::start("export", move |go_on| {
+            // U8. Nobody may move it meanwhile.
+            let _hold = swoomo_export::hold(project.dir());
             swoomo_export::export(&project, &edit, &swoomo_export::Settings::default(), &out, go_on)?;
             Ok(out)
         })?);
         self.mp4(Mp4::Working(0.0));
+        Ok(())
+    }
+
+    /// U8. The window with all projects can bring it back, or the desktop.
+    fn throw_away(&mut self, project: &Path) -> anyhow::Result<()> {
+        let name = swoomo_export::name_of(project);
+        match crate::manage::throw_away(project) {
+            Ok(None) => delete(project)?,
+            Ok(Some(_)) => self.me.note((words::projects().in_trash)(&name), Duration::from_secs(5)),
+            Err(no) => {
+                self.fail(&crate::manage::why_not(&no, &name, ""));
+                return Ok(());
+            }
+        }
+        self.stage(Stage::Ready);
         Ok(())
     }
 

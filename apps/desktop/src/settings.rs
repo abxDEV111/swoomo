@@ -54,6 +54,17 @@ pub enum NewLook {
     Named(String),
 }
 
+/// U8. The order of the projects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    #[default]
+    Newest,
+    Name,
+    Longest,
+    Largest,
+}
+
 /// An area, and the size of the screen it was chosen on.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Area {
@@ -97,6 +108,10 @@ pub struct Settings {
     /// U1. In the editor, in points. `None` is the usual size.
     pub panel_width: Option<f32>,
     pub timeline_height: Option<f32>,
+    /// U8. The projects are a list, not cards with large pictures.
+    pub projects_list: bool,
+    #[serde(deserialize_with = "known")]
+    pub projects_order: Order,
 }
 
 /// It used to be on or off, and on meant three seconds.
@@ -141,6 +156,8 @@ impl Default for Settings {
             small_copy: true,
             panel_width: None,
             timeline_height: None,
+            projects_list: false,
+            projects_order: Order::Newest,
         }
     }
 }

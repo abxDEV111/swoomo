@@ -12,6 +12,7 @@
 use super::bar::Bar;
 use super::editor::Editor;
 use super::numbers::Numbers;
+use super::projects::Projects;
 use super::reasons::Reasons;
 use super::settings::Settings;
 use super::{texts, words};
@@ -63,7 +64,6 @@ texts! { BAR: Bar {
     seconds(n): format!("{n}\u{a0}秒"),
     seconds_long(n): format!("{n}\u{a0}秒"),
     open_video: "打开视频",
-    recent: "最近的录像",
     settings: "设置",
     record: "录制",
     stop: "停止",
@@ -103,9 +103,7 @@ texts! { BAR: Bar {
     videos: "视频",
     no_videos: "这里没有视频。",
     open_folder: "打开文件夹",
-    no_recordings: "您的录像会显示在这里。",
     edit: "编辑",
-    edit_this(name): format!("编辑 {name}"),
     welcome: "欢迎使用 Swoomo",
     welcome_about: "录制屏幕，画面会跟着您的点击缩放。以下是各项功能在您系统上的情况：",
     shortcuts: "快捷键",
@@ -749,7 +747,53 @@ texts! { EDITOR: Editor {
     key_undo_does: "撤销",
     key_redo_does: "重做",
     key_escape_does: "取消选中，或放下画笔",
+    key_rename_does: "重命名这段录像",
     key_list_does: "这个列表",
+} }
+
+texts! { PROJECTS: Projects {
+    // The row at the top.
+    title: "项目",
+    search: "搜索",
+    clear: "清除搜索内容",
+    sort: "排序：",
+    newest: "最新",
+    by_name: "名称",
+    longest: "最长",
+    largest: "最大",
+    cards: "卡片",
+    list: "列表",
+
+    // The projects.
+    name: "名称",
+    date: "日期",
+    length: "时长",
+    size: "大小",
+    more(name): format!("更多：{name}"),
+    rename: "重命名",
+    to_trash: "移到回收站",
+    delete_key: "Delete",
+    from_computer: "来自您电脑的视频",
+    is_open(name): format!("“{name}”已在另一个窗口中打开。"),
+    empty: "您的录像会显示在这里。",
+    nothing_found: "没有这样名称的项目。",
+    count(n): format!("{n} 个项目"),
+
+    // Renaming.
+    rename_this(name): format!("重命名“{name}”"),
+    new_name: "新名称",
+    taken(name): format!("名称“{name}”已被使用。请换一个。"),
+    bad_name: "这个名称不可用。它不能为空或太长，不能以点开头，也不能包含斜杠。",
+    in_use(name): format!("“{name}”已在 Swoomo 的另一个窗口中打开。请先在那里关闭它。"),
+    failed(name, why): format!("“{name}”没有任何改变：{why}"),
+
+    // The trash.
+    in_trash(name): format!("“{name}”已移到回收站。"),
+    undo: "撤销",
+    gone(name): format!("“{name}”已删除。"),
+    trash_recording: "要把这段录像移到回收站吗？",
+    trash_video: "要把这个项目移到回收站吗？",
+    no_trash: "这里没有回收站，因此会被永久删除。",
 } }
 
 texts! { SETTINGS: Settings {
@@ -999,6 +1043,9 @@ pub const REASONS: Reasons = &[
     ("cannot open {}", "无法打开 {}"),
     ("cannot read {}", "无法读取 {}"),
     ("cannot use {}", "无法使用 {}"),
+    ("cannot rename {}", "无法重命名 {}"),
+    ("cannot restore {}", "无法恢复 {}"),
+    ("the trash is full", "回收站已满"),
 
     // The system.
     ("No such file or directory", "没有这个文件或文件夹"),

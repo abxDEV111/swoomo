@@ -949,7 +949,7 @@ fn bytes(path: &Path) -> u64 {
 }
 
 /// "3.4 GB", as file managers write it.
-fn amount(bytes: u64) -> String {
+pub fn amount(bytes: u64) -> String {
     let n = numbers();
     match bytes as f64 {
         b if b >= 99.95e9 => n.gigabytes(b, 0),

@@ -36,7 +36,7 @@ look=$1 part=$2
 small=0; [ "$look" != gnome ] || small=1; [ -z "${SWAP:-}" ] || small=$((1 - small))
 if [ $small = 1 ]; then W=720 H=480 theme=light; else W=1280 H=860 theme=dark; fi
 app= bar=; home=$(mktemp -d); trap 'kill $app $bar 2>/dev/null; rm -rf "$home"' EXIT
-export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME XDG_CACHE_HOME
+export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME
 # U1. The editor opens as large as the screen allows, but here the size counts.
 [ $part = screen ] || export SWOOMO_WINDOW=usual
 settings=$home/.config/swoomo/settings.json
@@ -1014,8 +1014,8 @@ is "the wave is there without it" "$(find "$cache" -name 'system.wave' | wc -l)"
 press Settings; press Editor; press "$proxy"; key Escape
 is "switched on again, it is made at once" "$(setting small_copy), $(complete), $(($(pieces) > 5))" "True, small copy: 100, 1"
 if [ $small = 1 ]; then press Menu; else press "This recording"; fi
-press "Delete this recording"; sleep .3; shot 83-delete; press Delete; sleep .8
-is "nothing stays of a deleted recording" "$([ -e "$p" ] && echo there), $(find "$cache" -mindepth 1 | wc -l)" ", 0"
+press "Delete this recording"; sleep .3; shot 83-delete; press "Move to the trash"; sleep .8
+is "nothing stays of a deleted recording, but it is in the trash" "$([ -e "$p" ] && echo there), $(find "$cache" -mindepth 1 | wc -l), $(ls "$home/.local/share/Trash/files")" ", 0, demo.swoomo"
 
 elif [ $part = film ]; then
 # R17. A video of another program.
@@ -1058,6 +1058,8 @@ is "the video is as long as what is left" "$(ffprobe -v error -show_entries form
 press Export; sleep .6; shot 154-export; is "the window for exports knows its size" "$(count 'Size: ')" 1; key Escape
 is "a small copy is made as always" "$([ "$(find "$home/.cache/swoomo" -name '*.mkv' | wc -l)" -gt 3 ] && echo yes)" yes
 if [ $small = 1 ]; then press Menu; else press "This video"; fi
+# U8. As if there was no trash.
+mkdir -p "$home/.local/share"; chmod 555 "$home/.local/share"
 press "Remove from Swoomo"; sleep .3; shot 155-remove; press Remove; sleep .8
 is "removed from Swoomo, the film itself stays" "$([ -e "$p" ] && echo there) $(stat -c %h "$film")" " 1"
 

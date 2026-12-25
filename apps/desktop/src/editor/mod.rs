@@ -30,6 +30,7 @@ mod zoom;
 
 use crate::engine::{Shared, lock};
 use crate::icons::Icon;
+use crate::manage::{self, Naming, why_not};
 use crate::settings::{self, NewLook, Settings};
 use crate::settings_window::{self, Page, SettingsWindow};
 use crate::shelf::Shelf;
@@ -43,18 +44,19 @@ use export::Export;
 use hearing::Hearing;
 use history::History;
 use item::{Items, New};
+pub use background::{Recorder, be_nice};
 pub use keys::key_table;
 use little::Little;
 use looks::{Memory, Sending};
 use own::{Got, Purpose};
 use panel::{Ask, Panel, Video};
 use play::Transport;
-use preview::{Ahead, Preview, Screen, Want};
+use preview::{Ahead, Card, Preview, Screen, Want};
 use rail::{Go, Group};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_export::{Held, Movie, Sounds, Wave, title_whole};
+use swoomo_export::{Held, Hold, Movie, Sounds, Wave, title_whole};
 use swoomo_project::{CameraLook, ClickEffect, Clip, Crop, Cuts, Edit, Effect, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Sound, Title, Track as Heard, View, Wall, ZoomPart};
 use swoomo_render::Area;
 use timeline::{Act, Given, Lane, Timeline, Track};
@@ -204,6 +206,13 @@ pub struct Editor {
     message: Option<Message>,
     /// Asks before deleting.
     deleting: bool,
+    /// U8. Nobody else moves the project while it is open here.
+    hold: Option<Hold>,
+    /// While its name is being changed.
+    naming: Option<Naming>,
+    /// Where the white line goes once the recording is open again.
+    back_to: Option<i64>,
+    card: Option<Card>,
     /// The window has been made to fit the screen.
     placed: bool,
     stats: Option<Stats>,
@@ -303,7 +312,8 @@ impl Editor {
             (timeline::lanes(notes, items, has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()), import), import)
         });
         let card = cc.wgpu_render_state.as_ref().map(|g| (g.device.clone(), g.queue.clone()));
-        let preview = Preview::start(project.clone(), card, cc.egui_ctx.clone());
+        let preview = Preview::start(project.clone(), card.clone(), cc.egui_ctx.clone());
+        let hold = swoomo_export::hold(project.dir());
         let now = Instant::now();
         let memory = Memory::start(Shelf::open(), &project.pictures(), &edit, import);
         Ok(Self {
@@ -342,6 +352,10 @@ impl Editor {
             changed: None,
             message,
             deleting: false,
+            hold,
+            naming: None,
+            back_to: None,
+            card,
             placed: false,
             stats: std::env::var_os("SWOOMO_STATS").map(|_| Stats { since: now, last: 0, frames: 0, longest: Duration::ZERO, at: now }),
         })
@@ -356,6 +370,59 @@ impl Editor {
     fn looks_at(&self) -> Option<((f32, f32), f32)> {
         let (o, (spot, level)) = (self.open.as_ref()?, self.looks_at?);
         Some((spot, level / o.movie.closer(&self.edit)))
+    }
+
+    /// U8. Whether the project can get another name now.
+    fn can_rename(&self) -> bool {
+        self.open.is_some() && self.cropping.is_none() && !self.export.is_open()
+    }
+
+    /// U8. Gives the project's folder another name, and opens the recording again
+    /// from there. Everything else stays as it is, also what can be undone.
+    fn rename(&mut self, new: &str, ctx: &egui::Context) {
+        self.save();
+        self.hold = None;
+        let done = manage::rename(self.project.dir(), new);
+        match done {
+            Ok(p) => {
+                self.project = p;
+                (self.naming, self.message) = (None, None);
+                self.back_to = self.open.take().map(|o| o.transport.now());
+                self.preview = Preview::start(self.project.clone(), self.card.clone(), ctx.clone());
+                self.memory.finish();
+                self.memory = Memory::start(Shelf::open(), &self.project.pictures(), &self.edit, self.import);
+                ctx.send_viewport_cmd(ViewportCommand::Title(format!("{} - Swoomo", self.name())));
+            }
+            Err(no) => {
+                self.message = Some(Message::error(why_not(&no, &self.name(), new)));
+                if let Some(n) = &mut self.naming {
+                    n.refuse();
+                }
+            }
+        }
+        self.hold = swoomo_export::hold(self.project.dir());
+    }
+
+    /// U8. To the trash, or for good if there is none. Then the window closes.
+    fn throw_away(&mut self, ctx: &egui::Context) {
+        // It can come back from there, with all changes.
+        self.save();
+        self.hold = None;
+        let done = match manage::throw_away(self.project.dir()) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => crate::engine::delete(self.project.dir()).map_err(|e| why(&e)),
+            Err(no) => Err(why_not(&no, &self.name(), "")),
+        };
+        match done {
+            Ok(()) => {
+                self.changed = None;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Err(why) => {
+                self.message = Some(Message::error(why));
+                self.hold = swoomo_export::hold(self.project.dir());
+            }
+        }
     }
 
     fn save(&mut self) {
@@ -657,6 +724,9 @@ impl Editor {
             // Plays by itself in tests without a keyboard.
             if std::env::var_os("SWOOMO_STATS").is_some_and(|v| v == "play") {
                 o.play(0, &self.edit);
+            }
+            if let Some(t) = self.back_to.take() {
+                o.transport.stop(t);
             }
             o
         });
@@ -1076,20 +1146,17 @@ impl Editor {
     fn delete(&mut self, ctx: &egui::Context) {
         let m = egui::Modal::new(egui::Id::unique("delete")).frame(sheet(ctx)).show(ctx, |ui| {
             ui.set_width(340.0);
+            let (p, trash) = (words::projects(), swoomo_export::has_trash(self.project.dir()));
             let (sure, about, delete) = if self.import { (w().remove_sure, w().remove_about, w().remove) } else { (w().delete_sure, w().delete_exports, w().delete) };
+            // U8.
+            let (sure, delete) = if trash { (if self.import { p.trash_video } else { p.trash_recording }, p.to_trash) } else { (sure, delete) };
             title(ui, sure);
             ui.add(Label::new(dim(about)).wrap());
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.add(egui::Button::new(RichText::new(delete).color(colors().red)).min_size(vec2(0.0, 32.0))).clicked() {
                     self.deleting = false;
-                    match crate::engine::delete(self.project.dir()) {
-                        Ok(()) => {
-                            self.changed = None;
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
-                        }
-                        Err(e) => self.message = Some(Message::error(why(&e))),
-                    }
+                    self.throw_away(ctx);
                 }
                 if button(ui, w().keep).clicked() {
                     self.deleting = false;

@@ -25,7 +25,7 @@ fi
 
 box=${1%-*} part=${1#*-}
 app=; home=$(mktemp -d); trap 'kill $app 2>/dev/null || true; pkill -f -- "--edit $home" || true; chmod -R u+w "$home"; rm -rf "$home"' EXIT
-export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME XDG_CACHE_HOME
+export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME
 settings=$home/.config/swoomo/settings.json videos=$home/Videos/Swoomo
 mkdir -p "$videos" "${settings%/*}"
 wrong=0
@@ -189,12 +189,13 @@ pull "Move the bar" -200 -300 20; is "it is somewhere else" "$moved" -200,-300
 x mousemove $(spot "Move the bar") sleep .2 click --repeat 2 --delay 90 1; sleep .7
 is "a double click brings it back" "$(bar)" "$usual"
 
-for name in "Recent recordings" Settings Countdown "Choose a camera" Settings "Choose a microphone"; do
+for name in Settings Countdown "Choose a camera" Settings "Choose a microphone"; do
   press "$name"; read -r _ y _ h < <(panel); is "$name ends above the bar" $((y + h)) 1002; is "the bar stays" "$(bar)" "$usual"
 done
 press "Choose a microphone"; is "the same button closes it" "$(panel)" ""
 press Settings; x mousemove 100 500 click 1; sleep .6; is "a click elsewhere closes it" "$(panel)" ""
 press Settings; x key Escape; sleep .6; is "Escape closes it" "$(panel)" ""
+press Projects 1; is "a button opens the window with all projects" "$(pgrep -c -P $app -f -- --projects)" 1; pkill -P $app -f -- --projects || true; sleep .5
 press Mic; is "microphone off" "$(key microphone)" False; press Mic; is "microphone on" "$(key microphone)" True
 
 mirror() { windows '^Swoomo camera$' | tr -d '\n'; }
@@ -332,7 +333,7 @@ echo '{"setup_seen":true,"countdown":3,"theme":"light"}' >"$settings"
 start; shot bar; is "the bar fits, with icons only" "$(bar)" "$usual"; is "and is light" "$(ground)" light
 # shellcheck disable=SC2046
 x mousemove $(spot Camera); sleep 1.2; is "an icon says what it is" "$(grep -c "	Camera	Label	root" "$home/places.bar.screen")" 1
-for name in "Choose a microphone" "Choose a camera" Countdown "Recent recordings" Settings; do
+for name in "Choose a microphone" "Choose a camera" Countdown Settings; do
   press "$name"; read -r a b w h < <(panel); is "$name fits above it" "$((a >= 0 && b >= 0 && a + w <= 720 && b + h <= 402))$(piled)" 1
 done
 shot settings

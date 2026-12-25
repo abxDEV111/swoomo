@@ -10,9 +10,10 @@ anyhow.workspace = true
 # Without the part whose licence is not clear, and without its own program.
 gifski = { version = "1.34", default-features = false }
 imgref = "1"
+libc = "0.2"
 png = "0.18"
 rgb = "0.8"
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 swoomo-audio = { path = "../audio" }
 swoomo-cursors = { path = "../cursors" }
 swoomo-media = { path = "../media" }

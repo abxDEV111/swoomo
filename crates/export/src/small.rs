@@ -91,7 +91,7 @@ fn factor(width: u32, height: u32) -> usize {
 }
 
 /// The recording's own number. It stays the same when the project is renamed.
-fn number(project: &Project) -> anyhow::Result<String> {
+pub(crate) fn number(project: &Project) -> anyhow::Result<String> {
     let r = project.load()?;
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let mut add = |v: u64| v.to_le_bytes().iter().for_each(|b| hash = (hash ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
@@ -171,9 +171,13 @@ pub fn folder(movie: &Movie, cache: &Path) -> Option<PathBuf> {
     let project = &movie.project;
     let dir = cache.join(number(project).ok()?);
     fs::create_dir_all(&dir).ok()?;
-    let place = project.dir().canonicalize().ok()?;
-    fs::write(dir.join("of"), place.as_os_str().as_bytes()).ok()?;
+    place_of(project, &dir).ok()?;
     Some(dir)
+}
+
+/// Writes down in `dir`, which belongs to this project, where the project is.
+pub(crate) fn place_of(project: &Project, dir: &Path) -> std::io::Result<()> {
+    fs::write(dir.join("of"), project.dir().canonicalize()?.as_os_str().as_bytes())
 }
 
 impl Small {

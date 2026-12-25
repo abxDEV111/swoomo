@@ -10,6 +10,20 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.18.0 (25 December 2026)
+
+### New
+
+- A window with all your projects, as cards with large pictures or as a list. It opens from the recording bar and from the editor. You can search, sort by date, name, length or size, and do everything with the keyboard too.
+- Projects can get another name: in that window with F2 or the menu, and in the editor with a click on the name at the top. The folder on your disk gets the same name.
+- Deleted projects go to the trash of your desktop, and Undo brings them back. Where there is no trash, Swoomo asks first.
+
+### Changed
+
+- The button for all projects takes the place of the list "Recent recordings" in the recording bar.
+- In the editor, the arrow beside the name opens the menu of the recording.
+
+
 ## 0.17.0 (25 December 2026)
 
 ### New

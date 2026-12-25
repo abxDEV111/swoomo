@@ -2,7 +2,7 @@
 //! it is a function, because other languages put the words in another order and
 //! count in other ways.
 //!
-//! `bar`, `editor`, `settings` and `numbers` have the tables and their English
+//! `bar`, `editor`, `projects`, `settings` and `numbers` have the tables and their English
 //! texts. Every other language has a file of its own with the same texts in the
 //! same order, and nothing builds while one of them is missing. What went wrong
 //! in the recorder or in an export arrives in English, and `reasons` translates it.
@@ -17,6 +17,7 @@ mod french;
 mod german;
 mod italian;
 pub mod numbers;
+pub mod projects;
 pub mod reasons;
 mod russian;
 pub mod settings;
@@ -72,6 +73,7 @@ pub struct Words {
     code: &'static str,
     pub bar: bar::Bar,
     pub editor: editor::Editor,
+    pub projects: projects::Projects,
     pub settings: settings::Settings,
     pub numbers: numbers::Numbers,
     reasons: reasons::Reasons,
@@ -80,12 +82,12 @@ pub struct Words {
 /// In the order of `LANGUAGES`. English comes first: it speaks when nobody asked
 /// for anything else.
 pub static ALL: [Words; 6] = [
-    Words { own: "English", code: "en", bar: bar::ENGLISH, editor: editor::ENGLISH, settings: settings::ENGLISH, numbers: numbers::ENGLISH, reasons: &[] },
-    Words { own: "Deutsch", code: "de", bar: german::BAR, editor: german::EDITOR, settings: german::SETTINGS, numbers: german::NUMBERS, reasons: german::REASONS },
-    Words { own: "Français", code: "fr", bar: french::BAR, editor: french::EDITOR, settings: french::SETTINGS, numbers: french::NUMBERS, reasons: french::REASONS },
-    Words { own: "Italiano", code: "it", bar: italian::BAR, editor: italian::EDITOR, settings: italian::SETTINGS, numbers: italian::NUMBERS, reasons: italian::REASONS },
-    Words { own: "Русский", code: "ru", bar: russian::BAR, editor: russian::EDITOR, settings: russian::SETTINGS, numbers: russian::NUMBERS, reasons: russian::REASONS },
-    Words { own: "简体中文", code: "zh", bar: chinese::BAR, editor: chinese::EDITOR, settings: chinese::SETTINGS, numbers: chinese::NUMBERS, reasons: chinese::REASONS },
+    Words { own: "English", code: "en", bar: bar::ENGLISH, editor: editor::ENGLISH, projects: projects::ENGLISH, settings: settings::ENGLISH, numbers: numbers::ENGLISH, reasons: &[] },
+    Words { own: "Deutsch", code: "de", bar: german::BAR, editor: german::EDITOR, projects: german::PROJECTS, settings: german::SETTINGS, numbers: german::NUMBERS, reasons: german::REASONS },
+    Words { own: "Français", code: "fr", bar: french::BAR, editor: french::EDITOR, projects: french::PROJECTS, settings: french::SETTINGS, numbers: french::NUMBERS, reasons: french::REASONS },
+    Words { own: "Italiano", code: "it", bar: italian::BAR, editor: italian::EDITOR, projects: italian::PROJECTS, settings: italian::SETTINGS, numbers: italian::NUMBERS, reasons: italian::REASONS },
+    Words { own: "Русский", code: "ru", bar: russian::BAR, editor: russian::EDITOR, projects: russian::PROJECTS, settings: russian::SETTINGS, numbers: russian::NUMBERS, reasons: russian::REASONS },
+    Words { own: "简体中文", code: "zh", bar: chinese::BAR, editor: chinese::EDITOR, projects: chinese::PROJECTS, settings: chinese::SETTINGS, numbers: chinese::NUMBERS, reasons: chinese::REASONS },
 ];
 
 /// The languages to choose from, as their speakers call them.
@@ -125,6 +127,10 @@ pub fn bar() -> &'static bar::Bar {
 
 pub fn editor() -> &'static editor::Editor {
     &now().editor
+}
+
+pub fn projects() -> &'static projects::Projects {
+    &now().projects
 }
 
 pub fn settings() -> &'static settings::Settings {

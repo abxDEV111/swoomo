@@ -6,6 +6,7 @@ mod glance;
 mod import;
 mod item;
 mod limit;
+mod manage;
 mod movie;
 mod note;
 mod picture;
@@ -22,6 +23,7 @@ pub use gif::{GifQuality, GifSettings, estimate_gif, export_gif};
 pub use glance::{Glance, Little};
 pub use import::{Imported, import};
 pub use item::{COMES, in_video_between, item_in_video};
+pub use manage::{Cover, Hold, No, Trashed, cover, has_trash, hold, in_use, name_of, rename, size_of, throw_away};
 pub use movie::{Ground, Held, Look, Movie, Player, Shot, Within, in_video};
 pub use note::{Missing, Notes};
 /// The font of the texts, and of the window.

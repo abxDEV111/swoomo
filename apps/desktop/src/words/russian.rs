@@ -10,6 +10,7 @@
 use super::bar::Bar;
 use super::editor::Editor;
 use super::numbers::Numbers;
+use super::projects::Projects;
 use super::reasons::Reasons;
 use super::settings::Settings;
 use super::{texts, words};
@@ -74,7 +75,6 @@ texts! { BAR: Bar {
     seconds(n): format!("{n}\u{a0}с"),
     seconds_long(n): format!("{n}\u{a0}с"),
     open_video: "Открыть видео",
-    recent: "Последние записи",
     settings: "Настройки",
     record: "Записать",
     stop: "Стоп",
@@ -114,9 +114,7 @@ texts! { BAR: Bar {
     videos: "Видео",
     no_videos: "Здесь нет видео.",
     open_folder: "Открыть папку",
-    no_recordings: "Здесь появятся ваши записи.",
     edit: "Изменить",
-    edit_this(name): format!("Изменить: {name}"),
     welcome: "Добро пожаловать в Swoomo",
     welcome_about: "Записывайте экран, а зумы последуют за вашими щелчками. Вот что работает в вашей системе:",
     shortcuts: "Сочетания клавиш",
@@ -760,7 +758,53 @@ texts! { EDITOR: Editor {
     key_undo_does: "Отменить",
     key_redo_does: "Вернуть",
     key_escape_does: "Снять выбор или отложить перо",
+    key_rename_does: "Переименовать эту запись",
     key_list_does: "Этот список",
+} }
+
+texts! { PROJECTS: Projects {
+    // The row at the top.
+    title: "Проекты",
+    search: "Поиск",
+    clear: "Очистить поиск",
+    sort: "Сортировка:",
+    newest: "Сначала новые",
+    by_name: "По имени",
+    longest: "Сначала длинные",
+    largest: "Сначала большие",
+    cards: "Карточки",
+    list: "Список",
+
+    // The projects.
+    name: "Имя",
+    date: "Дата",
+    length: "Длина",
+    size: "Размер",
+    more(name): format!("Ещё: {name}"),
+    rename: "Переименовать",
+    to_trash: "В корзину",
+    delete_key: "Delete",
+    from_computer: "Видео с вашего компьютера",
+    is_open(name): format!("Проект «{name}» уже открыт в другом окне."),
+    empty: "Здесь появятся ваши записи.",
+    nothing_found: "Проектов с таким именем нет.",
+    count(n): count(n, ["проект", "проекта", "проектов"]),
+
+    // Renaming.
+    rename_this(name): format!("Переименовать «{name}»"),
+    new_name: "Новое имя",
+    taken(name): format!("Имя «{name}» уже занято. Выберите другое."),
+    bad_name: "Такое имя не подходит. Оно не может быть пустым или очень длинным, начинаться с точки или содержать косую черту.",
+    in_use(name): format!("Проект «{name}» открыт в другом окне Swoomo. Сначала закройте его там."),
+    failed(name, why): format!("С проектом «{name}» ничего не изменилось: {why}"),
+
+    // The trash.
+    in_trash(name): format!("Проект «{name}» в корзине."),
+    undo: "Отменить",
+    gone(name): format!("Проект «{name}» удалён."),
+    trash_recording: "Переместить эту запись в корзину?",
+    trash_video: "Переместить этот проект в корзину?",
+    no_trash: "Здесь нет корзины, поэтому удаление будет окончательным.",
 } }
 
 texts! { SETTINGS: Settings {
@@ -1010,6 +1054,9 @@ pub const REASONS: Reasons = &[
     ("cannot open {}", "не удаётся открыть {}"),
     ("cannot read {}", "не удаётся прочитать {}"),
     ("cannot use {}", "не удаётся использовать {}"),
+    ("cannot rename {}", "не удаётся переименовать {}"),
+    ("cannot restore {}", "не удаётся восстановить {}"),
+    ("the trash is full", "корзина заполнена"),
 
     // The system.
     ("No such file or directory", "нет такого файла или папки"),

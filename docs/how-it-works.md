@@ -38,7 +38,7 @@ screen and pointer     microphone, sound, camera     click helper (Wayland only)
 
 | Folder | What it does |
 | --- | --- |
-| `apps/desktop` | The recording bar, the editor and the settings, with `egui` |
+| `apps/desktop` | The recording bar, the editor, the window with all projects and the settings, with `egui` |
 | `crates/capture` | Pictures, pointer and clicks, from X11 or from the Wayland portal |
 | `crates/camera` | The webcam, straight from the kernel (V4L2), and a made-up one for tests |
 | `crates/audio` | Records and plays through the sound server |
@@ -74,7 +74,9 @@ My recording.swoomo/
 - **Formats have a number,** `schema_version`. For every change of a format, raise it and add a step that reads the older one, with a test. A file from a newer version is refused with a reason.
 - **`project.json` is written beside the old one and then moved over it,** so a crash never leaves half a file. Values out of range are repaired when it is read, because the file may come from someone else.
 - **Matroska and WAV** can still be read when a program dies while writing them.
-- **Small copies** for fast editing, sound waves and cleaned voices are in `~/.cache/swoomo`, 2 GB at most. Everything there can be deleted; Swoomo makes it again.
+- **The name of the folder is the name of the project (U8),** and nothing else knows it. So renaming moves the folder, and the system's own call for that never replaces another one. A window that works with a project holds a lock on its folder (`flock`). As long as anybody holds it, nobody else can rename or delete it.
+- **Deleted projects go to the trash of the desktop,** as [freedesktop.org](https://specifications.freedesktop.org/trash-spec/latest/) describes it, on the same disk. `crates/export/src/manage.rs` does all of this, and draws the small pictures of the projects.
+- **Small copies** for fast editing, sound waves, cleaned voices and the pictures of the projects are in `~/.cache/swoomo`, 2 GB at most. Everything there can be deleted; Swoomo makes it again.
 
 ## Time
 
@@ -299,3 +301,4 @@ Code, tests and commits name features by these IDs. Some numbers are missing: th
 | U5 | Languages | English, German, French, Italian, Russian, Simplified Chinese |
 | U6 | Logo | Four wings of a wasp |
 | U7 | Versions | One number for the whole app |
+| U8 | All projects | A window with cards or a list: search, sort, rename, delete with undo, show in folder |

@@ -7,8 +7,9 @@ use super::timeline::{Lane, clock};
 use super::tools::{PICTURE, SECOND};
 use crate::icons::{Icon, icon};
 use crate::logo;
-use crate::theme::{TOOL_SPARE, button, colors, cut_off, digits, dim, divider, entry, focus_ring, icon_button, medium, named, primary, rail, repeats, small_button, strong, tool};
-use crate::words::{editor as w, numbers, why};
+use crate::manage::{Naming, Said};
+use crate::theme::{TOOL_SPARE, button, colors, cut_off, digits, dim, divider, entry, entry_with, focus_ring, icon_button, medium, named, primary, rail, repeats, small_button, strong, tool};
+use crate::words::{editor as w, numbers, projects, why};
 use eframe::egui::{self, Align, Layout, Popup, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use std::time::Duration;
 use swoomo_motion::LEAD;
@@ -100,26 +101,19 @@ fn time(ui: &mut Ui, now: i64, length: i64) {
     b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, (w().time)(&now, &all)));
 }
 
-/// The recording's name, as a button if there is a menu for it. Then `menu` is
-/// what the menu is about.
-fn name(ui: &mut Ui, text: &str, room: f32, menu: Option<&str>) -> Response {
-    let more = if menu.is_some() { 34.0 } else { 8.0 };
-    let g = cut_off(ui, text, strong(13.5), colors().text, (room - more).max(20.0));
-    let (r, b) = ui.allocate_exact_size(vec2(g.size().x + more, 32.0), if menu.is_some() { Sense::click() } else { Sense::hover() });
-    if menu.is_some() && (b.hovered() || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&b))) {
-        ui.painter().rect_filled(r, 9.0, colors().hover);
+/// U8. The recording's name. A click changes it.
+fn name(ui: &mut Ui, text: &str, room: f32, ready: bool) -> Response {
+    let g = cut_off(ui, text, strong(13.5), colors().text, (room - 16.0).max(20.0));
+    let (r, b) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 32.0), if ready { Sense::click() } else { Sense::hover() });
+    if ready && b.hovered() {
+        ui.painter().rect_filled(r.shrink2(vec2(0.0, 1.0)), 9.0, colors().hover);
     }
-    let left = r.left() + if menu.is_some() { 8.0 } else { 2.0 };
     let short = g.elided;
-    ui.painter().galley(pos2(left, r.center().y - g.size().y / 2.0), g, colors().text);
-    if let Some(about) = menu {
-        icon(ui.painter(), Icon::Down, pos2(r.right() - 14.0, r.center().y), 14.0, colors().dim);
-        named(&b, about, None);
-        focus_ring(ui, &b, 9);
-    } else {
-        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-    }
-    if short { b.on_hover_text(text) } else { b }
+    ui.painter().galley(pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, colors().text);
+    let rename = (projects().rename_this)(text);
+    named(&b, &rename, None);
+    focus_ring(ui, &b, 9);
+    b.on_hover_text(if short { &rename } else { projects().rename })
 }
 
 /// E21. The width of the bar in a narrow window.
@@ -165,8 +159,34 @@ impl Editor {
         }
     }
 
+    /// U8.
+    fn all_projects(&mut self) {
+        if let Err(e) = crate::projects::open() {
+            self.message = Some(Message::error(why(&e)));
+        }
+    }
+
+    /// U8. The name, or the field to change it, at most `room` wide.
+    fn name_or_field(&mut self, ui: &mut Ui, text: &str, room: f32) {
+        let Some(n) = &mut self.naming else {
+            if name(ui, text, room, self.can_rename()).clicked() {
+                self.naming = Some(Naming::new(self.project.dir()));
+            }
+            return;
+        };
+        let (place, _) = ui.allocate_exact_size(vec2(room.clamp(80.0, 300.0), 30.0), Sense::hover());
+        match n.field(ui, place, 13.5) {
+            Some(Said::New(new)) => self.rename(&new, ui.ctx()),
+            Some(Said::Nothing) => (self.naming, self.message) = (None, None),
+            None => {}
+        }
+    }
+
     /// The part of the menus about this recording.
     fn about_recording(&mut self, ui: &mut Ui) {
+        if ui.add_enabled_ui(self.can_rename(), |ui| entry_with(ui, Icon::Pen, projects().rename, "F2", colors().text)).inner.clicked() {
+            self.naming = Some(Naming::new(self.project.dir()));
+        }
         if entry(ui, Icon::Folder, w().show_in_folder, colors().text).clicked()
             && let Some(Err(e)) = self.project.dir().parent().map(crate::desktop::open)
         {
@@ -185,6 +205,9 @@ impl Editor {
             ui.spacing_mut().item_spacing.y = 2.0;
             if entry(ui, Icon::Record, w().new_recording, colors().text).clicked() {
                 self.new_recording();
+            }
+            if entry(ui, Icon::Cards, projects().title, colors().text).clicked() {
+                self.all_projects();
             }
             if entry(ui, Icon::Gear, w().settings, colors().text).clicked() {
                 self.open_settings();
@@ -225,6 +248,9 @@ impl Editor {
                 self.menu(ui);
             }
             logo::show(ui, 24.0, None);
+            if !tiny && icon_button(ui, Icon::Cards, projects().title).clicked() {
+                self.all_projects();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add_enabled_ui(self.open.is_some() && self.cropping.is_none(), |ui| primary(ui, w().export)).inner.clicked()
                     && let Some(o) = &self.open
@@ -242,7 +268,7 @@ impl Editor {
                     let copying = self.open.as_ref().and_then(|o| o.background.progress());
                     if tiny {
                         let room = if copying.is_some() { SMALL_BAR + 8.0 } else { 0.0 };
-                        name(ui, &text, ui.available_width() - TWO - size - 16.0 - room, None);
+                        self.name_or_field(ui, &text, ui.available_width() - TWO - size - 16.0 - room);
                         if let Some(done) = copying {
                             copy_progress(ui, done, false);
                         }
@@ -260,7 +286,10 @@ impl Editor {
                     let wide = |t: &str| ui.painter().layout_no_wrap(t.into(), egui::FontId::proportional(12.0), colors().dim).size().x;
                     let state = (45.0 + wide(w().saved).max(wide(w().saving))).max(130.0);
                     let copy = if copying.is_some() { progress_width(ui.painter()) + 32.0 } else { 0.0 };
-                    let b = name(ui, &text, (ui.available_width() - TWO - size - state - copy).min(420.0), Some(if self.import { w().this_video } else { w().this_recording }));
+                    self.name_or_field(ui, &text, (ui.available_width() - TWO - size - state - copy - 30.0).min(400.0));
+                    // The arrow belongs to the name.
+                    ui.add_space(-6.0);
+                    let b = small_button(ui, Icon::Down, if self.import { w().this_video } else { w().this_recording }, 26.0, 14.0);
                     Popup::menu(&b).gap(6.0).show(|ui| {
                         ui.set_min_width(220.0);
                         ui.spacing_mut().item_spacing.y = 2.0;

@@ -454,6 +454,19 @@ pub fn primary(ui: &mut Ui, text: &str) -> Response {
     r
 }
 
+/// The same with an icon, and without a name if there is no room.
+pub fn primary_with(ui: &mut Ui, i: Icon, text: &str, names: bool) -> Response {
+    let c = colors();
+    let g = ui.painter().layout_no_wrap(if names { text.into() } else { String::new() }, strong(12.5), c.on_accent);
+    let (rect, r) = ui.allocate_exact_size(vec2(if names { g.size().x + 45.0 } else { 34.0 }, 32.0), Sense::click());
+    ui.painter().rect_filled(rect, 9.0, if r.hovered() { mix(c.accent, c.text, 0.12) } else { c.accent });
+    icon(ui.painter(), i, rect.left_center() + vec2(if names { 19.0 } else { 17.0 }, 0.0), 17.0, c.on_accent);
+    ui.painter().galley(rect.left_center() + vec2(33.0, -g.size().y / 2.0), g, c.on_accent);
+    named(&r, text, None);
+    focus_ring(ui, &r, 9);
+    if names { r } else { r.on_hover_text(text) }
+}
+
 /// Any other action.
 pub fn button(ui: &mut Ui, text: &str) -> Response {
     ui.add(egui::Button::new(text).min_size(vec2(0.0, 32.0)))
@@ -486,8 +499,14 @@ pub fn opener(ui: &mut Ui, text: &str, name: &str) -> Response {
 
 /// One line of a menu.
 pub fn entry(ui: &mut Ui, i: Icon, text: &str, color: Color32) -> Response {
+    entry_with(ui, i, text, "", color)
+}
+
+/// The same with the key that does it.
+pub fn entry_with(ui: &mut Ui, i: Icon, text: &str, key: &str, color: Color32) -> Response {
     let g = ui.painter().layout_no_wrap(text.into(), medium(12.5), color);
-    let own = g.size().x + 52.0;
+    let key = ui.painter().layout_no_wrap(key.into(), FontId::proportional(11.5), colors().dim);
+    let own = g.size().x + 52.0 + if key.size().x > 0.0 { key.size().x + 20.0 } else { 0.0 };
     // The first time, egui asks how wide the menu wants to be.
     let width = if ui.is_sizing_pass() { own } else { ui.available_width().max(own) };
     let (rect, r) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
@@ -496,6 +515,7 @@ pub fn entry(ui: &mut Ui, i: Icon, text: &str, color: Color32) -> Response {
     }
     icon(ui.painter(), i, rect.left_center() + vec2(18.0, 0.0), 17.0, color);
     ui.painter().galley(rect.left_center() + vec2(36.0, -g.size().y / 2.0), g, color);
+    ui.painter().galley(rect.right_center() - vec2(12.0 + key.size().x, key.size().y / 2.0), key, colors().dim);
     named(&r, text, None);
     done_with(ui, &r);
     r
@@ -909,8 +929,11 @@ pub fn advice(p: &Painter, picture: Rect, text: &str) {
     p.galley(r.center() - g.rect.center().to_vec2(), g, Color32::WHITE);
 }
 
+/// Beside a picture that does not fill its place.
+pub const BESIDE_PICTURE: Color32 = Color32::from_rgb(8, 9, 10);
+
 /// Behind white letters on any picture.
-const ON_PICTURE: Color32 = Color32::from_rgba_unmultiplied_const(14, 14, 20, 200);
+pub const ON_PICTURE: Color32 = Color32::from_rgba_unmultiplied_const(14, 14, 20, 200);
 
 /// A dark sign with white text, on a picture or a segment.
 pub fn sign(p: &Painter, at: Pos2, anchor: Align2, text: &str, size: f32) -> Rect {
@@ -1013,7 +1036,7 @@ mod tests {
     /// that have no font of their own for them.
     #[test]
     fn u5_our_fonts_have_every_letter_of_our_texts() {
-        let files = [include_str!("words/mod.rs"), include_str!("words/bar.rs"), include_str!("words/editor.rs"), include_str!("words/settings.rs"), include_str!("words/german.rs"), include_str!("words/french.rs"), include_str!("words/italian.rs"), include_str!("words/russian.rs"), include_str!("words/chinese.rs")];
+        let files = [include_str!("words/mod.rs"), include_str!("words/bar.rs"), include_str!("words/editor.rs"), include_str!("words/projects.rs"), include_str!("words/settings.rs"), include_str!("words/german.rs"), include_str!("words/french.rs"), include_str!("words/italian.rs"), include_str!("words/russian.rs"), include_str!("words/chinese.rs")];
         let lines = files.iter().flat_map(|f| f.lines()).filter(|l| !l.trim_start().starts_with("//"));
         let mut all: Vec<char> = lines.flat_map(str::chars).filter(|c| !c.is_ascii()).chain(['\u{a0}', '\u{202f}']).collect();
         all.sort_unstable();

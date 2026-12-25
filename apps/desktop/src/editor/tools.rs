@@ -9,6 +9,7 @@ use super::crop::Cropping;
 use super::item::New;
 use super::timeline::{Lane, in_row};
 use super::zoom;
+use crate::manage::Naming;
 use crate::theme::steered;
 use crate::words::editor as w;
 use eframe::egui::{self, Event, Key, Modifiers, Popup};
@@ -448,7 +449,7 @@ impl Editor {
 
     /// Whether something is in front of the editor, or takes the keys itself.
     pub(super) fn covered(&self, ctx: &egui::Context) -> bool {
-        self.export.is_open() || self.own.is_open() || self.deleting || self.look_gone.is_some() || self.help || self.settings_window.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
+        self.export.is_open() || self.own.is_open() || self.deleting || self.naming.is_some() || self.look_gone.is_some() || self.help || self.settings_window.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
     }
 
     /// On a busy computer several keys can come at once. They count one by one,
@@ -475,6 +476,9 @@ impl Editor {
         let pressed = |k: Key| with(Modifiers::NONE, k);
         if with(Modifiers::COMMAND, Key::Slash) {
             self.help = true;
+        }
+        if self.can_rename() && pressed(Key::F2) {
+            self.naming = Some(Naming::new(self.project.dir()));
         }
         // Before any button that has the focus gets it.
         if pressed(Key::Space) || pressed(Key::K) {

@@ -12,6 +12,7 @@
 use super::bar::Bar;
 use super::editor::Editor;
 use super::numbers::Numbers;
+use super::projects::Projects;
 use super::reasons::Reasons;
 use super::settings::Settings;
 use super::{texts, words};
@@ -70,7 +71,6 @@ texts! { BAR: Bar {
     seconds(n): format!("{n}\u{a0}s"),
     seconds_long(n): format!("{n}\u{a0}s"),
     open_video: "Ouvrir une vidéo",
-    recent: "Enregistrements récents",
     settings: "Paramètres",
     record: "Enregistrer",
     stop: "Arrêter",
@@ -110,9 +110,7 @@ texts! { BAR: Bar {
     videos: "Vidéos",
     no_videos: "Il n’y a pas de vidéos ici.",
     open_folder: "Ouvrir le dossier",
-    no_recordings: "Vos enregistrements apparaîtront ici.",
     edit: "Modifier",
-    edit_this(name): format!("Modifier {name}"),
     welcome: "Bienvenue dans Swoomo",
     welcome_about: "Enregistrez votre écran, et les zooms suivent vos clics. Voici ce qui fonctionne sur votre bureau\u{a0}:",
     shortcuts: "Raccourcis",
@@ -756,7 +754,53 @@ texts! { EDITOR: Editor {
     key_undo_does: "Annuler",
     key_redo_does: "Rétablir",
     key_escape_does: "Ne rien sélectionner, ou poser le crayon",
+    key_rename_does: "Renommer cet enregistrement",
     key_list_does: "Cette liste",
+} }
+
+texts! { PROJECTS: Projects {
+    // The row at the top.
+    title: "Projets",
+    search: "Rechercher",
+    clear: "Effacer la recherche",
+    sort: "Trier\u{a0}:",
+    newest: "Plus récents",
+    by_name: "Nom",
+    longest: "Plus longs",
+    largest: "Plus lourds",
+    cards: "Cartes",
+    list: "Liste",
+
+    // The projects.
+    name: "Nom",
+    date: "Date",
+    length: "Durée",
+    size: "Taille",
+    more(name): format!("Plus\u{a0}: {name}"),
+    rename: "Renommer",
+    to_trash: "Mettre à la corbeille",
+    delete_key: "Suppr",
+    from_computer: "Une vidéo de votre ordinateur",
+    is_open(name): format!("«\u{a0}{name}\u{a0}» est déjà ouvert dans une autre fenêtre."),
+    empty: "Vos enregistrements apparaîtront ici.",
+    nothing_found: "Aucun projet n’a un nom de ce genre.",
+    count(n): if n < 2 { format!("{n} projet") } else { format!("{n} projets") },
+
+    // Renaming.
+    rename_this(name): format!("Renommer «\u{a0}{name}\u{a0}»"),
+    new_name: "Nouveau nom",
+    taken(name): format!("Quelque chose s’appelle déjà «\u{a0}{name}\u{a0}». Choisissez un autre nom."),
+    bad_name: "Ce nom n’est pas possible. Il ne doit être ni vide ni très long, ne pas commencer par un point et ne pas contenir de barre oblique.",
+    in_use(name): format!("«\u{a0}{name}\u{a0}» est ouvert dans une autre fenêtre de Swoomo. Fermez-le d’abord là-bas."),
+    failed(name, why): format!("Rien n’a changé pour «\u{a0}{name}\u{a0}»\u{a0}: {why}"),
+
+    // The trash.
+    in_trash(name): format!("«\u{a0}{name}\u{a0}» est dans la corbeille."),
+    undo: "Annuler",
+    gone(name): format!("«\u{a0}{name}\u{a0}» est supprimé."),
+    trash_recording: "Mettre cet enregistrement à la corbeille\u{202f}?",
+    trash_video: "Mettre ce projet à la corbeille\u{202f}?",
+    no_trash: "Il n’y a pas de corbeille ici, la suppression serait donc définitive.",
 } }
 
 texts! { SETTINGS: Settings {
@@ -1006,6 +1050,9 @@ pub const REASONS: Reasons = &[
     ("cannot open {}", "impossible d’ouvrir {}"),
     ("cannot read {}", "impossible de lire {}"),
     ("cannot use {}", "impossible d’utiliser {}"),
+    ("cannot rename {}", "impossible de renommer {}"),
+    ("cannot restore {}", "impossible de restaurer {}"),
+    ("the trash is full", "la corbeille est pleine"),
 
     // The system.
     ("No such file or directory", "fichier ou dossier introuvable"),

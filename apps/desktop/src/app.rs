@@ -7,11 +7,10 @@ use crate::desktop::wants_no_animations;
 use crate::engine::{self, Do, Handle, Shared, Stage, Start, View, lock, on_x11};
 use crate::panels::Pop;
 use crate::picker::{Answer, Picker, Place, Pointed, Pointing};
-use crate::recent::{self, Old};
 use crate::settings::{Settings, Source};
 use crate::settings_window::{Page, SettingsWindow};
 use crate::theme::{self, colors};
-use crate::videos::Search;
+use crate::videos::{Found, Search};
 use crate::wayland::Region;
 use crate::words::{self, bar as w, numbers, why};
 use eframe::egui::{self, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
@@ -89,7 +88,6 @@ pub struct App {
     focus: Option<egui::Id>,
     picker: Option<Picker>,
     pointing: Option<Pointing>,
-    pub recent: Shared<Option<Vec<Old>>>,
     pub search: Search,
     /// Deleting takes a second click.
     pub sure: bool,
@@ -388,7 +386,6 @@ impl App {
             focus: None,
             picker: None,
             pointing: None,
-            recent: Shared::default(),
             search: Search::No,
             sure: false,
             sent: None,
@@ -423,8 +420,7 @@ impl App {
         match p {
             Panel::Source => self.windows_at = None,
             Panel::Countdown => {}
-            Panel::Videos => self.list_videos(ctx),
-            Panel::Recent => self.recent = recent::load(ctx),
+            Panel::Videos => self.search = Search::here(ctx),
             Panel::Microphones => {
                 let (list, ctx) = (self.microphones.clone(), ctx.clone());
                 std::thread::spawn(move || {
@@ -541,7 +537,11 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if opens { self.me.ask(Do::Quit) } else { ctx.send_viewport_cmd(ViewportCommand::Minimized(true)) }
         }
-        self.follow_search(ctx);
+        match self.search.follow() {
+            Some(Found::Video(video)) => self.me.ask(Do::OpenVideo(video)),
+            Some(Found::NoWindow) => self.open(Panel::Videos, ctx),
+            None => {}
+        }
         self.pull(ctx, &v);
         // It keeps its form as long as it is in the hand.
         if self.pulled.is_none() {
@@ -857,11 +857,15 @@ impl App {
             Press::Open(p) if self.panel == Some(p) => self.close(),
             Press::Open(Panel::Videos) => {
                 self.close();
-                self.find_video(ctx);
+                self.search.start(ctx);
             }
             Press::Open(p) => {
                 self.close();
                 self.open(p, ctx);
+            }
+            Press::Projects => {
+                self.close();
+                self.me.ask(Do::Projects);
             }
             Press::Record => self.record(ctx),
             Press::Quit => self.me.ask(Do::Quit),

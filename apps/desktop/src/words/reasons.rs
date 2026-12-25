@@ -137,6 +137,9 @@ mod tests {
         "which video?",
         "{} exists. Add --force to replace it",
         "{} has no pictures",
+        // A picture of a project that cannot be read is made again.
+        "not a cover",
+        "too large",
     ];
 
     /// The sources put them together, from a sentence and a name.

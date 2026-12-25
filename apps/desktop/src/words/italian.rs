@@ -10,6 +10,7 @@
 use super::bar::Bar;
 use super::editor::Editor;
 use super::numbers::Numbers;
+use super::projects::Projects;
 use super::reasons::Reasons;
 use super::settings::Settings;
 use super::{texts, words};
@@ -63,7 +64,6 @@ texts! { BAR: Bar {
     seconds(n): format!("{n}\u{a0}s"),
     seconds_long(n): format!("{n}\u{a0}s"),
     open_video: "Apri un video",
-    recent: "Registrazioni recenti",
     settings: "Impostazioni",
     record: "Registra",
     stop: "Ferma",
@@ -103,9 +103,7 @@ texts! { BAR: Bar {
     videos: "Video",
     no_videos: "Qui non ci sono video.",
     open_folder: "Apri cartella",
-    no_recordings: "Le tue registrazioni compariranno qui.",
     edit: "Modifica",
-    edit_this(name): format!("Modifica {name}"),
     welcome: "Ti diamo il benvenuto in Swoomo",
     welcome_about: "Registra lo schermo, e gli zoom seguono i tuoi clic. Ecco cosa funziona sul tuo desktop:",
     shortcuts: "Scorciatoie",
@@ -749,7 +747,53 @@ texts! { EDITOR: Editor {
     key_undo_does: "Annulla",
     key_redo_does: "Ripeti",
     key_escape_does: "Non selezionare nulla, o posa la penna",
+    key_rename_does: "Rinomina questa registrazione",
     key_list_does: "Questo elenco",
+} }
+
+texts! { PROJECTS: Projects {
+    // The row at the top.
+    title: "Progetti",
+    search: "Cerca",
+    clear: "Cancella la ricerca",
+    sort: "Ordina:",
+    newest: "Più recenti",
+    by_name: "Nome",
+    longest: "Più lunghi",
+    largest: "Più pesanti",
+    cards: "Schede",
+    list: "Elenco",
+
+    // The projects.
+    name: "Nome",
+    date: "Data",
+    length: "Durata",
+    size: "Dimensione",
+    more(name): format!("Altro: {name}"),
+    rename: "Rinomina",
+    to_trash: "Sposta nel cestino",
+    delete_key: "Canc",
+    from_computer: "Un video dal tuo computer",
+    is_open(name): format!("«{name}» è già aperto in un’altra finestra."),
+    empty: "Le tue registrazioni compariranno qui.",
+    nothing_found: "Nessun progetto ha un nome simile.",
+    count(n): if n == 1 { "1 progetto".into() } else { format!("{n} progetti") },
+
+    // Renaming.
+    rename_this(name): format!("Rinomina «{name}»"),
+    new_name: "Nuovo nome",
+    taken(name): format!("Esiste già qualcosa con il nome «{name}». Scegline un altro."),
+    bad_name: "Questo nome non va bene. Non può essere vuoto o molto lungo, iniziare con un punto o contenere una barra.",
+    in_use(name): format!("«{name}» è aperto in un’altra finestra di Swoomo. Prima chiudilo lì."),
+    failed(name, why): format!("Per «{name}» non è cambiato nulla: {why}"),
+
+    // The trash.
+    in_trash(name): format!("«{name}» è nel cestino."),
+    undo: "Annulla",
+    gone(name): format!("«{name}» è stato eliminato."),
+    trash_recording: "Spostare questa registrazione nel cestino?",
+    trash_video: "Spostare questo progetto nel cestino?",
+    no_trash: "Qui non c’è un cestino, quindi andrebbe perso per sempre.",
 } }
 
 texts! { SETTINGS: Settings {
@@ -999,6 +1043,9 @@ pub const REASONS: Reasons = &[
     ("cannot open {}", "impossibile aprire {}"),
     ("cannot read {}", "impossibile leggere {}"),
     ("cannot use {}", "impossibile usare {}"),
+    ("cannot rename {}", "impossibile rinominare {}"),
+    ("cannot restore {}", "impossibile ripristinare {}"),
+    ("the trash is full", "il cestino è pieno"),
 
     // The system.
     ("No such file or directory", "file o cartella non trovati"),

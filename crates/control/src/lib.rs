@@ -21,6 +21,8 @@ pub enum Who {
     Recorder,
     /// The window, tray icon and shortcuts.
     App,
+    /// U8. The window with all projects.
+    Projects,
 }
 
 /// How a recording ended. Kept until the next one starts, because the recorder
@@ -82,6 +84,7 @@ fn socket(who: Who) -> anyhow::Result<PathBuf> {
     Ok(private_folder()?.join(match who {
         Who::Recorder => "recorder.sock",
         Who::App => "app.sock",
+        Who::Projects => "projects.sock",
     }))
 }
 

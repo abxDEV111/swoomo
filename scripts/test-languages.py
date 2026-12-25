@@ -32,6 +32,8 @@ PARTS = [
     "editor-720x480-dark",
     "editor-1024x1900-light",
     "editor-1280x1900-dark",
+    "projects-1120x720-dark",
+    "projects-720x480-light",
     "bar-1920x1080-light",
     "bar-1920x1080-dark",
     "bar-720x480-dark",
@@ -43,6 +45,7 @@ RECORD = ["Record", "Aufnehmen", "Enregistrer", "Registra", "Записать", 
 PAUSE = ["Pause", "Pause", "Pause", "Pausa", "Пауза", "暂停"]
 CANCEL = ["Cancel", "Abbrechen", "Annuler", "Annulla", "Отмена", "取消"]
 OPEN_VIDEO = ["Open a video", "Video öffnen", "Ouvrir une vidéo", "Apri un video", "Открыть видео", "打开视频"]
+PROJECTS = ["Projects", "Projekte", "Projets", "Progetti", "Проекты", "项目"]
 KEEP = ["Keep", "Behalten", "Garder", "Conserva", "Оставить", "保留"]
 PAGES = ["General", "Recording", "Editor", "Shortcuts", "Storage", "About"]
 # Names are the same everywhere, and so is what a person has written.
@@ -70,7 +73,7 @@ class Walk:
         self.file = f"{self.home}/places{ending}"
         self.app, self.shown, self.before = None, 0, None
         os.environ.update(HOME=str(self.home), SWOOMO_PLACES=f"{self.home}/places", SWOOMO_WINDOW="usual")
-        for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
             os.environ.pop(name, None)
         self.settings = self.home / ".config/swoomo/settings.json"
         self.settings.parent.mkdir(parents=True)
@@ -271,7 +274,7 @@ class Editor(Walk):
             self.press(f"{what}: {row}")
 
     def menu(self, name):
-        """A click on the recording's name opens it. A small window has one button."""
+        """The arrow beside the recording's name opens it. A small window has one button."""
         own = [n for n in ("This recording", "This video") if self.count(f"{n}$")]
         self.press(own[0] if own else "Menu")
         if name:
@@ -422,6 +425,9 @@ class Editor(Walk):
             self.press(page)
             self.show(f"settings-{page}")
         self.key("Escape")
+        self.key("F2")
+        self.show("rename")
+        self.key("Escape")
         self.menu("Delete this recording")
         self.show("delete")
         self.key("Escape")
@@ -548,7 +554,7 @@ class Bar(Walk):
         time.sleep(0.5)
         self.press("Screen")
         self.key("Escape")
-        for list in ("Choose a microphone", "Choose a camera", "Countdown", "Recent recordings", "Settings"):
+        for list in ("Choose a microphone", "Choose a camera", "Countdown", "Settings"):
             self.press(list)
             self.show(list)
             if list != "Settings":
@@ -586,9 +592,6 @@ class Bar(Walk):
         self.press("Keep")
         self.press("Stop", 4)
         self.again()
-        self.press("Recent recordings")
-        self.show("one-recording")
-        self.key("Escape")
         (self.home / "text.mp4").write_text("This is no video.")
         self.chooses("text.mp4")
         self.show("no-video", ask=lambda n: self.press(OPEN_VIDEO[n], 1))
@@ -606,9 +609,65 @@ class Bar(Walk):
         subprocess.run([ROOT / "target/release/test-portal", "folder", self.home / name])
 
 
+class Projects(Editor):
+    """U8. The window with all projects."""
+
+    def __init__(self, part):
+        Walk.__init__(self, part, PROJECTS, ".projects")
+        self.id, videos = None, self.home / "Videos/Swoomo"
+        self.start("--projects")
+        self.find()
+        self.show("none")
+        subprocess.run([ROOT / "target/release/swoomo", "record", "--fake", "--system", "--seconds", "3", "--name", "demo", "--folder", self.home], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([ROOT / "scripts/many-projects.py", self.home / "demo.swoomo", videos, "20"], check=True)
+        self.until(lambda: self.count("20 projects"), 8)
+
+    def find(self):
+        self.until(lambda: self.x("search", "--onlyvisible", "--name", "^Projects"))
+        self.id = self.x("search", "--onlyvisible", "--name", "^Projects").split()[-1]
+        self.x("windowsize", self.id, self.width, self.height, "sleep", 0.8, "windowfocus", "--sync", self.id)
+
+    def walk(self):
+        self.show("cards", names=True)
+        self.press("Sort: ")
+        self.show("orders", names=True)
+        self.key("Escape")
+        self.press("More: How to sign in")
+        self.show("menu", names=True)
+        self.key("Escape")
+        self.press("List")
+        self.show("list", names=True)
+        self.key("Down", "F2")
+        self.show("rename", names=True)
+
+        def says(*steps):
+            """A message stays in its language, so it has to come again."""
+            def ask(_):
+                self.key("Escape")
+                for s in steps:
+                    self.x("type", "--delay", 20, s[1:]) if s.startswith("=") else self.key(s)
+            return ask
+
+        self.show("taken", names=True, ask=says("F2", "=Welcome tour", "Return"))
+        self.key("Escape")
+        self.show("bad-name", names=True, ask=says("F2", "=a/b", "Return"))
+        self.key("Escape")
+        self.show("in-the-trash", names=True, ask=says("ctrl+z", "Delete"))
+        self.key("ctrl+z")
+        (self.home / ".local/share/Trash").rename(self.home / "trash")
+        (self.home / ".local/share").chmod(0o555)
+        self.key("Delete")
+        self.show("delete", names=True)
+        self.key("Escape")
+        (self.home / ".local/share").chmod(0o755)
+        self.press("Search")
+        self.x("type", "--delay", 20, "999")
+        self.show("nothing-found")
+
+
 def walk(part):
     """One part, inside of its box."""
-    one = (Editor if part.startswith("editor") else Bar)(part)
+    one = {"editor": Editor, "projects": Projects, "bar": Bar}[part.split("-")[0]](part)
     try:
         one.walk()
         print(f"finished, {one.shown} states in {len(LANGUAGES)} languages")
@@ -625,7 +684,7 @@ def start_all(parts):
         what, size, _ = part.split("-")
         width, height = map(int, size.split("x"))
         # The editor has room around it. The bar gets a screen of this size.
-        screen = f"{max(width, 1920)}x{max(height, 1080) + 60}" if what == "editor" else size
+        screen = f"{max(width, 1920)}x{max(height, 1080) + 60}" if what != "bar" else size
         log = open(OUT / f"{part}.log", "w")
         jobs.append((part, subprocess.Popen(["scripts/x11-box.sh", __file__, part], cwd=ROOT, env=os.environ | {"SCREEN": screen}, stdout=log, stderr=log)))
     failed = False

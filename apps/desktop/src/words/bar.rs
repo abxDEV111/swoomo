@@ -32,7 +32,6 @@ words! { Bar {
     /// The same with more room.
     seconds_long(n: u32): format!("{n} s"),
     open_video: "Open a video",
-    recent: "Recent recordings",
     settings: "Settings",
     record: "Record",
     stop: "Stop",
@@ -73,9 +72,7 @@ words! { Bar {
     videos: "Videos",
     no_videos: "There are no videos here.",
     open_folder: "Open folder",
-    no_recordings: "Your recordings will show up here.",
     edit: "Edit",
-    edit_this(name: &str): format!("Edit {name}"),
     welcome: "Welcome to Swoomo",
     welcome_about: "Record your screen, and zooms follow your clicks. This is what works on your desktop:",
     shortcuts: "Shortcuts",

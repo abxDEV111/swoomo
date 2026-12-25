@@ -550,5 +550,6 @@ words! { Editor {
     key_undo_does: "Undo",
     key_redo_does: "Redo",
     key_escape_does: "Choose nothing, or put the pen away",
+    key_rename_does: "Rename this recording",
     key_list_does: "This list",
 } }

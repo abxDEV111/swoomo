@@ -5,15 +5,13 @@ use crate::app::{App, app_name};
 use crate::bar::{self, Panel};
 use crate::engine::{Do, Done, Mp4, Stage, View, lock};
 use crate::icons::{Icon, icon};
-use crate::recent::Old;
 use crate::settings::Source;
 use crate::settings_window::{self, SettingsWindow, line, waiting};
-use crate::theme::{choice, colors, cut_off, dim, focus_ring, icon_button, named, primary, segments, strong, title};
+use crate::theme::{choice, colors, dim, icon_button, primary, segments, strong, title};
 use crate::tray::clock;
 use crate::words::{bar as w, numbers};
-use eframe::egui::{self, FontId, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, ViewportCommand, ViewportId, WindowLevel, pos2, vec2};
+use eframe::egui::{self, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, ViewportCommand, ViewportId, WindowLevel, pos2, vec2};
 use std::time::{Duration, Instant};
-use swoomo_control::recordings_folder;
 
 /// See-through room around it for the shadow, and its distance to the bar.
 const MARGIN: f32 = 14.0;
@@ -175,7 +173,7 @@ impl App {
         let wide: f32 = match panel {
             Some(Panel::Countdown) => 260.0,
             Some(Panel::Microphones | Panel::Cameras | Panel::Source) => 360.0,
-            Some(Panel::Videos | Panel::Recent) => 420.0,
+            Some(Panel::Videos) => 420.0,
             Some(Panel::Settings) => 460.0,
             None => 440.0,
         };
@@ -203,8 +201,12 @@ impl App {
             (Some(Panel::Microphones), _) => self.pick_microphone(ui),
             (Some(Panel::Cameras), _) => self.pick_camera(ui),
             (Some(Panel::Countdown), _) => self.pick_countdown(ui),
-            (Some(Panel::Videos), _) => self.show_videos(ui, high),
-            (Some(Panel::Recent), _) => self.show_recent(ui),
+            (Some(Panel::Videos), _) => {
+                if let Some(video) = self.search.show(ui, high) {
+                    self.me.ask(Do::OpenVideo(video));
+                    self.close();
+                }
+            }
             (Some(Panel::Settings), _) => {
                 if self.settings.as_mut().is_some_and(|s| s.welcome(ui, &self.me.settings)) {
                     self.close();
@@ -320,36 +322,6 @@ impl App {
         }
     }
 
-    fn show_recent(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.set_height(30.0);
-            title(ui, w().recent);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Ok(f) = recordings_folder()
-                    && f.is_dir()
-                    && ui.button(w().open_folder).clicked()
-                {
-                    self.me.ask(Do::OpenFolder(f));
-                    self.close();
-                }
-            });
-        });
-        let list = lock(&self.recent).clone();
-        match list {
-            None => waiting(ui, w().looking),
-            Some(l) if l.is_empty() => drop(ui.label(dim(w().no_recordings))),
-            Some(l) => {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for o in &l {
-                    if recording(ui, o).clicked() {
-                        self.me.ask(Do::Edit(o.path.clone()));
-                        self.close();
-                    }
-                }
-            }
-        }
-    }
-
     fn offer_recovery(&mut self, ui: &mut Ui, v: &View) {
         title(ui, &(w().interrupted)(v.unfinished.len()));
         ui.label(dim(w().interrupted_about));
@@ -436,7 +408,10 @@ impl App {
             {
                 self.me.ask(Do::OpenFolder(p.to_owned()));
             }
-            self.sure = ui.button(w().delete).clicked();
+            // U8. What lies in the trash can come back, so nobody has to be sure.
+            if ui.button(w().delete).clicked() {
+                if swoomo_export::has_trash(&d.project) { self.me.ask(Do::Delete) } else { self.sure = true }
+            }
             return;
         }
         if ui.button(RichText::new(w().delete_for_good).color(colors().red)).clicked() {
@@ -450,34 +425,6 @@ impl App {
             ui.label(dim(w().mp4_stays));
         }
     }
-}
-
-/// One line of the recent recordings.
-fn recording(ui: &mut Ui, o: &Old) -> egui::Response {
-    let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
-    named(&b, &(w().edit_this)(&o.name), None);
-    let over = ui.ctx().animate_bool(b.id, b.hovered() || b.has_focus());
-    let p = ui.painter();
-    p.rect_filled(r, 10.0, colors().hover.gamma_multiply(over * 0.8));
-    let frame = Rect::from_min_size(r.min + vec2(5.0, 5.0), vec2(92.0, 52.0));
-    p.rect_filled(frame, 6.0, colors().field);
-    match &o.picture {
-        Some(t) => {
-            let size = t.resolution_vec2();
-            let k = (frame.width() / size.x).min(frame.height() / size.y);
-            egui::Image::new((t.id(), size)).corner_radius(6.0).paint_at(ui, Rect::from_center_size(frame.center(), size * k));
-        }
-        None => icon(p, Icon::Screen, frame.center(), 18.0, colors().line),
-    }
-    let left = frame.right() + 12.0;
-    let edit = p.layout_no_wrap(w().edit.into(), FontId::proportional(12.5), colors().text.gamma_multiply(over));
-    let g = cut_off(ui, &o.name, strong(13.0), colors().text, r.right() - left - edit.size().x - 22.0);
-    let p = ui.painter();
-    p.galley(pos2(left, r.center().y - g.size().y - 1.0), g, colors().text);
-    p.text(pos2(left, r.center().y + 3.0), egui::Align2::LEFT_TOP, format!("{}   {}", clock(o.seconds), o.when()), FontId::proportional(12.0), colors().dim);
-    p.galley(pos2(r.right() - 12.0 - edit.size().x, r.center().y - edit.size().y / 2.0), edit, colors().text);
-    focus_ring(ui, &b, 10);
-    b
 }
 
 /// Returns true when the user closes it.

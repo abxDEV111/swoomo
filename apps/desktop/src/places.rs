@@ -22,7 +22,8 @@
 //!
 //! U1. A fifth one, with `.focus`, has the name of what has the focus.
 //!
-//! The bar can open the editor, so its files have `.bar` before that.
+//! The bar can open the editor, so its files have `.bar` before that, and those of
+//! the window with all projects have `.projects`.
 
 use eframe::egui::accesskit::{NodeId, Role};
 use eframe::egui::{Context, FullOutput, LayerId, Plugin, Rect, Shape, Ui, Vec2, ViewportId, pos2};
@@ -257,6 +258,11 @@ pub fn watch(ctx: &Context) {
 /// In the bar.
 pub fn watch_bar(ctx: &Context) {
     start(ctx, ".bar");
+}
+
+/// U8. In the window with all projects.
+pub fn watch_projects(ctx: &Context) {
+    start(ctx, ".projects");
 }
 
 fn start(ctx: &Context, end: &str) {

@@ -5,7 +5,7 @@ use crate::words::{editor as w, numbers};
 use eframe::egui::{self, Label, ScrollArea, Sense, Ui, vec2};
 
 /// A key, and what it does.
-fn all() -> [(&'static str, &'static str); 30] {
+fn all() -> [(&'static str, &'static str); 31] {
     let w = w();
     [
         (w.key_space, w.key_space_does),
@@ -37,6 +37,7 @@ fn all() -> [(&'static str, &'static str); 30] {
         ("Ctrl+Z", w.key_undo_does),
         ("Ctrl+Shift+Z", w.key_redo_does),
         ("Esc", w.key_escape_does),
+        ("F2", w.key_rename_does),
         ("Ctrl+/", w.key_list_does),
     ]
 }
