@@ -41,14 +41,9 @@ words! { Settings {
     countdown_about: "Time to get ready before recording starts.",
     none: "Off",
     seconds(n: u32): format!("{n} s"),
-    this_desktop: "What works on this desktop",
     checking: "Checking…",
     copy: "Copy",
     copy_command: "Copy the command",
-    the_bar: "The recording bar",
-    bar_hides: "While you record a screen or an area, the bar hides, so it is not in your video.",
-    bar_moves: "Pull the six dots to move it. A double click on them brings it back to the bottom.",
-    bar_moves_wayland: "Pull the six dots to move it. Your desktop decides where it appears.",
 
     // Editor
     small_copy: "Small copy for fast editing (proxy)",

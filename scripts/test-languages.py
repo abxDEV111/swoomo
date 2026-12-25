@@ -59,7 +59,7 @@ class Walk:
         self.home = Path(tempfile.mkdtemp())
         self.file = f"{self.home}/places{ending}"
         self.app, self.shown, self.before = None, 0, None
-        os.environ.update(HOME=str(self.home), SWOOMO_PLACES=f"{self.home}/places")
+        os.environ.update(HOME=str(self.home), SWOOMO_PLACES=f"{self.home}/places", SWOOMO_WINDOW="usual")
         for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
             os.environ.pop(name, None)
         self.settings = self.home / ".config/swoomo/settings.json"
@@ -287,8 +287,8 @@ class Editor(Walk):
         self.press("9:16")
         self.press("Video size")
         self.show("sizes-for-another-shape")
-        self.press("Show everything")
-        self.show("sizes-to-show-everything")
+        self.press("Fill the video")
+        self.show("sizes-to-fill-the-video")
         self.key("Escape")
         self.press("Looks: settings")
         self.press("Name of the look")
@@ -411,16 +411,26 @@ class Editor(Walk):
         self.change("Mute", "Computer sound")
         self.press("Export", 1.5)
         self.show("export")
-        for choice in ("720p", "24", "Small file"):
-            self.press(choice)
+        for name, choice in (("Format", None), ("Quality", "Small file"), ("Size", "720p"), ("Pictures a second", "24")):
+            self.press(f"{name}: ")
+            if choice:
+                self.press(choice)
+            else:
+                self.show("export-list")
+                self.key("Escape")
         self.press("Export MP4")
         self.until(lambda: self.count("Play the video"), 120)
         self.show("exported")
         self.press("Back to editing")
         self.press("Export")
+        self.press("Format: ")
         self.press("GIF", 1.5)
         self.show("export-gif")
-        for choice in ("480p", "10"):
+        self.press("How often it plays: ")
+        self.show("export-gif-list")
+        self.key("Escape")
+        for name, choice in (("Size", "480p"), ("Pictures a second", "10")):
+            self.press(f"{name}: ")
             self.press(choice)
         self.press("Export GIF")
         self.until(lambda: self.count("Open the GIF"), 120)

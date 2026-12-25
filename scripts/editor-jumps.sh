@@ -12,7 +12,7 @@
 #     new FOLDER/typing.swoomo 1080 10 FOLDER/typing
 set -euo pipefail
 p=$1 clicks=${2:-100} d=$(mktemp -d) app=; trap 'kill $app 2>/dev/null; rm -rf "$d"' EXIT
-export HOME=$d SWOOMO_PLACES=$d/places; unset XDG_CONFIG_HOME XDG_CACHE_HOME
+export HOME=$d SWOOMO_PLACES=$d/places; SWOOMO_WINDOW=usual; unset XDG_CONFIG_HOME XDG_CACHE_HOME
 mkdir -p "$d/.config/swoomo"; echo '{"theme":"dark"}' >"$d/.config/swoomo/settings.json"
 cp -r "$p" "$d/a.swoomo"
 SWOOMO_STATS=1 target/release/swoomo-app --edit "$d/a.swoomo" >"$d/log" 2>&1 & app=$!

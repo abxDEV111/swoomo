@@ -786,14 +786,9 @@ texts! { SETTINGS: Settings {
     countdown_about: "Le temps de vous préparer avant le début de l’enregistrement.",
     none: "Aucun",
     seconds(n): format!("{n}\u{a0}s"),
-    this_desktop: "Ce qui fonctionne sur ce bureau",
     checking: "Vérification…",
     copy: "Copier",
     copy_command: "Copier la commande",
-    the_bar: "La barre d’enregistrement",
-    bar_hides: "Pendant l’enregistrement d’un écran ou d’une zone, la barre se cache pour ne pas être dans votre vidéo.",
-    bar_moves: "Faites glisser les six points pour la déplacer. Un double clic dessus la ramène en bas.",
-    bar_moves_wayland: "Faites glisser les six points pour la déplacer. C’est votre bureau qui décide où elle apparaît.",
 
     // Editor
     small_copy: "Petite copie pour un montage rapide (proxy)",

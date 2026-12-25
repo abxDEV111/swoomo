@@ -778,14 +778,9 @@ texts! { SETTINGS: Settings {
     countdown_about: "Zeit, sich vorzubereiten, bevor die Aufnahme beginnt.",
     none: "Aus",
     seconds(n): format!("{n}\u{a0}s"),
-    this_desktop: "Was auf diesem Desktop funktioniert",
     checking: "Wird geprüft\u{a0}…",
     copy: "Kopieren",
     copy_command: "Befehl kopieren",
-    the_bar: "Die Aufnahmeleiste",
-    bar_hides: "Während Sie einen Bildschirm oder Bereich aufnehmen, verschwindet die Leiste, damit sie nicht in Ihrem Video ist.",
-    bar_moves: "Ziehen Sie an den sechs Punkten, um sie zu verschieben. Ein Doppelklick darauf bringt sie zurück nach unten.",
-    bar_moves_wayland: "Ziehen Sie an den sechs Punkten, um sie zu verschieben. Wo sie erscheint, entscheidet Ihr Desktop.",
 
     // Editor
     small_copy: "Kleine Kopie für schnelles Bearbeiten (Proxy)",

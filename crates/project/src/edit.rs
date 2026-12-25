@@ -21,7 +21,9 @@ use swoomo_motion::{Smoothing, Style};
 /// 11: `shape`, `fill`, `frame.wall` and `frame.blur`. Version 10 is the same
 /// without them.
 /// 12: `sound`, and `volume` in `clips`. Version 11 sounds as it was recorded.
-pub const EDIT_SCHEMA: u32 = 12;
+/// 13: `shape_for`. A video of another shape shows all of the recording, unless
+/// `fill` says something else. Before, it was the other way round.
+pub const EDIT_SCHEMA: u32 = 13;
 
 const EDIT: &str = "project.json";
 
@@ -60,6 +62,9 @@ pub struct Edit {
     pub crop: Option<Crop>,
     /// L3. The video's width by its height. None is that of the recording.
     pub shape: Option<(u32, u32)>,
+    /// L3. Which one in the editor's list it was, such as "youtube-banner",
+    /// because several have the same shape. None is the shape alone.
+    pub shape_for: Option<String>,
     /// L3. In another shape, the recording fills the video, and what shows
     /// follows the mouse. Otherwise all of it shows, on more background.
     pub fill: bool,
@@ -154,7 +159,8 @@ impl Default for Edit {
             click_dip: true,
             crop: None,
             shape: None,
-            fill: true,
+            shape_for: None,
+            fill: false,
             clips: vec![],
             markers: vec![],
             camera: CameraLook::default(),
@@ -244,6 +250,7 @@ impl Edit {
         self.hide_idle = self.hide_idle.filter(|s| s.is_finite()).map(|s| s.clamp(0.5, 60.0));
         self.crop = self.crop.and_then(Crop::repaired);
         self.shape = self.shape.filter(|(w, h)| *w > 0 && *h > 0 && Self::SHAPES.contains(&(*w as f32 / *h as f32)));
+        self.shape_for = self.shape_for.take().filter(|_| self.shape.is_some());
         self.markers.sort_by_key(|m| m.t);
         self.camera.repair();
         self.rows.video.hidden = false;
@@ -287,6 +294,11 @@ pub(crate) fn read(mut all: serde_json::Value) -> anyhow::Result<Edit> {
     // Nothing may sound different all of a sudden.
     if version < 12 {
         all["sound"] = serde_json::to_value(Sound::plain())?;
+    }
+    // Where nobody chose a shape, nobody chose what it does either.
+    if version < 13 {
+        let shaped = all.get("shape").is_some_and(|s| !s.is_null());
+        all["fill"] = (shaped && all.get("fill").and_then(|f| f.as_bool()).unwrap_or(true)).into();
     }
     all["schema_version"] = EDIT_SCHEMA.into();
     let mut edit: Edit = serde_json::from_value(all)?;
@@ -387,7 +399,7 @@ mod tests {
         assert_eq!((t[1].length, t[1].background, t[1].text.size, t[1].text.x, t[1].text.moves), (*Title::LENGTHS.end(), ([1, 2, 3], [4, 5, 6]), 14.0, 1.5, false));
         assert_eq!((&*t[1].text.words, t[1].text.start), ("Part 2", 0));
         // L1, L3. Before that, a video had the shape of its recording.
-        assert_eq!((p.load_edit().unwrap().shape, p.load_edit().unwrap().fill), (None, true));
+        assert_eq!((p.load_edit().unwrap().shape, p.load_edit().unwrap().fill), (None, false));
         for (shape, want) in [("[9, 16]", Some((9, 16))), ("[0, 9]", None), ("[1, 9]", None), ("[4294967295, 1]", None), ("null", None)] {
             write(&format!(r#"{{"schema_version": 11, "shape": {shape}, "fill": false, "frame": {{"wall": {{"own": "../a.png"}}, "blur": 7}}}}"#));
             let e = p.load_edit().unwrap();
@@ -396,6 +408,14 @@ mod tests {
         }
         write(r#"{"schema_version": 11, "frame": {"wall": {"drawn": "of the future"}}}"#);
         assert_eq!(p.load_edit().unwrap().frame.unwrap().wall, Some(Wall::Drawn("of the future".into())));
+        // An old video never shows more or less than before, but the next one that
+        // gets another shape shows everything.
+        for (version, shape, fill, want) in [(11, "[9, 16]", "true", true), (12, "[9, 16]", "false", false), (12, "null", "true", false), (13, "null", "true", true)] {
+            write(&format!(r#"{{"schema_version": {version}, "shape": {shape}, "fill": {fill}}}"#));
+            assert_eq!(p.load_edit().unwrap().fill, want, "{version} {shape} {fill}");
+        }
+        write(r#"{"schema_version": 11, "shape": [9, 16]}"#);
+        assert!(p.load_edit().unwrap().fill);
         // A1, A2. Before that, everything sounded as it was recorded, and so it
         // stays.
         write(r#"{"schema_version": 11, "clips": [{"start": 0, "end": 1000000000}]}"#);

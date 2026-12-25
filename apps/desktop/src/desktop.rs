@@ -115,6 +115,18 @@ fn active_window() -> Option<u32> {
     found.value32()?.next().filter(|w| *w != 0)
 }
 
+/// X11: lets a window that nobody has seen yet open as large as the screen
+/// allows. winit only asks for that once a window is visible, and then it would
+/// jump.
+pub fn start_large(window: u32) -> Option<()> {
+    use x11rb::protocol::xproto::{AtomEnum, PropMode};
+    use x11rb::wrapper::ConnectionExt;
+    let (c, _) = x11rb::connect(None).ok()?;
+    let atom = |name: &str| x11rb::protocol::xproto::ConnectionExt::intern_atom(&c, false, name.as_bytes()).ok()?.reply().ok().map(|a| a.atom);
+    let both = [atom("_NET_WM_STATE_MAXIMIZED_VERT")?, atom("_NET_WM_STATE_MAXIMIZED_HORZ")?];
+    c.change_property32(PropMode::REPLACE, window, atom("_NET_WM_STATE")?, AtomEnum::ATOM, &both).ok()?.check().ok()
+}
+
 /// The place that `file:///home/me/My%20videos` means.
 fn path_of(uri: &str) -> Option<PathBuf> {
     // A computer's name may stand before the path.

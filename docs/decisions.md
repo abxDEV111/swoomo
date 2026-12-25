@@ -724,6 +724,18 @@ Volumes (A1), a clean voice (A2) and GIFs (X2). The bar also says now when the c
 - **Open: the speed of exports.** `scripts/export-speed.sh` gave 74 and 50 pictures a second, and 57 and 50 a little later, against 82 and 75 for 0.14.0. The owner was using the browser meanwhile, and nothing that this program measures has changed in this step (drawing, encoding, motion). Whole exports of 0.14.0 and 0.15.0 have not been compared yet. To be measured on a free laptop.
 - **Checks of 0.15.0** (25 December 2026): `scripts/check.sh x11`: 311 tests passed. `scripts/test-bar.sh`: 243 checks. `scripts/test-editor.sh`: 879 checks. `scripts/test-languages.py`: 68 states of the editor and 23 of the bar in six languages, and nothing is cut off. `scripts/editor-sync.sh x11`: the editor adds at most 15 ms between sound and picture, with title cards 19 ms (limit 40). One more run, right after two minutes of compiling, had a single picture that was 49 ms late. The packages install and start on CentOS 7, Ubuntu 16.04 and 18.04, and Debian 10, where a cleaned voice has −16.0 LUFS and a GIF is saved. The .deb has 21.6 MB (before: 18.7).
 
+## Before step 11: five more wishes
+
+The owner asked for them on 25 December 2026, after trying 0.15.0: where the bar opens (R9), the page Recording (U3), a large editor (U1), lists in the export window (X1, X2), and the marks in the list of sizes (L3).
+
+- **The bar no longer remembers where it was pulled.** It opens 26 pixels above the dock, in the middle, also when it comes back from the editor. Between that, it stays where it is.
+- **A window that is not visible yet cannot ask X11 to be large through `winit`.** It passes the wish on only for windows that show at once, and `eframe` shows ours after its first picture. So the editor writes the wish on its window itself (`desktop::start_large`), and the window manager reads it when the window appears. Nobody sees a small window grow. On Wayland, `winit` does it right.
+- **Made smaller, the editor has its usual 1280×860**, or less on a small screen.
+- **Which size was clicked is saved by its name now** (`shape_for`), not only its shape. Six places have 16:9, and all of them were marked before. A video from before has no name: then the plain ratio is marked, or the only place with that shape.
+- **“Show everything” is the usual choice.** Videos with another shape that were changed before keep filling it: the file says so when it is read (schema 13).
+- **A list in a dialog could open behind it.** `egui` brings to the front whatever was pressed, which is the dialog, and also a list that opens. If a click is so short that it begins and ends in one picture, as a tap on a touchpad can, both want to the front, and the older order stays. The test found it in the new export window, and the languages in the settings had it since 0.13.0. Every list in a dialog says now that it belongs to it (`theme::list_of`).
+- **The list of what works on this desktop is only on the page for the first start.** Together with it, the two lines about the bar left the page Recording, because the owner asked for all text under that title to go.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

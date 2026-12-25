@@ -3,9 +3,9 @@
 
 use crate::engine::{free_name, lock};
 use crate::icons::{Icon, icon};
-use crate::theme::{button, colors, dim, heading, primary, segments, sheet, title};
+use crate::theme::{button, colors, dim, dropdown, primary, sheet, title};
 use crate::words::{editor as w, numbers, why};
-use eframe::egui::{self, RichText, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{self, FontId, RichText, ScrollArea, Sense, Ui, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -40,6 +40,11 @@ enum What {
 const LARGE: u64 = 50_000_000;
 /// The row with the buttons below the choices, and the gap above it.
 const DECIDE: f32 = 46.0;
+
+/// Choices that need no explanation.
+fn plain<T: Copy>(all: &[(T, &'static str)]) -> Vec<(T, &'static str, String)> {
+    all.iter().map(|(v, name)| (*v, *name, String::new())).collect()
+}
 
 struct Guess {
     what: What,
@@ -229,24 +234,26 @@ impl Export {
     fn choose(&mut self, ui: &mut Ui, movie: &Arc<Movie>, edit: &Edit, [hidden, muted]: [&[String]; 2]) {
         title(ui, w().export);
         let (before, s, g) = (self.what(), &mut self.settings, &mut self.gif);
-        heading(ui, w().format);
-        segments(ui, &mut self.format, &[(Format::Mp4, w().video_mp4), (Format::Gif, "GIF")]);
+        // The names get the room that the longest one needs, so nothing moves when
+        // the format changes.
+        let names = [w().format, w().lines, w().fps, w().quality, w().plays];
+        let longest = names.map(|n| ui.painter().layout_no_wrap(n.into(), FontId::proportional(12.5), colors().text).size().x).into_iter().fold(0.0, f32::max);
+        let wide = (ui.available_width() - longest - 20.0).clamp(150.0, 250.0);
+        let pixels = |lines| {
+            let (w, h) = movie.size(edit, lines);
+            format!("{w} × {h}")
+        };
+        dropdown(ui, w().format, wide, &mut self.format, &plain(&[(Format::Mp4, w().video_mp4), (Format::Gif, "GIF")]));
         let gif = self.format == Format::Gif;
-        heading(ui, w().lines);
         if gif {
-            segments(ui, &mut g.lines, &[(480, "480p"), (720, "720p"), (1080, "1080p")]);
-            heading(ui, w().fps);
-            segments(ui, &mut g.fps, &[(10, "10"), (15, "15"), (20, "20"), (30, "30")]);
-            heading(ui, w().quality);
-            segments(ui, &mut g.quality, &[(GifQuality::Balanced, w().balanced), (GifQuality::High, w().high)]);
-            heading(ui, w().plays);
-            segments(ui, &mut g.plays, &[(None, w().for_ever), (Some(1), "1×"), (Some(2), "2×"), (Some(3), "3×"), (Some(5), "5×")]);
+            dropdown(ui, w().lines, wide, &mut g.lines, &[(480, "480p"), (720, "720p"), (1080, "1080p")].map(|(l, n)| (l, n, pixels(Some(l)))));
+            dropdown(ui, w().fps, wide, &mut g.fps, &plain(&[(10, "10"), (15, "15"), (20, "20"), (30, "30")]));
+            dropdown(ui, w().quality, wide, &mut g.quality, &plain(&[(GifQuality::Balanced, w().balanced), (GifQuality::High, w().high)]));
+            dropdown(ui, w().plays, wide, &mut g.plays, &plain(&[(None, w().for_ever), (Some(1), "1×"), (Some(2), "2×"), (Some(3), "3×"), (Some(5), "5×")]));
         } else {
-            segments(ui, &mut s.lines, &[(Some(720), "720p"), (Some(1080), "1080p"), (Some(2160), "4K"), (None, w().original_size)]);
-            heading(ui, w().fps);
-            segments(ui, &mut s.fps, &[(24, "24"), (30, "30"), (60, "60")]);
-            heading(ui, w().quality);
-            segments(ui, &mut s.quality, &[(Quality::High, w().high), (Quality::Medium, w().quality_medium), (Quality::Small, w().small_file)]);
+            dropdown(ui, w().lines, wide, &mut s.lines, &[(Some(720), "720p"), (Some(1080), "1080p"), (Some(2160), "4K"), (None, w().original_size)].map(|(l, n)| (l, n, pixels(l))));
+            dropdown(ui, w().fps, wide, &mut s.fps, &plain(&[(24, "24"), (30, "30"), (60, "60")]));
+            dropdown(ui, w().quality, wide, &mut s.quality, &plain(&[(Quality::High, w().high), (Quality::Medium, w().quality_medium), (Quality::Small, w().small_file)]));
         }
         if self.what() != before {
             self.stop_guess();

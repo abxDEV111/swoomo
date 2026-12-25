@@ -82,8 +82,6 @@ pub struct Settings {
     pub toggle_key: String,
     pub pause_key: String,
     pub setup_seen: bool,
-    /// Where the user put the bar: its bottom middle, in screen pixels.
-    pub bar_at: Option<(i32, i32)>,
     pub theme: Theme,
     #[serde(deserialize_with = "known")]
     pub language: Language,
@@ -135,7 +133,6 @@ impl Default for Settings {
             toggle_key: "Ctrl+Alt+R".into(),
             pause_key: "Ctrl+Alt+P".into(),
             setup_seen: false,
-            bar_at: None,
             theme: Theme::System,
             language: Language::System,
             folder: None,
@@ -247,7 +244,7 @@ mod tests {
             "microphone":false,"microphone_id":"usb","system":false,"countdown":false,"toggle_key":"Ctrl+Alt+T","pause_key":"Ctrl+Alt+Y","setup_seen":true}"#;
         let s: Settings = serde_json::from_str(old).unwrap();
         assert_eq!((s.source, s.monitor.as_deref(), s.microphone, s.microphone_id.as_deref()), (Source::Window, Some("eDP"), false, Some("usb")));
-        assert_eq!((s.area.unwrap().rect.width, s.system, s.countdown, s.bar_at), (300, false, 0, None));
+        assert_eq!((s.area.unwrap().rect.width, s.system, s.countdown), (300, false, 0));
         assert_eq!((s.toggle_key.as_str(), s.pause_key.as_str(), s.setup_seen), ("Ctrl+Alt+T", "Ctrl+Alt+Y", true));
         assert_eq!((s.theme, s.folder, s.auto_zoom, s.small_copy, s.panel_width, s.timeline_height), (Theme::System, None, true, true, None, None));
         assert_eq!(serde_json::from_str::<Settings>(r#"{"countdown":true}"#).unwrap().countdown, 3);

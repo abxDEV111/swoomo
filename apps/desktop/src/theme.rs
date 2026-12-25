@@ -4,7 +4,7 @@
 use crate::icons::{Icon, icon};
 use crate::settings::Theme;
 use crate::words::numbers;
-use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontData, FontFamily, FontId, FontTweak, Painter, Pos2, Rect, Response, RichText, Sense, Shadow, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontData, FontFamily, FontId, FontTweak, Painter, Popup, Pos2, Rect, Response, RichText, Sense, Shadow, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -443,19 +443,69 @@ pub fn divider(ui: &mut Ui) {
     ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, colors().line));
 }
 
+/// A name, and beside it, `wide` points wide, what is chosen now. A click opens
+/// the list. Each choice has a name, and maybe something about it.
+pub fn dropdown<T: PartialEq + Copy>(ui: &mut Ui, name: &str, wide: f32, now: &mut T, all: &[(T, &str, String)]) {
+    let c = colors();
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    let field = row.with_min_x(row.right() - wide);
+    let g = cut_off(ui, name, FontId::proportional(12.5), c.text, field.left() - row.left() - 8.0);
+    ui.painter().galley(row.left_center() - vec2(0.0, g.size().y / 2.0), g, c.text);
+
+    let r = ui.interact(field, ui.scope_id().with(name), Sense::click());
+    let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&r));
+    let edge = if open { c.accent } else if r.hovered() { c.dim } else { c.line };
+    ui.painter().rect(field, 9.0, if r.hovered() || open { c.hover } else { c.field }, Stroke::new(1.0, edge), StrokeKind::Inside);
+    let text = all.iter().find(|a| a.0 == *now).map_or("", |a| a.1);
+    let g = cut_off(ui, text, medium(12.5), c.text, field.width() - 44.0);
+    ui.painter().galley(field.left_center() + vec2(12.0, -g.size().y / 2.0), g, c.text);
+    icon(ui.painter(), Icon::Down, field.right_center() - vec2(17.0, 0.0), 14.0, c.dim);
+    named(&r, &(crate::words::bar().chosen)(name, text), None);
+    focus_ring(ui, &r, 9);
+
+    let around = ui.spacing().menu_margin.sum().x;
+    let hit = list_of(ui, &r, 5.0, |ui| {
+        ui.set_width(wide - around);
+        ui.spacing_mut().item_spacing.y = 1.0;
+        all.iter().filter(|(v, text, about)| choice_about(ui, text, about, v == now).clicked()).last().map(|a| a.0)
+    });
+    if let Some(v) = hit.flatten() {
+        *now = v;
+    }
+}
+
+/// The list below a button, as long as it is open. For buttons that can stand in a
+/// dialog: egui brings to the front whatever was pressed, and that is the dialog. A
+/// click that begins and ends in one picture would leave the list behind it.
+pub fn list_of<R>(ui: &Ui, button: &Response, gap: f32, inside: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let shown = Popup::menu(button).gap(gap).show(inside)?;
+    let (dialog, list) = (ui.layer_id(), shown.response.layer_id);
+    if dialog.order == list.order {
+        ui.ctx().set_sublayer(dialog, list);
+    }
+    Some(shown.inner)
+}
+
 /// A full-width line in a list.
 pub fn choice(ui: &mut Ui, text: &str, on: bool) -> Response {
+    choice_about(ui, text, "", on)
+}
+
+/// The same with something about it at the right.
+pub fn choice_about(ui: &mut Ui, text: &str, said: &str, on: bool) -> Response {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     if on || r.hovered() {
         ui.painter().rect_filled(rect, 7.0, if on { colors().raised } else { colors().hover });
     }
-    let room = rect.width() - 44.0;
+    let about = ui.painter().layout_no_wrap(said.into(), FontId::proportional(11.5), colors().dim);
+    let room = rect.width() - 44.0 - about.size().x;
+    ui.painter().galley(pos2(rect.right() - 32.0 - about.size().x, rect.center().y - about.size().y / 2.0), about, colors().dim);
     let g = egui::WidgetText::from(RichText::new(text).size(13.0)).into_galley(ui, Some(egui::TextWrapMode::Truncate), room, TextStyle::Body);
     ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, colors().text);
     if on {
         icon(ui.painter(), Icon::Check, pos2(rect.right() - 16.0, rect.center().y), 15.0, colors().accent);
     }
-    named(&r, text, Some(on));
+    named(&r, &if said.is_empty() { text.into() } else { format!("{text}, {said}") }, Some(on));
     focus_ring(ui, &r, 7);
     r
 }

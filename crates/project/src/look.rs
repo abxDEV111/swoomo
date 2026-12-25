@@ -101,10 +101,11 @@ impl Edit {
     /// recording, such as cuts and texts.
     pub fn wear(&mut self, look: &Self) {
         // Every field by name, so that a new one cannot be forgotten.
-        let Self { schema_version: _, auto_zoom: _, zooms: _, style, cursor, cursor_style, cursor_size, frame, steady, hide_idle, cursor_blur, click, click_dip, crop: _, shape, fill, clips: _, markers: _, camera, items: _, notes: _, rows: _, sound: _ } = look;
+        let Self { schema_version: _, auto_zoom: _, zooms: _, style, cursor, cursor_style, cursor_size, frame, steady, hide_idle, cursor_blur, click, click_dip, crop: _, shape, shape_for, fill, clips: _, markers: _, camera, items: _, notes: _, rows: _, sound: _ } = look;
         (self.style, self.cursor, self.cursor_style, self.cursor_size) = (*style, *cursor, *cursor_style, *cursor_size);
         (self.frame, self.steady, self.hide_idle, self.cursor_blur) = (frame.clone(), *steady, *hide_idle, *cursor_blur);
         (self.click, self.click_dip, self.shape, self.fill) = (*click, *click_dip, *shape, *fill);
+        self.shape_for.clone_from(shape_for);
         self.camera.mirror = camera.mirror;
         // When the camera shows how belongs to the recording, unless nobody has
         // decided it there yet. Nobody would look for a camera that is hidden.
@@ -161,7 +162,7 @@ mod tests {
     fn mine() -> Edit {
         let part = CameraPart { size: 0.5, x: 0.0, ..CameraPart::new(0, View::Split) };
         let frame = Frame { padding: 10.0, wall: Some(Wall::Own("3.png".into())), blur: 0.5, ..Frame::default() };
-        Edit { style: Style::Smooth, shape: Some((9, 16)), fill: false, frame: Some(frame), camera: CameraLook { parts: vec![part], mirror: true, delay: 90 }, ..Edit::default() }
+        Edit { style: Style::Smooth, shape: Some((9, 16)), shape_for: Some("instagram-story".into()), fill: true, frame: Some(frame), camera: CameraLook { parts: vec![part], mirror: true, delay: 90 }, ..Edit::default() }
     }
 
     #[test]
@@ -181,10 +182,10 @@ mod tests {
         };
         let mut new = old.clone();
         new.wear(&mine());
-        assert_eq!((new.style, new.shape, new.fill, &new.frame), (Style::Smooth, Some((9, 16)), false, &mine().frame));
+        assert_eq!((new.style, new.shape, new.shape_for.as_deref(), new.fill, &new.frame), (Style::Smooth, Some((9, 16)), Some("instagram-story"), true, &mine().frame));
         assert_eq!(new.camera.parts.iter().map(|p| (p.start, p.view, p.size)).collect::<Vec<_>>(), [(0, View::Small, 0.5), (9, View::Full, 0.5)]);
         assert_eq!((new.camera.mirror, new.camera.delay), (true, 20));
-        let back = Edit { style: old.style, shape: None, fill: true, frame: old.frame.clone(), camera: old.camera.clone(), ..new };
+        let back = Edit { style: old.style, shape: None, shape_for: None, fill: false, frame: old.frame.clone(), camera: old.camera.clone(), ..new };
         assert_eq!(back, old);
         // A new recording also gets the view, but never a hidden camera.
         assert_eq!(mine().look().camera.parts[0].view, View::Split);

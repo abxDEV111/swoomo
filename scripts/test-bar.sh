@@ -95,9 +95,9 @@ if [ "$box" = wayland ]; then
   echo '{"setup_seen":true,"countdown":0}' >"$settings"
   start --fake; is "no camera at first" "$(light)" ""
   press Settings; press Light; is "the settings open in the bar's own window" "$(key theme)" light
-  press Recording; is "and have their pages" "$(has 'What works on this desktop')" yes; shot settings
+  press Recording; is "and have their pages" "$(has 'Time to get ready before recording starts.')" yes; shot settings
   press General; press "Like the system"; x key Escape; sleep .5
-  is "Escape closes them" "$(has 'What works on this desktop')$(key theme)" nosystem
+  is "Escape closes them" "$(has 'Time to get ready before recording starts.')$(key theme)" nosystem
   press Camera 2; is "camera on" "$(light)" "camera on"
   x key super+h; sleep 3.5; is "a minimised bar films nobody" "$(light)" "camera off"
   again; is "opening Swoomo again brings it back" "$(light)" "camera on"
@@ -174,7 +174,8 @@ for by in "-250 -300 40" "300 -200 25" "180 -260 15" "-60 90 40"; do
   pull "Move the bar" $by; is "the dots pulled by $by" "$moved" "$(echo "$by" | cut -d' ' -f1,2 | tr ' ' ,)"
 done
 pull "Move the bar" -2000 2000 40; is "past the corner it stays on the screen" "$(bar)" "-26 984 1084 122 "
-stop; start; is "the same place after a restart" "$(bar)" "-26 984 1084 122 "
+stop; start; is "after a restart it is at the bottom again" "$(bar)" "$usual"
+pull "Move the bar" -200 -300 20; is "it is somewhere else" "$moved" -200,-300
 # shellcheck disable=SC2046
 x mousemove $(spot "Move the bar") sleep .2 click --repeat 2 --delay 90 1; sleep .7
 is "a double click brings it back" "$(bar)" "$usual"
@@ -198,10 +199,13 @@ is "a minimised bar films nobody" "$(light)$(mirror)" "camera off"
 target/release/swoomo-app >/dev/null; sleep 1.5; is "opening Swoomo again brings both back" "$(light) $(mirror)" "camera on 1658 916 252 154 "
 press Record 1.5; is "it closes before the recording" "$(light)$(mirror)" "camera off"; is "the countdown is a small bar" "$(bar)" "719 958 482 122 "
 press Cancel 1.2; is "Cancel brings the bar back" "$(bar)" "$usual"; is "nothing is recorded" "$(ls "$videos")" ""
+pull "Move the bar" -200 -300 20; is "it goes where it is pulled" "$moved" -200,-300
 press Record 4; target/release/swoomo-app >/dev/null; pactl set-sink-mute silent 1; sleep 1.8; is "also while it records" "$(has "$muted")" yes; shot muted-recording; pactl set-sink-mute silent 0
 x key ctrl+alt+r; sleep 3; is "Record, and the shortcut stops it" "$(find "$videos" -name recording.json | wc -l)" 1
 is "with the camera" "$(find "$videos" -name 'camera-0001.mkv' -size +100k | wc -l)" 1
 is "it stays off while the editor is open" "$(editors) $(light)" "1 camera off"
+read -r a b w h < <(windows ' - Swoomo$'); is "the editor opens as large as the screen ($a $b $w $h)" "$((w >= 1900 && h >= 1000))" 1; shot editor
+target/release/swoomo-app >/dev/null; sleep 1.5; is "back from the editor, the bar is at the bottom" "$(bar)" "$usual"
 stop
 
 # Pulls the camera's plug about three seconds into a recording of about six.
@@ -232,7 +236,7 @@ press Settings; at=$(panel); is "the settings have their full size" "$(echo "$at
 press Dark .5; is "dark, whatever the desktop says" "$(ground) $(key theme)" "dark dark"
 press "Like the system" .5; is "like the desktop again" "$(ground) $(key theme)" "light system"
 portal dark; sleep .5; is "also while the settings are open" "$(ground)" dark
-for p in "Recording:What works on this desktop" "Editor:Side panel and timeline" "Shortcuts:In the editor" "Storage:No recordings" "About:Version" "General:Theme"; do
+for p in "Recording:Time to get ready before recording starts." "Editor:Side panel and timeline" "Shortcuts:In the editor" "Storage:No recordings" "About:Version" "General:Theme"; do
   press "${p%%:*}" .6 Swoomo; is "the page ${p%%:*}, and nothing jumps" "$(has "${p#*:}")$(piled) $(panel)" "yes $at"; shot "${p%%:*}"
 done
 
@@ -307,7 +311,7 @@ for name in "Choose a microphone" "Choose a camera" Countdown "Recent recordings
   press "$name"; read -r a b w h < <(panel); is "$name fits above it" "$((a >= 0 && b >= 0 && a + w <= 720 && b + h <= 402))$(piled)" 1
 done
 shot settings
-for p in "Recording:What works on this desktop" "Editor:Side panel and timeline" "Shortcuts:In the editor" "Storage:No recordings" "About:Version" "General:Theme"; do
+for p in "Recording:Time to get ready before recording starts." "Editor:Side panel and timeline" "Shortcuts:In the editor" "Storage:No recordings" "About:Version" "General:Theme"; do
   press "${p%%:*}" .5 Swoomo; is "the page ${p%%:*}" "$(has "${p#*:}")$(piled)" yes; shot "${p%%:*}"
 done
 x mousemove 450 260 click --repeat 12 --delay 30 5; sleep .6; shot scrolled

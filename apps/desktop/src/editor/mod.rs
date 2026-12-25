@@ -1100,11 +1100,12 @@ impl Editor {
     /// U4. Once at the start: a window as large as the screen would end below it.
     fn fit_screen(&mut self, ctx: &egui::Context) {
         let (monitor, full) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true)));
-        let Some(monitor) = monitor.filter(|_| !self.placed) else { return };
+        // A large window fits. It has another size once someone makes it smaller.
+        let Some(monitor) = monitor.filter(|_| !self.placed && !full) else { return };
         self.placed = true;
         let (size, most) = (ctx.content_rect().size(), (monitor - BARS).max(LEAST_SIZE));
-        if !full && size.min(most) != size {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.min(most)));
+        if size.min(most) != size {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(SIZE.min(most)));
         }
     }
 

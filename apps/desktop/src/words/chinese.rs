@@ -779,14 +779,9 @@ texts! { SETTINGS: Settings {
     countdown_about: "录制开始前的准备时间。",
     none: "无",
     seconds(n): format!("{n}\u{a0}秒"),
-    this_desktop: "各项功能在您系统上的情况",
     checking: "正在检查…",
     copy: "复制",
     copy_command: "复制命令",
-    the_bar: "录制工具条",
-    bar_hides: "录制屏幕或区域时，工具条会隐藏，因此不会出现在您的视频中。",
-    bar_moves: "拖动六个点可移动工具条。双击它们，工具条会回到底部。",
-    bar_moves_wayland: "拖动六个点可移动工具条。它出现在哪里由您的系统决定。",
 
     // Editor
     small_copy: "用于快速编辑的小副本（代理）",

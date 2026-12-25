@@ -10,6 +10,21 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.16.0 (25 December 2026)
+
+### Changed
+
+- The editor opens as large as your screen allows. A double click on its title gives a smaller window.
+- The recording bar is at the bottom of the screen whenever it opens, just above the icons of your desktop. You can still pull it elsewhere.
+- The export window has lists to choose from, and says how many pixels each size has.
+- Another size for the video now shows everything of your recording at first, with the background around it. "Fill the video" is the second choice. Videos that you have already changed stay as they are.
+- The Recording page of the settings has only what you can set there.
+
+### Fixed
+
+- In the list of video sizes, only the one that you chose is marked, not all others with the same shape.
+- In the settings of the editor, the list of languages could open behind the window.
+
 ## 0.15.0 (25 December 2026)
 
 ### New

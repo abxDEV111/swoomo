@@ -36,6 +36,8 @@ small=0; [ "$look" != gnome ] || small=1; [ -z "${SWAP:-}" ] || small=$((1 - sma
 if [ $small = 1 ]; then W=720 H=480 theme=light; else W=1280 H=860 theme=dark; fi
 app= bar=; home=$(mktemp -d); trap 'kill $app $bar 2>/dev/null; rm -rf "$home"' EXIT
 export HOME=$home SWOOMO_PLACES=$home/places; unset XDG_CONFIG_HOME XDG_CACHE_HOME
+# U1. The editor opens as large as the screen allows, but here the size counts.
+[ $part = screen ] || export SWOOMO_WINDOW=usual
 settings=$home/.config/swoomo/settings.json
 mkdir -p "${settings%/*}"; echo "{\"theme\":\"$theme\"}" >"$settings"
 
@@ -740,6 +742,9 @@ page() { # its name, what is on it
   is "all of $1 can be reached" "$missing" ""
 }
 page General Light Dark "Like the system" Change "Automatic zooms in new recordings" "Look of new recordings: Like the last video"
+# A click in the window brings it to the front, and the list was behind it then.
+for n in first second; do press General; press "Language: "; sleep .2; is "a list lies over the window, also the $n time" "$(places full Deutsch)" yes; key Escape; done
+is "and Escape has closed only the list" "$(count 'Deutsch$'), $(count 'Language: ')" "0, 1"
 page Recording Off "3 s" "5 s" "10 s"
 page Shortcuts Ctrl+Alt+R Ctrl+Alt+P
 page Storage "Open folder" "Delete copies"
@@ -770,11 +775,13 @@ elif [ $part = looks ]; then
 sizes() { press "Video size"; sleep .3; }
 sizes; shot 120-sizes
 is "the list has every size" "$(count '(Original|21:9|2:1|16:9|3:2|4:3|5:4|1:1|4:5|3:4|2:3|9:16|Twitter: (Tweet, 16:9|Cover, 3:1)|YouTube: (Banner|Thumbnail|Video), 16:9|Instagram: (Post, 1:1|Portrait, 4:5|Story, 9:16))$')" 20
-press "9:16"; saved "a size can be chosen" 'e["shape"], e["fill"]' "([9, 16], True)"
+press "9:16"; saved "a size can be chosen, and all of the recording still shows" 'e["shape"], e["fill"]' "([9, 16], False)"
 sleep .5; shot 121-upright; is "and the list closes" "$(count '21:9$')" 0
 target/release/swoomo export --size 720 "$p" "$home/upright.mp4" >>"$home/log" 2>&1
 shape_of() { ffprobe -v error -select_streams v -show_entries stream=width,height -of csv=p=0 "$1"; }
 is "the video has that size" "$(shape_of "$home/upright.mp4")" 720,1280
+sizes; is "that is the first choice" "$(places state "Show everything" | cut -d' ' -f1), $(($(area "Show everything" | cut -d' ' -f1) < $(area "Fill the video" | cut -d' ' -f1)))" "on, 1"
+press "Fill the video"; saved "the recording can fill it" 'e["fill"]' True; key Escape
 # Z2. To choose the spot of a zoom, one has to see all of the recording.
 press "Zoom 2 from"; press "Stay at a spot"; sleep .5; shot 122-aim
 click $(places picture .35 .35)
@@ -783,9 +790,20 @@ key ctrl+z ctrl+z Escape; saved "undo leaves the size" 'z, e["shape"]' "(None, [
 sizes; press "Show everything"; saved "all of the recording can show" 'e["fill"]' False; key Escape; sleep .4; shot 123-everything
 # The end of the list may be below.
 sizes; at $(spot 21:9); x click --repeat 15 --delay 10 5 sleep .3; press "Instagram: Portrait, 4:5"; saved "by where the video goes" 'e["shape"]' "[4, 5]"
+# Several have the same shape, but only one of them was clicked.
+marked() { python3 - "$home/places" <<'P'
+import re, sys
+rows = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])]
+print([r[6] for r in rows if r[4] == "on" and re.match(r"Original|\d+:\d+$|(Twitter|YouTube|Instagram): ", r[6])])
+P
+}
+for one in "YouTube: Video, 16:9" "Twitter: Tweet, 16:9" "YouTube: Thumbnail, 16:9"; do sizes; press "$one"; sizes; is "only “$one” is marked" "$(marked)" "['$one']"; key Escape; done
+# In a small window, the list is where it was scrolled to.
+sizes; at $(spot "YouTube: Video, 16:9"); x click --repeat 15 --delay 10 4 sleep .3; press 16:9; sizes; is "and only 16:9 itself" "$(marked)" "['16:9']"; key Escape
+key ctrl+z; sizes; is "undo marks the one before" "$(marked)" "['YouTube: Thumbnail, 16:9']"; key Escape
 sizes; key Escape; is "Escape closes the list" "$(count '21:9$')" 0
 crop; sleep .3; is "no other size while cropping" "$(places state "Video size" | cut -d' ' -f2)" grey; key Escape
-often 9 ctrl+z; saved "undo" 'e["shape"], e["fill"]' "(None, True)"
+often 15 ctrl+z; saved "undo" 'e["shape"], e["fill"]' "(None, False)"
 
 # L1. Behind the recording.
 press "Background: settings"; press Wallpapers; press "Wallpaper 9"
@@ -891,15 +909,19 @@ print(round(math.sqrt(sum(v * v for v in a) / max(1, len(a)))))' || true
 change Mute Microphone; press "Sound: settings"; by "Volume: Computer sound" -8 0; first=$(get 'S["system"]')
 key Home space; sleep .3; a=$(loud); by "Volume: Computer sound" -35 0; second=$(get 'S["system"]'); b=$(loud)
 is "a volume can be heard while it plays ($a at $first, $b at $second)" "$(python3 -c "print($a > 3000 and abs($b / $a - $second / $first) < .04)")" True
-# All of it would not fit into this recording.
-t=$(now); is "it went on playing ($t)" "$(python3 -c "print($t > 3)")" True; key Home
+# Two measurements alone take 1.9 s. All of it would not fit into this recording.
+t=$(now); is "it went on playing ($t)" "$(python3 -c "print($t > 2)")" True; key Home
 change Mute "Computer sound"; sleep .2; is "and so can muting" "$(loud)" 0
 change Unmute "Computer sound"; sleep .2; is "and the end of it" "$(python3 -c "print(abs($(loud) / $b - 1) < .04)")" True
-key space; t=$(now); is "and it went on playing ($t)" "$(python3 -c "print($t > 3)")" True
+key space; t=$(now); is "and it went on playing ($t)" "$(python3 -c "print($t > 2)")" True
 often 12 ctrl+z
 
 # X2. A GIF, from the window for exports.
-press Export; press GIF; press 480p; press 10; press "2×"; for _ in $(seq 60); do [ "$(count 'About ')" = 0 ] || break; sleep .1; done; shot 144-gif
+press Export; press "Size: "; sleep .2; shot 143-list
+is "a list says how large each size is" "$(count '720p, 1280 × 720$'), $(count '1080p, 1920 × 1080$'), $(count '4K, 3840 × 2160$')" "1, 1, 1"
+key Escape; is "Escape closes the list, and not the window" "$(count '720p, '), $(count 'Export MP4$')" "0, 1"
+pick() { press "$1: "; sleep .2; press "$2"; is "$1 is $2" "$(count "$1: $2")" 1; }
+pick Format GIF; pick Size 480p; pick "Pictures a second" 10; pick "How often it plays" "2×"; for _ in $(seq 60); do [ "$(count 'About ')" = 0 ] || break; sleep .1; done; shot 144-gif
 is "it says how large it gets" "$(count '854 × 480'), $(count 'About ')" "1, 1"
 press "Export GIF"; for _ in $(seq 400); do [ "$(count 'Open the GIF')" = 0 ] || break; sleep .1; done; shot 145-ready
 is "a GIF is saved" "$(ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,r_frame_rate,nb_read_frames -of csv=p=0 "$home/demo.gif")" "gif,854,480,10/1,120"
@@ -980,10 +1002,14 @@ press "Delete this recording"; sleep .3; shot 83-delete; press Delete; sleep .8
 is "nothing stays of a deleted recording" "$([ -e "$p" ] && echo there), $(find "$cache" -mindepth 1 | wc -l)" ", 0"
 
 elif [ $part = screen ]; then
-# U4. A screen of 1024x600. The window is smaller by itself, so nothing of it
-# is beside the screen.
-eval "$(x getwindowgeometry --shell "$w" | grep -E '^(WIDTH|HEIGHT)=')"
-eval "$(x mousemove --window "$w" 0 0 sleep .1 getmouselocation --shell | grep -E '^(X|Y)=')"
+# U1, U4. A screen of 1024x600. The editor fills it, and if someone makes the
+# window smaller, nothing of it is beside the screen.
+where_is() {
+  eval "$(x getwindowgeometry --shell "$w" | grep -E '^(WIDTH|HEIGHT)=')"
+  eval "$(x mousemove --window "$w" 0 0 sleep .1 getmouselocation --shell | grep -E '^(X|Y)=')"
+}
+where_is; is "the editor fills the screen" "$((X <= 1 && X + WIDTH >= 1023 && Y < 30 && Y + HEIGHT >= 598)) with $X $Y $WIDTH $HEIGHT" "1 with $X $Y $WIDTH $HEIGHT"
+x mousemove --window "$w" 500 -12 sleep .1 click --repeat 2 --delay 80 1 sleep 1; where_is
 shot 63-small-screen
 is "the window is on the screen" "$((X >= 0 && Y >= 0 && X + WIDTH <= 1024 && Y + HEIGHT <= 600)) with $X $Y $WIDTH $HEIGHT" "1 with $X $Y $WIDTH $HEIGHT"
 is "and nearly as large" "$((WIDTH > 960 && HEIGHT > 480))" 1
@@ -1034,7 +1060,8 @@ for size in $sizes; do
   key Home m; press "Marker at 0:00.0"; seen "all of a marker"; with ctrl "Segment 1 of"; seen "all of several things"; key Escape ctrl+z
   crop; sleep .3; seen "all of the crop"; key Escape
   key ctrl+slash; sleep .3; shot "61-$size-keys"; key Escape
-  press Export; sleep .8; shot "62-$size-export"; press GIF; sleep .5; shot "67-$size-gif"; press "Video (MP4)"; key Escape
+  press Export; sleep .8; shot "62-$size-export"; press "Size: "; sleep .2; is "$W×$H: all of the sizes for a video" "$(places full '720p, 1280 × 720') $(places full 'Original, 640 × 360')" "yes yes"; key Escape
+  press "Format: "; press GIF; sleep .5; press "How often it plays: "; sleep .2; is "$W×$H: all of a list for a GIF" "$(places full 'For ever') $(places full '5×')" "yes yes"; shot "67-$size-gif"; key Escape; press "Format: "; press "Video (MP4)"; key Escape
 done
 fi
 if grep -i "panic\|error" "$home/log"; then wrong=1; fi

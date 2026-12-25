@@ -779,14 +779,9 @@ texts! { SETTINGS: Settings {
     countdown_about: "Il tempo per prepararti prima che inizi la registrazione.",
     none: "No",
     seconds(n): format!("{n}\u{a0}s"),
-    this_desktop: "Che cosa funziona su questo desktop",
     checking: "Controllo…",
     copy: "Copia",
     copy_command: "Copia il comando",
-    the_bar: "La barra di registrazione",
-    bar_hides: "Mentre registri uno schermo o un’area, la barra si nasconde, così non è nel tuo video.",
-    bar_moves: "Trascina i sei punti per spostarla. Un doppio clic su di essi la riporta in basso.",
-    bar_moves_wayland: "Trascina i sei punti per spostarla. Dove compare lo decide il desktop.",
 
     // Editor
     small_copy: "Copia ridotta per modifiche veloci (proxy)",

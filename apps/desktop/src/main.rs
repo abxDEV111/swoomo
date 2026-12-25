@@ -128,6 +128,8 @@ fn needs_card(cc: &eframe::CreationContext) -> Result<(), Box<dyn std::error::Er
 
 fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
     let name = project.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    // Tests choose the size of the window themselves.
+    let large = std::env::var_os("SWOOMO_WINDOW").is_none_or(|v| v != "usual");
     // Pictures that wait in a queue come later than their sound.
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     wgpu_options.surface.desired_maximum_frame_latency = Some(1);
@@ -137,8 +139,10 @@ fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
             .with_title(format!("{name} - Swoomo"))
             .with_app_id("swoomo")
             .with_icon(logo::window_icon())
+            // For when someone makes it smaller.
             .with_inner_size(editor::SIZE)
-            .with_min_inner_size(editor::LEAST_SIZE),
+            .with_min_inner_size(editor::LEAST_SIZE)
+            .with_maximized(large),
         centered: true,
         persist_window: false,
         wgpu_options,
@@ -149,6 +153,9 @@ fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
         options,
         Box::new(move |cc| {
             needs_card(cc)?;
+            if large && let Some(window) = app::own_window(cc) {
+                desktop::start_large(window);
+            }
             Ok(Box::new(editor::Editor::new(cc, project)?))
         }),
     )

@@ -8,9 +8,9 @@ use crate::icons::{Icon, icon};
 use crate::settings::{Language, NewLook, Settings, Theme};
 use crate::shelf::Shelf;
 use crate::shortcuts::{self, Keys, Way, gnome};
-use crate::theme::{button, choice, colors, dim, entry, focus_ring, heading, icon_button, labelled, medium, mix, named, opener, primary, segments, sheet, small_button, strong, title, toggle};
+use crate::theme::{button, choice, colors, dim, entry, focus_ring, heading, icon_button, labelled, list_of, medium, mix, named, opener, primary, segments, sheet, small_button, strong, title, toggle};
 use crate::words::{self, bar, numbers, settings as w, why};
-use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Key, Label, Layout, Margin, Popup, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Key, Label, Layout, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -339,13 +339,6 @@ impl SettingsWindow {
         if now != before {
             self.change(settings, |s| s.countdown = now);
         }
-        line(ui);
-        heading(ui, w().this_desktop);
-        self.checks.show(ui);
-        line(ui);
-        heading(ui, w().the_bar);
-        ui.add(Label::new(dim(w().bar_hides)).wrap());
-        ui.add(Label::new(dim(if self.checks.bar_moves() { w().bar_moves } else { w().bar_moves_wayland })).wrap());
     }
 
     fn editor(&mut self, ui: &mut Ui, settings: &Shared<Settings>) {
@@ -454,12 +447,12 @@ fn language(ui: &mut Ui, now: Language) -> Option<Language> {
     let name = |l: Language| if l == Language::System { w().system } else { words::own_name(l) };
     row(ui, w().language, &words::LANGUAGES.map(words::own_name).join(", "), |ui| {
         let b = opener(ui, name(now), &(bar().chosen)(w().language, name(now)));
-        let menu = Popup::menu(&b).gap(6.0).show(|ui| {
+        let hit = list_of(ui, &b, 6.0, |ui| {
             ui.set_width(196.0);
             ui.spacing_mut().item_spacing.y = 1.0;
             [Language::System].into_iter().chain(words::LANGUAGES).filter(|l| choice(ui, name(*l), *l == now).clicked()).last()
         });
-        menu.and_then(|m| m.inner).filter(|l| *l != now)
+        hit.flatten().filter(|l| *l != now)
     })
 }
 
@@ -473,13 +466,13 @@ pub fn new_look(ui: &mut Ui, now: &NewLook) -> Option<NewLook> {
     };
     let text = name(now);
     let b = opener(ui, &text, &(bar().chosen)(w().new_look, &text));
-    let menu = Popup::menu(&b).gap(6.0).show(|ui| {
+    let hit = list_of(ui, &b, 6.0, |ui| {
         ui.set_width(236.0);
         ui.spacing_mut().item_spacing.y = 1.0;
         let all = [NewLook::Last, NewLook::Usual].into_iter().chain(shelf.all().into_iter().map(|l| NewLook::Named(l.0)));
         ScrollArea::vertical().max_height(260.0).show(ui, |ui| all.filter(|l| choice(ui, &name(l), l == now).clicked()).last()).inner
     });
-    menu.and_then(|m| m.inner).filter(|l| l != now)
+    hit.flatten().filter(|l| l != now)
 }
 
 /// U2. Three small pictures of a window to choose from.
@@ -583,8 +576,7 @@ impl Folders {
 #[derive(Default)]
 struct Checks {
     asked: bool,
-    /// Also whether the bar can be put anywhere.
-    found: Shared<Option<(Vec<Check>, bool)>>,
+    found: Shared<Option<Vec<Check>>>,
 }
 
 impl Checks {
@@ -592,22 +584,18 @@ impl Checks {
         if !std::mem::replace(&mut self.asked, true) {
             let (out, ctx) = (self.found.clone(), ui.ctx().clone());
             std::thread::spawn(move || {
-                let found = (desktop::checks(), on_x11() || crate::wayland::can_cover());
+                let found = desktop::checks();
                 *lock(&out) = Some(found);
                 ctx.request_repaint();
             });
         }
         match &*lock(&self.found) {
             None => waiting(ui, w().checking),
-            Some((all, _)) => {
+            Some(all) => {
                 let wide = widest(ui, 72.0, all.iter().map(|c| c.name));
                 all.iter().for_each(|c| check(ui, c, wide));
             }
         }
-    }
-
-    fn bar_moves(&self) -> bool {
-        lock(&self.found).as_ref().is_none_or(|f| f.1)
     }
 }
 

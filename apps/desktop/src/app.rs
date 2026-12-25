@@ -110,6 +110,11 @@ pub struct App {
     warned: (usize, Instant),
     /// Nobody uses the bar, so it does not film or listen.
     away: bool,
+    /// It has made room for the editor.
+    made_room: bool,
+    /// Where the user put the bar: its bottom middle, in screen pixels. Every new
+    /// start begins at the bottom again.
+    bar_at: Option<(i32, i32)>,
 }
 
 /// Listens to one sound while the bar is open, for the level only.
@@ -238,7 +243,7 @@ fn draws_slowly(cc: &eframe::CreationContext) -> bool {
     name.is_some_and(|n| ["llvmpipe", "softpipe", "software", "swr"].iter().any(|s| n.contains(s)))
 }
 
-fn own_window(cc: &eframe::CreationContext) -> Option<u32> {
+pub fn own_window(cc: &eframe::CreationContext) -> Option<u32> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match cc.window_handle().ok()?.as_raw() {
         RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),
@@ -293,10 +298,10 @@ fn is_narrow(all: &[Monitor], saved: Option<(i32, i32)>, k: f32) -> bool {
 
 /// Size and place of the bar's window at the start, before its scale is known.
 pub fn first_window() -> (Vec2, Option<Pos2>) {
-    let (all, saved) = (x11::monitors().unwrap_or_default(), Settings::load().bar_at);
-    let form = if is_narrow(&all, saved, 1.0) { Form::Narrow } else { Form::Full };
+    let all = x11::monitors().unwrap_or_default();
+    let form = if is_narrow(&all, None, 1.0) { Form::Narrow } else { Form::Full };
     let size = bar::size(form);
-    let at = spot(&all, saved, None, ((size.x / 2.0) as i32, size.y as i32, bar::MARGIN as i32));
+    let at = spot(&all, None, None, ((size.x / 2.0) as i32, size.y as i32, bar::MARGIN as i32));
     (bar::window(size).0, at.map(|p| corner(form, 1.0, p)))
 }
 
@@ -393,6 +398,8 @@ impl App {
             hint: None,
             warned: (0, Instant::now()),
             away: false,
+            made_room: false,
+            bar_at: None,
         };
         if first {
             app.open(Panel::Settings, &cc.egui_ctx);
@@ -494,6 +501,10 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         let v = lock(&self.me.view).clone();
+        // Back from the editor, it starts at the bottom, like a new one.
+        if std::mem::replace(&mut self.made_room, v.away.is_some()) && v.away.is_none() {
+            self.bar_at = None;
+        }
         self.away = v.away.is_some() || ctx.input(|i| i.viewport().minimized == Some(true));
         // The meters go on until the recorder listens itself. When nobody does,
         // some speakers return to long blocks, and up to 2 s would be missing.
@@ -528,7 +539,7 @@ impl eframe::App for App {
         self.pull(ctx, &v);
         // It keeps its form as long as it is in the hand.
         if self.pulled.is_none() {
-            let saved = lock(&self.me.settings).bar_at;
+            let saved = self.bar_at;
             let k = if self.cover(ctx).is_some() { 1.0 } else { Self::scale(ctx) };
             self.narrow = is_narrow(&self.screens(ctx, None), saved, k);
         }
@@ -609,7 +620,7 @@ impl App {
         if self.cover(ctx).is_none() {
             return window;
         }
-        let saved = lock(&self.me.settings).bar_at;
+        let saved = self.bar_at;
         spot(&self.screens(ctx, None), saved, None, self.own(ctx, form).1)
             .map_or(window, |(x, y)| Rect::from_min_size(pos2(x as f32 - size.x / 2.0, y as f32 - size.y), size))
     }
@@ -629,15 +640,11 @@ impl App {
         match (at, aside) {
             (None, _) => {}
             (at, Some(_)) => self.beside = at,
-            (at, None) => lock(&self.me.settings).bar_at = at,
+            (at, None) => self.bar_at = at,
         }
         if !ctx.input(|i| i.pointer.primary_down()) {
             // The window goes to its last place in any case.
             (self.pulled, self.sent) = (None, self.sent.map(|s| (s.0, None)));
-            if aside.is_none() {
-                let at = lock(&self.me.settings).bar_at;
-                self.change(|s| s.bar_at = at);
-            }
         }
     }
 
@@ -699,7 +706,7 @@ impl App {
         }
         let form = self.form(&v.stage);
         let (k, own) = self.own(ctx, form);
-        let saved = lock(&self.me.settings).bar_at;
+        let saved = self.bar_at;
         let at = self.beside.or_else(|| spot(&self.monitors, saved, v.aside.filter(|_| form == Form::Small), own))?;
         Some(corner(form, k, at))
     }
@@ -867,8 +874,7 @@ impl App {
                 ctx.request_repaint();
             }
             Press::Home => {
-                self.change(|s| s.bar_at = None);
-                (self.sent, self.beside) = (self.sent.map(|s| (s.0, None)), None);
+                (self.sent, self.beside, self.bar_at) = (self.sent.map(|s| (s.0, None)), None, None);
                 ctx.request_repaint();
             }
             Press::Pause => self.me.ask(Do::TogglePause),
