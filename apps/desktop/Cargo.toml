@@ -33,6 +33,8 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "si
 tokio = { version = "1", features = ["rt"] }
 wayland-client = { version = "0.31", features = ["dlopen", "system"] }
 winit = "0.30"
+# What winit itself uses.
+x11-dl = "2.21"
 x11rb = "0.14"
 zbus = "6"
 

@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 /// Raise this for every format change, and add a migration with a test.
 /// 2: `camera` in each section. Version 1 is the same without it.
-pub const SCHEMA: u32 = 2;
+/// 3: `import`, and the kinds `file`. Version 2 is the same without them.
+pub const SCHEMA: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recording {
@@ -19,6 +20,37 @@ pub struct Recording {
     pub clicks: ClickSource,
     /// One entry between pauses, or whenever the picture size changes.
     pub sections: Vec<Section>,
+    /// R17. Set if nobody recorded this: it is a video from this computer, in one
+    /// section, and `screen` is the file as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<Import>,
+}
+
+/// R17. How to read the pictures of a video that another program made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Import {
+    /// The file in `media/` with the time of every picture.
+    pub times: String,
+    pub colors: Colors,
+    /// Each picture has two moments, line by line, as in old television.
+    #[serde(default)]
+    pub interlaced: bool,
+}
+
+/// What the numbers of the colours mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Colors {
+    /// The file says it.
+    Said,
+    /// It does not, and the video is small: those of old television.
+    Bt601,
+    /// It does not, and the video is large: those of today's videos.
+    Bt709,
+    /// Much brighter and stronger ones than a video of ours can have: those of new
+    /// phones, and those of films.
+    Hlg,
+    Pq,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +69,8 @@ pub enum Backend {
     Portal,
     /// Generated picture and sound, for tests.
     Fake,
+    /// R17. None: it was a file already.
+    File,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +88,8 @@ pub enum SourceKind {
     Screen,
     Window,
     Area,
+    /// R17.
+    File,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +148,7 @@ impl Recording {
             cursor: CursorSource::Separate,
             clicks: ClickSource::None,
             sections: vec![],
+            import: None,
         }
     }
 
@@ -152,6 +189,17 @@ mod tests {
             "clicks": "x11", "sections": [{"start_ns": 5, "end_ns": 9, "width": 4, "height": 2, "screen": "screen-0001.mkv", "microphone": "mic-0001.wav"}]}"#;
         let r = parse(old).unwrap();
         assert_eq!((r.sections[0].camera.as_deref(), r.sections[0].microphone.as_deref()), (None, Some("mic-0001.wav")));
+    }
+
+    #[test]
+    fn r17_only_a_video_of_another_program_says_how_to_read_it() {
+        let mut r = Recording::new(Backend::Fake, Source { kind: SourceKind::Screen, name: String::new(), crop: None }, 0);
+        assert!(!serde_json::to_string(&r).unwrap().contains("import"));
+        r.import = Some(Import { times: "a.times".into(), colors: Colors::Bt601, interlaced: true });
+        (r.backend, r.source.kind) = (Backend::File, SourceKind::File);
+        let text = serde_json::to_string(&r).unwrap();
+        assert!(text.contains(r#""backend":"file""#) && text.contains(r#""colors":"bt601""#), "{text}");
+        assert_eq!(parse(text.as_bytes()).unwrap(), r);
     }
 
     #[test]

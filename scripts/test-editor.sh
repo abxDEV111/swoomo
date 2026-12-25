@@ -7,18 +7,19 @@
 # Needs `cargo build --release --workspace` first, and xclip. Takes about five minutes.
 # scripts/test-editor.sh x11-zooms gnome-zooms runs only these parts.
 # With `taskset -c 0,1` in front, it is a slow computer: other mistakes show up.
+# AT_ONCE=2 in front runs fewer parts at once, which keeps a laptop cooler.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms items notes shapes titles several design settings looks sound fast; do jobs+=(x11-$part gnome-$part); done
+    for part in tools camera zooms items notes shapes titles several design settings looks sound fast film keyboard; do jobs+=(x11-$part gnome-$part); done
     jobs+=(x11-screen x11-small x11-notebook x11-middle x11-tall x11-large)
   fi
   for j in "${jobs[@]}"; do
     # With more at once, this laptop gets too slow for the parts that measure time.
-    while [ "$(jobs -rp | wc -l)" -ge 6 ]; do wait -n || true; done
+    while [ "$(jobs -rp | wc -l)" -ge "${AT_ONCE:-6}" ]; do wait -n || true; done
     case $j in *-middle|*-tall) screen=2000x2050 scale=1 ;; *-large) screen=3860x2220 scale=2 ;; *-screen) screen=1024x600 scale=1 ;; *) screen=1920x1080 scale=1 ;; esac
     SCREEN=$screen WINIT_X11_SCALE_FACTOR=$scale scripts/"${j%-*}"-box.sh "$0" "${j%-*}" "${j#*-}" >"$logs/$j.log" 2>&1 &
   done
@@ -143,8 +144,17 @@ P
 }
 
 if [[ $part = camera || $part = small || $part = notebook || $part = middle || $part = tall || $part = large ]]; then what=(--camera --mic --seconds 8); elif [ $part = sound ]; then what=(--mic --seconds 12); else what=(--seconds 12); fi
-target/release/swoomo record --fake --system "${what[@]}" --name demo --folder "$home" >"$home/log" 2>&1
-p=$home/demo.swoomo
+p=$home/demo.swoomo film=$home/films/demo.mp4
+if [ $part = film ]; then
+  # R17. From another program: white, and black after 6 s. Only its first picture
+  # is a whole one.
+  mkdir "${film%/*}"
+  ffmpeg -nostdin -v error -y -f lavfi -i "color=white:s=640x360:r=30:d=6[a];color=black:s=640x360:r=30:d=6[b];[a][b]concat" -f lavfi -i "sine=440:d=12" \
+    -c:v libx264 -preset veryfast -x264-params keyint=1000:scenecut=0:bframes=3 -c:a aac "$film"
+  target/release/swoomo import "$film" --folder "$home" >"$home/log" 2>&1
+else
+  target/release/swoomo record --fake --system "${what[@]}" --name demo --folder "$home" >"$home/log" 2>&1
+fi
 open() {
   rm -f "$home/places"
   target/release/swoomo-app --edit "$p" >>"$home/log" 2>&1 & app=$!
@@ -673,9 +683,11 @@ key Escape; is "Esc closes the export" "$(count 'Not in this video')" 0
 key z; is "Z says why nothing happens" "$(count 'The row “Zoom” is hidden')" 1; press "Close this message"
 change Show Zoom; saved "and it comes back" 'row("zoom")["hidden"]' False
 
-key Home space; sleep .5; change Mute "Computer sound"; sleep .5; key space
+# The made-up speaker of the box sleeps up to two seconds before it plays.
+key Home space; for _ in $(seq 60); do t=$(now); [ "$t" = 0.0 ] || break; sleep .05; done
+change Mute "Computer sound"; sleep .5; key space
 saved "the loudspeaker mutes a sound" 'row("system")["hidden"]' True
-is "it plays on meanwhile" "$(python3 -c "print(.7 < $(now) < 6)")" True
+is "it plays on meanwhile" "$(python3 -c "t = $(now) - $t; print(.5 < t < 6 or f'{t:.1f} s')")" True
 key ctrl+z; saved "that can be undone too" 'row("system").get("hidden", False)' False
 
 row=$(high "$video"); change Lock Video; shot 52-locked
@@ -923,7 +935,11 @@ key Escape; is "Escape closes the list, and not the window" "$(count '720p, '), 
 pick() { press "$1: "; sleep .2; press "$2"; is "$1 is $2" "$(count "$1: $2")" 1; }
 pick Format GIF; pick Size 480p; pick "Pictures a second" 10; pick "How often it plays" "2×"; for _ in $(seq 60); do [ "$(count 'About ')" = 0 ] || break; sleep .1; done; shot 144-gif
 is "it says how large it gets" "$(count '854 × 480'), $(count 'About ')" "1, 1"
-press "Export GIF"; for _ in $(seq 400); do [ "$(count 'Open the GIF')" = 0 ] || break; sleep .1; done; shot 145-ready
+# Its buttons end where the lists end, and the main one is the last.
+edge() { area "$1" | awk '{print $1 + $3}'; }
+E=$(edge "Size: "); is "the buttons are at the right side" "$(($(edge 'Export GIF') - E)), $([ "$(edge Cancel)" -lt "$(area 'Export GIF' | cut -d' ' -f1)" ] && echo before)" "0, before"
+press "Export GIF"; sleep .3; is "also while it works" "$(($(edge Cancel) - E))" 0; for _ in $(seq 400); do [ "$(count 'Open the GIF')" = 0 ] || break; sleep .1; done; shot 145-ready
+is "and when it is ready" "$(($(edge 'Open the GIF') - E))" 0
 is "a GIF is saved" "$(ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,r_frame_rate,nb_read_frames -of csv=p=0 "$home/demo.gif")" "gif,854,480,10/1,120"
 is "it plays twice" "$(python3 -c "d = open('$home/demo.gif', 'rb').read(); i = d.index(b'NETSCAPE2.0'); print(int.from_bytes(d[i + 13:i + 15], 'little') + 1)")" 2
 press "Back to editing"
@@ -1001,6 +1017,103 @@ if [ $small = 1 ]; then press Menu; else press "This recording"; fi
 press "Delete this recording"; sleep .3; shot 83-delete; press Delete; sleep .8
 is "nothing stays of a deleted recording" "$([ -e "$p" ] && echo there), $(find "$cache" -mindepth 1 | wc -l)" ", 0"
 
+elif [ $part = film ]; then
+# R17. A video of another program.
+row=$(high "$video"); z() { s "$1" 12.02; }
+# Waits until the picture is dark or light. Without the small copy, FFmpeg needs a
+# moment for a jump.
+turns() {
+  local c n
+  for n in $(seq 30); do c=$(tint $(places picture .5 .5)); [ "$c" != "$2" ] || break; sleep .1; done
+  is "$1 (try $n)" "$c" "$2"
+}
+is "a film has no zooms, and nothing here is about a mouse" "$(count 'Zoom [0-9]'), $(count 'Cursor: settings'), $(count 'Clicks: settings')" "0, 0, 0"; shot 150-film
+saved "its project says so too" 'z, e["auto_zoom"], c' "(None, False, [])"
+is "it lies on the disk only once" "$(stat -c %h "$film")" 2
+click "$(z 9)" $row; turns "a jump shows its picture" dark
+click "$(z 3)" $row; turns "also back to a whole one" light
+click "$(z 5)" $row; key Escape space; for _ in $(seq 30); do t=$(now); [ "${t%.*}" -lt 7 ] || break; sleep .1; done; key space
+t=$(now); is "it plays ($t)" "$(python3 -c "print(7 <= $t < 8.5)")" True; turns "and shows the right picture" dark
+
+click "$(z 3)" $row; key Escape z; sleep .3; shot 151-zoom
+saved "Z zooms in, at a spot" 'len(z), z[0][0] < 3 < z[0][1], Z[0]["stay"]' "(1, True, True)"
+is "there is no mouse to follow" "$(count 'Follow the mouse')" 0
+before=$(get '(Z[0]["x"], Z[0]["y"])'); click $(places picture .15 .2)
+is "the spot is chosen in the picture" "$([ "$(get '(Z[0]["x"], Z[0]["y"])')" != "$before" ] && echo yes)" yes
+key Escape shift+z; is "no key brings automatic ones" "$(count 'There are no automatic zooms here'), $(get 'e["auto_zoom"]')" "1, False"; press "Close this message"
+key Escape; press "Zoom: settings"; sleep .2; shot 152-zooms
+click "$(z 4)" $row; key c; click "$(z 8)" $row; key c; click "$(z 6)" $row; key Delete
+saved "it can be cut" '[(round(i[0]), round(i[1])) for i in c]' "[(0, 4), (8, 12)]"
+key Escape; click "$(s 5 8.02)" $row; turns "after the cut comes what is dark" dark
+
+press "Sound: settings"; sleep .2; shot 153-sound
+is "its sound stays as it is" "$(places state 'Voice: Off' | cut -d' ' -f1), $(count 'The sound as it is in the video')" "on, 1"
+by "Volume: Sound" -40 0; saved "it can be quieter" '0 < S["microphone"] < .95' True; key ctrl+z
+press "Voice: Clean"; saved "and clean, if somebody asks for it" 'S["voice"]' clean
+for _ in $(seq 80); do [ "$(find "$home/.cache/swoomo" -name '*.talk' | wc -l)" = 0 ] || break; sleep .1; done
+is "then its noise is taken out" "$(find "$home/.cache/swoomo" -name '*.talk' | wc -l)" 1
+
+target/release/swoomo export --size original --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
+is "the video is as long as what is left" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$home/out.mp4" | cut -d. -f1)" 8
+press Export; sleep .6; shot 154-export; is "the window for exports knows its size" "$(count 'Size: ')" 1; key Escape
+is "a small copy is made as always" "$([ "$(find "$home/.cache/swoomo" -name '*.mkv' | wc -l)" -gt 3 ] && echo yes)" yes
+if [ $small = 1 ]; then press Menu; else press "This video"; fi
+press "Remove from Swoomo"; sleep .3; shot 155-remove; press Remove; sleep .8
+is "removed from Swoomo, the film itself stays" "$([ -e "$p" ] && echo there) $(stat -c %h "$film")" " 1"
+
+elif [ $part = keyboard ]; then
+# U1. The whole of it without a mouse. Tab goes to what can be pulled, and the
+# arrow keys move that. The file with .focus says where Tab is.
+focus() { cat "$home/places.focus" 2>/dev/null || true; }
+reach() { # name, and the key if it is not Tab
+  local n
+  for n in $(seq 160); do
+    x key "${2:-Tab}" sleep .05
+    case $(focus) in "$1"*) return 0 ;; esac
+  done
+  echo "WRONG Tab does not reach \"$1\""; wrong=1
+}
+hold() { x keydown "$1" sleep "$2" keyup "$1" sleep .2; }
+x mousemove --window "$w" 5 5
+key Home Right Right; is "without a focus, the arrow keys move the white line" "$(now)" 2.0
+key m; saved "a marker at the white line" 'm' "[(2.0, '')]"
+key Escape; reach "Marker at 0:02.0"; shot 160-marker
+key Right Right Right; saved "Tab reaches the marker, and the arrow keys move it" 'm[0][0] > 2' True
+is "it keeps the focus" "$(focus | cut -c1-9)" "Marker at"
+is "and the white line stays" "$(now)" 2.0
+before=$(get 'e["markers"][0]["t"]'); key alt+Right; saved "with Alt in small steps" '0 < e["markers"][0]["t"] - '"$before"' < .1e9' True
+before=$(get 'e["markers"][0]["t"]'); hold Right 1.2
+saved "a key can be held" 'e["markers"][0]["t"] - '"$before"' > .3e9' True
+key ctrl+z; saved "and that is one step for undo" 'e["markers"][0]["t"]' "$before"
+key Escape; before=$(now); key Right; is "after Esc, the arrow keys move the white line again" "$(python3 -c "print(round($(now) - $before, 1))")" 1.0
+
+reach "End of segment 1"; key Left Left Left; saved "the end of a segment" 'c[0][1] < 12' True; shot 161-segment
+key ctrl+z ctrl+z ctrl+z Escape; saved "three presses are three steps" 'e["clips"] == [] or c[0][1] >= 11.9' True
+
+reach "Zoom 1 from"; key Return; sleep .2; is "Enter chooses a zoom" "$(places state "Zoom 1 from" | cut -d' ' -f1)" on
+reach "End of zoom 1"; before=$(get 'z and z[0][1]'); key Left Left; saved "its end" 'z[0][1] != '"$before" True; shot 162-zoom
+key Escape Escape
+
+key Home h; sleep .3; saved "a highlight" 'len(I)' 1; b=$(get 'box(0)')
+reach "The chosen part of the picture"; key Left Up; saved "its frame moves" 'box(0)[0] < '"$b"'[0] and box(0)[1] < '"$b"'[1] and box(0)[2:] == '"$b"'[2:]' True; shot 163-highlight
+b=$(get 'box(0)'); reach "Edge of the chosen part"; key Left Left Up Up; saved "and a corner of it" 'box(0)[2:] != '"$b"'[2:]' True
+key Escape Escape ctrl+z
+
+key Home t; sleep .3; key Escape; saved "a text" 'len(N)' 1; b=$(get 'put(0)')
+reach "The chosen text or shape"; key Right Down; saved "it moves" 'put(0)[0] > '"$b"'[0] and put(0)[1] > '"$b"'[1]' True; shot 164-text
+key Escape Escape
+
+key Home Right Right Right Right shift+t; sleep .3; key Escape; saved "a title card" 'len(T), len(c)' "(1, 3)"
+reach "Title card 1 of"; hold Right 1.6; saved "it moves between the segments" 'len(T), c[0][1] > 4.1 or len(c) == 2' "(1, True)"; shot 165-title
+key Escape Escape
+
+key f; [ "$(count 'Crop$')" != 0 ] || { reach "More tools"; key Return; }; reach Crop; key Return
+sleep .5; is "Enter opens the crop and nothing more" "$(count 'What the crop keeps')" 1
+reach "Edge of the crop"; key Down Down Tab Tab Right Right; shot 166-crop; reach "What the crop keeps" shift+Tab; key Left
+key Return; saved "and the crop" '(lambda k: k and k["x"] > 0 and k["y"] > 0 and k["x"] + k["width"] < .999 and round(k["y"] + k["height"], 3) == 1)(e["crop"])' True
+before=$(get 'e["crop"]'); [ "$(count 'Crop$')" != 0 ] || { reach "More tools"; key Return; }; reach Crop; key Return; sleep .5
+reach "What the crop keeps"; key Left; reach Cancel; key Return; is "Enter on Cancel cancels" "$(count 'What the crop keeps') $(get 'e["crop"]')" "0 $before"
+
 elif [ $part = screen ]; then
 # U1, U4. A screen of 1024x600. The editor fills it, and if someone makes the
 # window smaller, nothing of it is beside the screen.
@@ -1060,8 +1173,8 @@ for size in $sizes; do
   key Home m; press "Marker at 0:00.0"; seen "all of a marker"; with ctrl "Segment 1 of"; seen "all of several things"; key Escape ctrl+z
   crop; sleep .3; seen "all of the crop"; key Escape
   key ctrl+slash; sleep .3; shot "61-$size-keys"; key Escape
-  press Export; sleep .8; shot "62-$size-export"; press "Size: "; sleep .2; is "$W×$H: all of the sizes for a video" "$(places full '720p, 1280 × 720') $(places full 'Original, 640 × 360')" "yes yes"; key Escape
-  press "Format: "; press GIF; sleep .5; press "How often it plays: "; sleep .2; is "$W×$H: all of a list for a GIF" "$(places full 'For ever') $(places full '5×')" "yes yes"; shot "67-$size-gif"; key Escape; press "Format: "; press "Video (MP4)"; key Escape
+  press Export; sleep .8; shot "62-$size-export"; press "Size: "; spot "Original, 640" >/dev/null; is "$W×$H: all of the sizes for a video" "$(places full '720p, 1280 × 720') $(places full 'Original, 640 × 360')" "yes yes"; key Escape
+  press "Format: "; press GIF; sleep .5; press "How often it plays: "; spot "For ever" >/dev/null; is "$W×$H: all of a list for a GIF" "$(places full 'For ever') $(places full '5×')" "yes yes"; shot "67-$size-gif"; key Escape; press "Format: "; press "Video (MP4)"; key Escape
 done
 fi
 if grep -i "panic\|error" "$home/log"; then wrong=1; fi

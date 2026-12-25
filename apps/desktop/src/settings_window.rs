@@ -570,6 +570,49 @@ impl Folders {
         });
         Self { at, inside }
     }
+
+    /// For desktops without a window for files: the way up, and at most `high`
+    /// points with folders and files. `nothing` says that there are no files.
+    pub fn files(&self, ui: &mut Ui, i: Icon, nothing: &str, high: f32) -> Option<Clicked> {
+        let mut found = None;
+        let up = self.at.parent();
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(up.is_some(), |ui| {
+                if small_button(ui, Icon::Back, w().folder_up, 32.0, 18.0).clicked() {
+                    found = up.map(|u| Clicked::Folder(u.to_owned()));
+                }
+            });
+            ui.add(Label::new(RichText::new(self.at.display().to_string()).font(medium(12.5))).truncate());
+        });
+        ScrollArea::vertical().max_height(high).min_scrolled_height(high).auto_shrink([false, true]).show(ui, |ui| match &*lock(&self.inside) {
+            None => waiting(ui, w().looking),
+            Some((folders, files)) => {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for name in folders {
+                    if entry(ui, Icon::Folder, name, colors().text).clicked() {
+                        found = Some(Clicked::Folder(self.at.join(name)));
+                    }
+                }
+                for name in files {
+                    if entry(ui, i, name, colors().text).clicked() {
+                        found = Some(Clicked::File(self.at.join(name)));
+                    }
+                }
+                if files.is_empty() {
+                    // In line with the names of the folders.
+                    let around = Margin { left: 36, right: 10, top: 8, bottom: 8 };
+                    egui::Frame::new().inner_margin(around).show(ui, |ui| ui.add(Label::new(dim(nothing)).wrap()));
+                }
+            }
+        });
+        found
+    }
+}
+
+/// What was clicked in a list of files.
+pub enum Clicked {
+    Folder(PathBuf),
+    File(PathBuf),
 }
 
 /// What works on this desktop. Finding out takes a moment.
@@ -916,16 +959,6 @@ fn amount(bytes: u64) -> String {
     }
 }
 
-/// What is inside, with its licence. These names are the same in all languages.
-const PARTS: [(&str, &str); 6] = [
-    ("FFmpeg, x264", "GPL-2.0-or-later"),
-    ("OpenH264, Cisco", "BSD-2-Clause"),
-    ("egui, wgpu, zbus", "MIT, Apache-2.0"),
-    ("cosmic-text, tiny-skia, image", "MIT, Apache-2.0, BSD-3-Clause"),
-    ("Inter, Noto Sans SC", "OFL-1.1"),
-    ("libjpeg-turbo", "IJG, BSD-3-Clause"),
-];
-
 fn about(ui: &mut Ui) {
     ui.horizontal(|ui| {
         crate::logo::show(ui, 60.0, None);
@@ -940,22 +973,6 @@ fn about(ui: &mut Ui) {
     ui.add_space(4.0);
     ui.label(w().rights);
     ui.add(Label::new(dim(w().licence)).wrap());
-    line(ui);
-    heading(ui, w().parts);
-    egui::Grid::new("parts").num_columns(2).spacing(vec2(24.0, 5.0)).show(ui, |ui| {
-        for (name, licence) in PARTS {
-            ui.label(name);
-            ui.label(dim(licence));
-            ui.end_row();
-        }
-    });
-    // Only an installed Swoomo has it.
-    let texts = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.parent()?.parent()?.join("share/doc/swoomo/copyright")));
-    if let Some(f) = texts.filter(|f| f.is_file())
-        && button(ui, w().all_licences).clicked()
-    {
-        let _ = desktop::open(&f);
-    }
 }
 
 #[cfg(test)]

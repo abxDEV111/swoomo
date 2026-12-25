@@ -33,12 +33,12 @@ use crate::icons::Icon;
 use crate::settings::{self, NewLook, Settings};
 use crate::settings_window::{self, Page, SettingsWindow};
 use crate::shelf::Shelf;
-use crate::theme::{self, button, colors, dim, icon_button, pulled, sheet, title};
+use crate::theme::{self, button, colors, dim, icon_button, pulled, sheet, steers, title};
 use crate::words::{self, editor as w, why};
 use background::Background;
 use chosen::Thing;
 use crop::{Cropping, Done};
-use eframe::egui::{self, Color32, CursorIcon, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2};
+use eframe::egui::{self, Color32, CursorIcon, Label, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2};
 use export::Export;
 use hearing::Hearing;
 use history::History;
@@ -49,7 +49,7 @@ use looks::{Memory, Sending};
 use own::{Got, Purpose};
 use panel::{Ask, Panel, Video};
 use play::Transport;
-use preview::{Preview, Screen, Want};
+use preview::{Ahead, Preview, Screen, Want};
 use rail::{Go, Group};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -74,8 +74,6 @@ const PANEL: std::ops::RangeInclusive<f32> = 284.0..=480.0;
 const PANEL_USUAL: [f32; 2] = [284.0, 300.0];
 /// The picture never gets smaller than this, whatever is pulled.
 const PICTURE: Vec2 = vec2(320.0, 170.0);
-/// Pictures are asked for this much ahead, at most.
-const MOST_AHEAD: i64 = 250_000_000;
 /// One frame of a usual screen.
 const DESKTOP: i64 = 16_666_667;
 /// Pictures that wait for the screen while a graphics card draws. Measured
@@ -155,6 +153,8 @@ pub struct Editor {
     timeline: Timeline,
     /// The rows that there is something for.
     lanes: Vec<Lane>,
+    /// R17. Another program made the video.
+    import: bool,
     /// The group of settings that shows while nothing is chosen.
     group: Group,
     /// While the crop tool is open.
@@ -191,8 +191,7 @@ pub struct Editor {
     /// Size to draw in, and since when the window has wanted another one.
     size: Option<(u32, u32)>,
     resized: Option<Instant>,
-    /// How long a picture takes from asking to showing, as measured lately.
-    ahead: i64,
+    ahead: Ahead,
     /// The picture on the screen.
     shown: u64,
     /// A text field had the keyboard before this picture.
@@ -298,19 +297,21 @@ impl Editor {
         };
         // Until the recording is open. Then nothing jumps.
         let (notes, items) = (!edit.notes.is_empty(), !edit.items.is_empty());
-        let lanes = project.load().map_or(vec![], |r| {
+        let (lanes, import) = project.load().map_or((vec![], false), |r| {
             let has = |what: fn(&Section) -> bool| r.sections.iter().any(what);
-            timeline::lanes(notes, items, has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()))
+            let import = r.import.is_some();
+            (timeline::lanes(notes, items, has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()), import), import)
         });
         let card = cc.wgpu_render_state.as_ref().map(|g| (g.device.clone(), g.queue.clone()));
         let preview = Preview::start(project.clone(), card, cc.egui_ctx.clone());
         let now = Instant::now();
-        let memory = Memory::start(Shelf::open(), &project.pictures(), &edit);
+        let memory = Memory::start(Shelf::open(), &project.pictures(), &edit, import);
         Ok(Self {
             look: Arc::new(shown(&edit, false, false)),
             history: History::new(edit.clone()),
             timeline: Timeline::default(),
             lanes,
+            import,
             group: Group::default(),
             cropping: None,
             help: false,
@@ -333,7 +334,7 @@ impl Editor {
             export: Export::default(),
             size: None,
             resized: None,
-            ahead: 25_000_000,
+            ahead: Ahead::default(),
             shown: 0,
             typing: false,
             part_shown: None,
@@ -638,7 +639,7 @@ impl Editor {
 
         let copy = lock(&self.settings).small_copy;
         let o = self.open.get_or_insert_with(|| {
-            self.lanes = timeline::lanes(!self.edit.notes.is_empty(), !self.edit.items.is_empty(), movie.has_camera(), movie.has_sound(Heard::Microphone), movie.has_sound(Heard::System));
+            self.lanes = timeline::lanes(!self.edit.notes.is_empty(), !self.edit.items.is_empty(), movie.has_camera(), movie.has_sound(Heard::Microphone), movie.has_sound(Heard::System), movie.is_import());
             let background = Background::start(movie.clone(), copy, ui.ctx().clone());
             // E18. Looking for all fonts takes a moment.
             let notes = movie.notes().clone();
@@ -679,7 +680,7 @@ impl Editor {
                 o.transport.stop(end);
                 t = end;
             } else {
-                t = (t + self.ahead).min(end);
+                t = (t + self.ahead.ns).min(end);
             }
             ui.ctx().request_repaint();
         }
@@ -697,18 +698,19 @@ impl Editor {
             if let Some(id) = self.screen.texture(&d, ui.ctx(), frame) {
                 egui::Image::new((id, size)).paint_at(ui, place);
             }
-            if d.number != self.shown && t > now && t == asked {
+            if d.number != self.shown
+                && t > now
+                && let Some(since) = d.asked
+            {
                 // It leaves this window one frame from now, and the desktop
-                // needs one more to put all windows together. If it shows an
-                // earlier moment than what is heard then, ask sooner.
+                // needs one more to put all windows together.
                 let one = (ui.input(|i| i.stable_dt).min(0.1) * 1e9) as i64;
                 let queue = if frame.wgpu_render_state().is_some() { QUEUE * one.min(DESKTOP) } else { 0 };
-                let next = now + one + queue + DESKTOP;
-                self.ahead = (self.ahead + (next - d.t).clamp(-MOST_AHEAD, MOST_AHEAD) / 8).clamp(0, MOST_AHEAD);
+                self.ahead.learn(since.elapsed().as_nanos() as i64 + one + queue + DESKTOP);
             }
             self.shown = d.number;
             if let Some(s) = &mut self.stats {
-                s.count(d.number, self.ahead);
+                s.count(d.number, self.ahead.ns);
             }
         }
         self.held = held;
@@ -963,10 +965,11 @@ impl Editor {
         }
         // Saved once it is let go. A double click brings the usual size back.
         let mut saved = Ok(());
-        if beside.drag_stopped() || beside.double_clicked() {
+        let let_go = |r: &Response, moved: bool| r.drag_stopped() || moved && !r.dragged();
+        if let_go(&beside, width.is_some()) || beside.double_clicked() {
             let v = s.panel_width.filter(|_| !beside.double_clicked());
             saved = s.change(|s| s.panel_width = v);
-        } else if above.drag_stopped() || above.double_clicked() {
+        } else if let_go(&above, height.is_some()) || above.double_clicked() {
             let v = s.timeline_height.filter(|_| !above.double_clicked());
             saved = s.change(|s| s.timeline_height = v);
         }
@@ -1073,11 +1076,12 @@ impl Editor {
     fn delete(&mut self, ctx: &egui::Context) {
         let m = egui::Modal::new(egui::Id::unique("delete")).frame(sheet(ctx)).show(ctx, |ui| {
             ui.set_width(340.0);
-            title(ui, w().delete_sure);
-            ui.label(dim(w().delete_exports));
+            let (sure, about, delete) = if self.import { (w().remove_sure, w().remove_about, w().remove) } else { (w().delete_sure, w().delete_exports, w().delete) };
+            title(ui, sure);
+            ui.add(Label::new(dim(about)).wrap());
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(w().delete).color(colors().red)).min_size(vec2(0.0, 32.0))).clicked() {
+                if ui.add(egui::Button::new(RichText::new(delete).color(colors().red)).min_size(vec2(0.0, 32.0))).clicked() {
                     self.deleting = false;
                     match crate::engine::delete(self.project.dir()) {
                         Ok(()) => {
@@ -1195,7 +1199,7 @@ impl eframe::App for Editor {
         // The crop tool shows the plain recording, so no other setting would.
         // Its line is drawn inside, because egui would take the place for it from
         // the icons.
-        let go = egui::Panel::right("rail").exact_size(rail::WIDTH).resizable(false).show_separator_line(false).frame(part(0)).show(ui, |ui| ui.add_enabled_ui(!still, |ui| rail::show(ui, &self.lanes, lit)).inner).inner;
+        let go = egui::Panel::right("rail").exact_size(rail::WIDTH).resizable(false).show_separator_line(false).frame(part(0)).show(ui, |ui| ui.add_enabled_ui(!still, |ui| rail::show(ui, &self.lanes, self.import, lit)).inner).inner;
         egui::Panel::right("side").exact_size(width).resizable(false).frame(part(0)).show(ui, |ui| self.side(ui));
         match go {
             Some(Go::Group(g)) => {
@@ -1215,7 +1219,7 @@ impl eframe::App for Editor {
             self.changed = Some(Instant::now());
             ctx.request_repaint_after(SAVE);
         }
-        let busy = ctx.input(|i| i.pointer.any_down()) || ctx.text_edit_focused();
+        let busy = ctx.input(|i| i.pointer.any_down()) || ctx.text_edit_focused() || steers(&ctx).is_some();
         if !busy && !self.edit.markers.is_sorted_by_key(|m| m.t) {
             // One was pulled past another. What is chosen stays chosen.
             let mut all: Vec<_> = std::mem::take(&mut self.edit.markers).into_iter().enumerate().collect();

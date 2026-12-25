@@ -9,6 +9,7 @@ use super::crop::Cropping;
 use super::item::New;
 use super::timeline::{Lane, in_row};
 use super::zoom;
+use crate::theme::steered;
 use crate::words::editor as w;
 use eframe::egui::{self, Event, Key, Modifiers, Popup};
 use std::mem::discriminant;
@@ -181,7 +182,9 @@ impl Editor {
             return;
         }
         if !self.has_automatic() {
-            self.message = Some(Message::note(if self.edit.zooms.is_some() { w().no_automatic_any_more } else { w().no_automatic }));
+            // R17. A video of another program never had any, and gets none.
+            let had = self.edit.zooms.is_some() && !self.import;
+            self.message = Some(Message::note(if had { w().no_automatic_any_more } else { w().no_automatic }));
             return;
         }
         self.edit.auto_zoom = !self.edit.auto_zoom;
@@ -210,7 +213,9 @@ impl Editor {
             self.message = Some(Message::note(w().no_room));
             return;
         };
-        let (all, i) = zooms.with_new(&place, &o.cuts);
+        let (mut all, i) = zooms.with_new(&place, &o.cuts);
+        // R17. There is no pointer that it could follow.
+        all[i].stay = o.movie.is_import();
         let there = zoom::arrives(&place, &o.cuts);
         let waits = !o.transport.playing() && o.transport.now() < there;
         self.set_zooms(all, Some(i));
@@ -476,8 +481,11 @@ impl Editor {
             self.play_or_pause();
         }
         let Some((now, length)) = self.open.as_ref().map(|o| (o.transport.now(), o.cuts.length())) else { return };
-        for (key, by) in [(Key::ArrowLeft, -SECOND), (Key::ArrowRight, SECOND), (Key::Comma, -PICTURE), (Key::Period, PICTURE)] {
-            if pressed(key) {
+        // U1. Not those that move what has the focus.
+        let steered = steered(ctx);
+        let (along, up) = (steered.is_some(), steered.is_some_and(|s| !s.1));
+        for (key, by, own) in [(Key::ArrowLeft, -SECOND, along), (Key::ArrowRight, SECOND, along), (Key::Comma, -PICTURE, false), (Key::Period, PICTURE, false)] {
+            if !own && pressed(key) {
                 self.jump(now + by);
             }
         }
@@ -486,7 +494,7 @@ impl Editor {
             if with(Modifiers::SHIFT, key) {
                 self.next_marker(back);
             }
-            if pressed(key) {
+            if !up && pressed(key) {
                 self.next_edge(back);
             }
         }

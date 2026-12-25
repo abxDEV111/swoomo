@@ -51,13 +51,14 @@ install -m644 packaging/70-swoomo-clicks.rules $tree/usr/share/swoomo/
 {
   echo "Swoomo $version, Copyright (c) 2026 The Swoomo contributors."
   echo "Licensed under the GNU AGPL, version 3 or later. The text is at the end."
-  echo "Its source, with that of FFmpeg, x264 and OpenH264, is in"
+  echo "Its source, with that of FFmpeg, x264, dav1d and OpenH264, is in"
   echo "swoomo-$version-source.tar.xz, offered at the same place as this package."
-  echo; echo "swoomo-ffmpeg is FFmpeg 9.1 with x264, both unchanged, built by"
+  echo; echo "swoomo-ffmpeg is FFmpeg 9.1 with x264 and dav1d, all unchanged, built by"
   echo "scripts/build-ffmpeg.sh. Together they are under the GPL, version 2 or later."
   echo "FFmpeg's own licence is the LGPL 2.1 or later."
   echo; echo "OpenH264 2.7.0:"; tar xOf .deps/src/openh264.tar.gz --wildcards '*/LICENSE'
   echo; echo "x264 (Copyright (C) 2003-2025 x264 project):"; tar xOf .deps/src/x264.tar.gz --wildcards 'x264-*/COPYING'
+  echo; echo "dav1d 1.5.5, which reads AV1:"; tar xOf .deps/src/dav1d.tar.xz --wildcards 'dav1d-*/COPYING'
   echo; echo "FFmpeg:"; tar xOf .deps/src/ffmpeg.tar.xz --wildcards '*/COPYING.LGPLv2.1'
   echo; echo "RNNoise 0.2, which takes noise out of the voice:"; cat crates/voice/rnnoise/COPYING
   echo; echo "Inter, the typeface inside swoomo and swoomo-app:"; cat crates/notes/assets/Inter-OFL.txt
@@ -119,7 +120,7 @@ source_archive() {
   [ -z "$(git status --porcelain)" ] || echo "NOTE: not everything is committed. Commit first before you publish these." >&2
   mkdir -p $dir/third-party
   git ls-files -z | while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done | tar c --null -T - | tar x -C $dir
-  cp .deps/src/{ffmpeg.tar.xz,x264.tar.gz,openh264.tar.gz,nvcodec.tar.gz} $dir/third-party/
+  cp .deps/src/{ffmpeg.tar.xz,x264.tar.gz,dav1d.tar.xz,openh264.tar.gz,nvcodec.tar.gz} $dir/third-party/
   tar c --owner=0 --group=0 -C $out swoomo-$version | xz -T0 -6 >$out/swoomo-$version-source.tar.xz
   rm -r $dir
 }

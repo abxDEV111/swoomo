@@ -65,7 +65,8 @@ impl Widths {
             let (cancel, keep) = (70f32.max(plain(w.cancel) + 22.0), 60f32.max(plain(w.keep) + 22.0));
             let (delete, stop) = (86f32.max(main(w.delete) + 22.0), 80f32.max(main(w.stop) + 22.0));
             // The end of each text, and what stands at the right of it.
-            let waiting = WAITING + [w.opening, w.may_ask, w.saving].into_iter().map(plain).fold(0.0, f32::max);
+            let video = (w.opening_video)(&words.numbers.percent(1.0));
+            let waiting = WAITING + [w.opening, w.may_ask, w.saving, &video].into_iter().map(plain).fold(0.0, f32::max);
             let with_keys = (w.hides_keys)(&words.numbers.keys(&usual.toggle_key));
             let how = [w.press_stop, w.hides, &with_keys].into_iter().map(|t| wide(t, FontId::proportional(11.5)));
             let counting = COUNTING + how.fold(wide(w.get_ready, strong(13.5)), f32::max);
@@ -90,7 +91,7 @@ impl Widths {
     fn size(&self, form: Form) -> Vec2 {
         // The first number is everything without words.
         let width = match form {
-            Form::Full => 290.0 + self.sources.iter().sum::<f32>() + self.microphone + self.camera + self.sound + self.countdown[0] + self.record[0],
+            Form::Full => 324.0 + self.sources.iter().sum::<f32>() + self.microphone + self.camera + self.sound + self.countdown[0] + self.record[0],
             Form::Narrow => 488.0 + self.countdown[1] + self.record[1],
             Form::Small => self.small,
         };
@@ -121,6 +122,8 @@ pub enum Panel {
     Microphones,
     Cameras,
     Countdown,
+    /// R17. Videos of this computer.
+    Videos,
     Recent,
     Settings,
 }
@@ -237,9 +240,9 @@ impl<'a> Row<'a> {
     }
 
     fn line(&mut self) {
-        let x = self.x + 6.0;
-        self.ui.painter().vline(x, self.middle - 11.0..=self.middle + 11.0, Stroke::new(1.0, colors().line));
-        self.x += 12.0;
+        let around = if self.narrow { 4.0 } else { 6.0 };
+        self.ui.painter().vline(self.x + around, self.middle - 11.0..=self.middle + 11.0, Stroke::new(1.0, colors().line));
+        self.x += 2.0 * around;
     }
 
     /// A flat button. Returns its place and the colour for what is on it.
@@ -258,7 +261,7 @@ impl<'a> Row<'a> {
 
     /// A button with only a picture on it, so its name shows as a hint.
     fn small(&mut self, i: Icon, hint: &str, open: Option<bool>, press: Press) {
-        let r = self.next(BUTTON - 2.0);
+        let r = self.next(if self.narrow { 30.0 } else { BUTTON - 2.0 });
         let (b, color) = self.button(r, hint, open, press);
         icon(self.ui.painter(), i, r.center(), 17.0, color);
         self.hint(&b, hint);
@@ -358,7 +361,7 @@ impl<'a> Row<'a> {
 
     /// Opens the list of microphones or cameras.
     fn more(&mut self, name: &str, open: bool, panel: Panel) {
-        let r = self.next(if self.narrow { 22.0 } else { 24.0 });
+        let r = self.next(if self.narrow { 20.0 } else { 24.0 });
         let (b, color) = self.button(r, name, Some(open), Press::Open(panel));
         icon(self.ui.painter(), Icon::Down, r.center(), 12.0, color);
         self.hint(&b, name);
@@ -438,6 +441,7 @@ pub fn bar(ui: &mut Ui, whole: Rect, b: &Bar) -> Out {
     let text = if b.countdown == 0 { w().none.into() } else { (w().seconds)(b.countdown) };
     row.ui.painter().text(pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
     row.hint(&timer, w().countdown);
+    row.small(Icon::OpenVideo, w().open_video, Some(is_open(Panel::Videos)), Press::Open(Panel::Videos));
     row.small(Icon::Recent, w().recent, Some(is_open(Panel::Recent)), Press::Open(Panel::Recent));
     row.small(Icon::Gear, w().settings, Some(is_open(Panel::Settings)), Press::Open(Panel::Settings));
     row.x += 6.0;
@@ -457,7 +461,7 @@ pub fn bar(ui: &mut Ui, whole: Rect, b: &Bar) -> Out {
 /// what was picked.
 fn sources(row: &mut Row, b: &Bar) {
     let all = [(Source::Screen, Icon::Screen, w().screen), (Source::Window, Icon::Window, w().window), (Source::Area, Icon::Area, w().area)];
-    let width = |i: usize| if b.narrow { 36.0 } else { widths().sources[i] + if all[i].0 == b.source { WIDER } else { 0.0 } };
+    let width = |i: usize| if b.narrow { 34.0 } else { widths().sources[i] + if all[i].0 == b.source { WIDER } else { 0.0 } };
     let track = row.next(width(0) + width(1) + width(2) + 6.0);
     row.ui.painter().rect_filled(track, 11.0, colors().field);
     let mut x = track.left() + 3.0;
@@ -590,7 +594,11 @@ pub fn small(ui: &mut Ui, r: Rect, now: &Now) -> Out {
 /// One line that starts at the left and stands in the middle of the height.
 fn text(ui: &Ui, at: Pos2, text: &str, font: FontId, color: Color32, end: f32) {
     let g = cut_off(ui, text, font, color, end - at.x);
-    ui.painter().galley(at - vec2(0.0, g.size().y / 2.0), g, color);
+    let r = Rect::from_min_size(at - vec2(0.0, g.size().y / 2.0), g.size());
+    // Screen readers say what the bar is doing.
+    let place = (r.left() as i32, r.top() as i32);
+    ui.interact(r, ui.scope_id().with(place), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    ui.painter().galley(r.min, g, color);
 }
 
 fn waiting(row: &mut Row, say: &str, end: f32) {
@@ -613,20 +621,15 @@ fn cancel(row: &mut Row, r: Rect) {
 mod tests {
     use super::*;
 
-    /// The approved widths, and what longer words need.
+    /// The approved widths, with the button for videos, and what longer words need.
     #[test]
     fn u5_the_bar_has_room_for_every_language() {
-        for (i, l) in words::ALL.iter().enumerate() {
-            let all = Widths::of(l);
-            let [full, narrow, small] = [Form::Full, Form::Narrow, Form::Small].map(|f| all.size(f).x);
-            if i == 0 {
-                assert_eq!([full, narrow, small], [1032.0, 632.0, 430.0]);
-            }
-            println!("{}: {full}, {narrow}, {small}", l.own);
-            // Screens of 1280 and of 720 are the smallest ones for each.
-            assert!(window(all.size(Form::Full)).0.x <= 1280.0, "{}: {full}", l.own);
-            assert!([narrow, small].iter().all(|w| w + 2.0 * MARGIN <= 720.0), "{}: {narrow}, {small}", l.own);
-        }
+        let wide = |l: &Words| [Form::Full, Form::Narrow, Form::Small].map(|f| Widths::of(l).size(f).x);
+        let all: Vec<_> = words::ALL.iter().map(|l| (l.own, wide(l))).collect();
+        assert_eq!(all[0].1, [1066.0, 632.0, 430.0]);
+        // Screens of 1280 and of 720 are the smallest ones for each.
+        let fits = |[full, narrow, small]: [f32; 3]| full + 2.0 * MARGIN <= 1280.0 && narrow.max(small) + 2.0 * MARGIN <= 720.0;
+        assert!(all.iter().all(|(_, w)| fits(*w)), "{all:?}");
     }
 
     /// What often stands above the small bar. Rare ones may take two lines.
@@ -656,7 +659,7 @@ mod tests {
     fn u5_no_two_buttons_have_the_same_name() {
         for l in &words::ALL {
             let w = &l.bar;
-            let large = [w.quit, w.move_bar, w.screen, w.window, w.area, w.mic, w.choose_microphone, w.camera, w.choose_camera, w.sound, w.countdown, w.recent, w.settings, w.record];
+            let large = [w.quit, w.move_bar, w.screen, w.window, w.area, w.mic, w.choose_microphone, w.camera, w.choose_camera, w.sound, w.countdown, w.open_video, w.recent, w.settings, w.record];
             let small = [w.move_bar, w.cancel, w.keep, w.delete, w.pause, w.resume, w.delete_this, w.stop];
             for all in [&large[..], &small] {
                 let different: std::collections::HashSet<_> = all.iter().collect();

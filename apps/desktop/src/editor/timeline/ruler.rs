@@ -3,7 +3,7 @@
 use super::super::chosen::Thing;
 use super::{Act, Now, RULER, Timeline, clock, id};
 use crate::icons::{Icon, icon};
-use crate::theme::{colors, named, pulled, strong};
+use crate::theme::{colors, named, pulled_along, strong, taken};
 use crate::words::editor as w;
 use eframe::egui::{CornerRadius, CursorIcon, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
@@ -100,14 +100,20 @@ impl Timeline {
             if chosen || !g.frozen && (r.hovered() || r.has_focus()) {
                 p.rect_stroke(f.rect, CornerRadius { nw: 2, sw: 2, ne: 5, se: 5 }, Stroke::new(if chosen { 2.0 } else { 1.0 }, colors().ink), StrokeKind::Outside);
             }
-            if r.drag_started() {
+            // It has another number once it has passed another one.
+            if self.follow && chosen && !r.has_focus() {
+                r.request_focus();
+            }
+            let (taken, by_key) = (taken(&r), !r.drag_started());
+            if taken {
+                self.follow = by_key;
                 self.chosen.set(Thing::Marker(i));
             }
             if r.drag_started() || r.clicked() && self.choose(ui, g, Thing::Marker(i)) {
                 act = Some(Act::To(f.t, false));
             }
-            if let Some(at) = pulled(&r, pos2(n.s.x(f.t), 0.0)) {
-                let to = n.s.t(at.x).clamp(0, g.cuts.length() - 1);
+            if let Some(at) = pulled_along(&r, n.s.x(f.t)) {
+                let to = n.s.t(at).clamp(0, g.cuts.length() - 1);
                 // It snaps to the white line, and to nothing else.
                 let to = if n.snapping { super::snap(&n.s, to, std::iter::once(g.now)).unwrap_or(to) } else { to };
                 act = Some(Act::Marker(i, g.cuts.recording_start(to)));

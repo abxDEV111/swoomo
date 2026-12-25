@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Installs the packages inside old distributions, opens the app there, records
-# the screen, sound and a made-up camera, saves an MP4, and plays the recording
-# in the editor. Each has its own invisible screen and silent sound server. Run
-# scripts/package.sh first.
+# the screen, sound and a made-up camera, saves an MP4, plays the recording in
+# the editor, and opens videos of other programs. Each has its own invisible
+# screen and silent sound server. Run scripts/package.sh first.
 #
 # Usage: scripts/old-systems.sh [image...]     results: target/old-systems/
 set -eu
@@ -13,7 +13,7 @@ if [ "${1:-}" != --inside ]; then
   jobs=()
   for image in "$@"; do
     docker run --rm --cpus 3 -m 3g --shm-size 512m -v "$PWD/target/package:/package:ro" -v "$PWD/scripts/old-systems.sh:/run.sh:ro" -v "$PWD/crates/voice/tests/voice.wav:/voice.wav:ro" \
-      -v "$out:/out" -e OWNER="$(id -u):$(id -g)" "$image" bash /run.sh --inside & jobs+=($!)
+      -v "$PWD/crates/export/tests/videos:/videos:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" "$image" bash /run.sh --inside & jobs+=($!)
   done
   failed=0
   for j in "${jobs[@]}"; do wait "$j" || failed=1; done
@@ -27,9 +27,12 @@ if [ "${1:-}" != --inside ]; then
     # A2, X2. A cleaned voice is about -16 LUFS loud. The GIF lasts 5 s.
     loud=$(ffmpeg -hide_banner -i "${f%.mp4}-voice.mp4" -af ebur128 -vn -f null - 2>&1 | awk '$1 == "I:" { v = $2 } END { print v }')
     gif=$(ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames -of csv=p=0 "${f%.mp4}.gif" || true)
+    # R17. Its pictures have their numbers as 16 bars. This one is at 1.5 s.
+    number=$(.deps/sw/bin/ffmpeg -v error -ss 1.5 -i "${f%.mp4}-film.mp4" -frames:v 1 -vf scale=16:2:flags=neighbor -pix_fmt gray -f rawvideo - |
+      python3 -c "import sys; print(sum((v > 128) << n for n, v in enumerate(sys.stdin.buffer.read()[:16])))")
     result=PASS
-    awk -v l="${loud:-0}" 'BEGIN { exit !(l > -17.5 && l < -14.5) }' && [[ $gif =~ ^gif,854,480,(49|50|51)$ ]] || result=FAIL failed=1
-    echo "$result  $name: $streams sound $volume, voice $loud LUFS, $gif"
+    awk -v l="${loud:-0}" 'BEGIN { exit !(l > -17.5 && l < -14.5) }' && [[ $gif =~ ^gif,854,480,(49|50|51)$ ]] && [ "$number" = 45 ] || result=FAIL failed=1
+    echo "$result  $name: $streams sound $volume, voice $loud LUFS, $gif, picture $number of a film"
   done
   exit $failed
 fi
@@ -89,6 +92,10 @@ echo "texts: a missing font and missing letters are named" | say
 { SWOOMO_FAKE_VOICE=/voice.wav swoomo record --fake --mic --name voice --seconds 5 \
   && swoomo export "$HOME/Videos/Swoomo/voice.swoomo" "/out/$name-voice.mp4" --size 720 --fps 30 --force \
   && swoomo export "$HOME/Videos/Swoomo/voice.swoomo" "/out/$name.gif" --size 480 --fps 10 --force; } >/tmp/v.log 2>&1 || fail "a clean voice and a GIF" /tmp/v.log
+# R17. Videos of other programs: VP8, VP9, AV1, HEVC and MPEG-4.
+for f in /videos/*.webm /videos/*.mp4; do swoomo import "$f" >>/tmp/f.log 2>&1 || fail "opening $f" /tmp/f.log; done
+swoomo export "$HOME/Videos/Swoomo/av1-opus.swoomo" "/out/$name-film.mp4" --plain --force >>/tmp/f.log 2>&1 || fail "a film" /tmp/f.log
+echo "opened $(ls -d "$HOME"/Videos/Swoomo/*-*.swoomo | grep -cE '(opus|vorbis|aac|mp3).swoomo') videos of other programs" | say
 # The editor, filmed by the recorder.
 SWOOMO_STATS=play app --edit "$HOME/Videos/Swoomo/$name.swoomo" >/tmp/ed.log 2>&1 & sleep 3
 swoomo record --name editor --seconds 4 >/tmp/r2.log 2>&1 || fail "recording the editor" /tmp/r2.log

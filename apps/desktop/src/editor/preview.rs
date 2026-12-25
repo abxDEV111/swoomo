@@ -21,6 +21,8 @@ const LATER: Duration = Duration::from_millis(2);
 /// E21. The copy shows this long before the original is read. While someone
 /// moves the white line, that would only hold up the next picture.
 const REST: Duration = Duration::from_millis(120);
+/// Pictures are asked for this much ahead, at most.
+const MOST_AHEAD: i64 = 250_000_000;
 
 #[derive(Clone, PartialEq)]
 pub struct Want {
@@ -31,6 +33,28 @@ pub struct Want {
     pub size: (u32, u32),
     pub t: i64,
     pub playing: bool,
+}
+
+/// How long a picture takes from asking to showing. While it plays, it is asked
+/// for that much sooner, so that one sees what one hears.
+pub struct Ahead {
+    pub ns: i64,
+    /// How many pictures have said so. The first ones count more, or sound and
+    /// picture would only come together after half a second.
+    pictures: i64,
+}
+
+impl Default for Ahead {
+    fn default() -> Self {
+        Self { ns: 25_000_000, pictures: 0 }
+    }
+}
+
+impl Ahead {
+    pub fn learn(&mut self, took: i64) {
+        self.pictures = (self.pictures + 1).min(8);
+        self.ns += (took.clamp(0, MOST_AHEAD) - self.ns) / self.pictures;
+    }
 }
 
 /// Three, so that one is free while one is on the screen and one waits.
@@ -48,8 +72,8 @@ pub enum Picture {
 pub struct Drawn {
     /// Counts up.
     pub number: u64,
-    /// The moment it shows.
-    pub t: i64,
+    /// When it was asked for, if that was while playing.
+    pub asked: Option<Instant>,
     pub picture: Picture,
     /// The camera's small box, in parts of the picture.
     pub small: Option<egui::Rect>,
@@ -249,6 +273,7 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
         let scene = look.scene(want.t, size);
         let first = going.as_ref() != Some(&want);
         player.set_playing(want.playing);
+        player.set_card(card.is_some());
         let until = Instant::now() + if first { FIRST } else { LATER };
         let Shot { screen: frame, source, new, film, there, small: from_copy, enough } = player.approach(look, want.t, &scene, Some(until))?;
         let scene = Scene { source, ..scene };
@@ -291,7 +316,7 @@ fn work(movie: &Movie, shared: &Shared, mut card: Option<Card>, ctx: &egui::Cont
         if let (Some(j), Some(asked)) = (&mut jump, asked) {
             j.shown(want.t, asked, from_copy, there);
         }
-        lock(&shared.0).picture = Some(Drawn { number, t: want.t, picture, small, ground, held, notes, title: look.title(want.t), looks_at: look.looks_at(want.t) });
+        lock(&shared.0).picture = Some(Drawn { number, asked: asked.filter(|_| want.playing), picture, small, ground, held, notes, title: look.title(want.t), looks_at: look.looks_at(want.t) });
         ctx.request_repaint();
     }
 }
@@ -359,6 +384,21 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_pictures_tell_how_long_one_takes() {
+        const MS: i64 = 1_000_000;
+        let mut a = Ahead::default();
+        a.learn(100 * MS);
+        assert_eq!(a.ns, 100 * MS, "at once, because until then it was only a guess");
+        // One that took much longer does not stay for long.
+        a.learn(900 * MS);
+        (0..20).for_each(|_| a.learn(100 * MS));
+        assert!((100 * MS..108 * MS).contains(&a.ns), "{}", a.ns);
+        // Later, a single one hardly counts, so that everything moves evenly.
+        a.learn(140 * MS);
+        assert!(a.ns < 113 * MS, "{}", a.ns);
+    }
 
     #[test]
     fn the_preview_has_an_even_size() {

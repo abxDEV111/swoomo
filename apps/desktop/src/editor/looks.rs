@@ -229,14 +229,15 @@ pub struct Memory {
 
 impl Memory {
     /// `edit` is how the video looks when it is opened. That alone counts as
-    /// nothing, or looking at an old video would change what comes next.
-    pub fn start(shelf: Shelf, pictures: &Path, edit: &Edit) -> Self {
+    /// nothing, or looking at an old video would change what comes next. `import` is
+    /// whether another program made it.
+    pub fn start(shelf: Shelf, pictures: &Path, edit: &Edit, import: bool) -> Self {
         let (to, all) = channel::<Edit>();
         let pictures = pictures.to_owned();
         let thread = std::thread::spawn(move || {
             while let Ok(first) = all.recv() {
                 let last = all.try_iter().last().unwrap_or(first);
-                if let Err(e) = shelf.keep_last(&last, &pictures) {
+                if let Err(e) = shelf.keep_last(&last, &pictures, import) {
                     eprintln!("new recordings will not look like this video: {e:#}");
                 }
             }
@@ -289,7 +290,7 @@ mod tests {
     fn r20_only_a_change_of_the_look_is_remembered() {
         let dir = tempfile::tempdir().unwrap();
         let (shelf, old) = (Shelf::at(dir.path()), Edit { cursor_size: 3.0, ..Edit::default() });
-        let mut memory = Memory::start(shelf.clone(), dir.path(), &old);
+        let mut memory = Memory::start(shelf.clone(), dir.path(), &old, false);
         // Neither opening it, nor something that is no look.
         memory.follow(&old);
         memory.follow(&Edit { auto_zoom: false, ..old.clone() });
@@ -297,7 +298,7 @@ mod tests {
         let mut new = Edit::default();
         shelf.wear_last(&mut new, dir.path()).unwrap();
         assert_eq!(new, Edit::default());
-        let mut memory = Memory::start(shelf.clone(), dir.path(), &old);
+        let mut memory = Memory::start(shelf.clone(), dir.path(), &old, false);
         for size in [2.5, 3.5, 4.0] {
             memory.follow(&Edit { cursor_size: size, ..old.clone() });
         }

@@ -42,6 +42,13 @@ shot() { ffmpeg -nostdin -loglevel error -y -f x11grab -video_size "$SCREEN" -i 
 # What the app says about the camera, because its light would be on.
 light() { grep '^camera' "$home/log" | tail -1; }
 editors() { pgrep -fc -- "--edit $home" || true; }
+# R17. A film of another program: file, seconds, its picture, its sound.
+film() {
+  .deps/sw/bin/ffmpeg -nostdin -loglevel error -y -filter_complex "${3:-testsrc2=s=640x360:r=30}:d=$2[v];sine=440:r=8000:d=$2[a]" -map "[v]" -map "[a]" \
+    -c:v libx264 -preset ultrafast -c:a "${4:-aac}" "$1"
+}
+# What became of one, from its project.
+opened() { python3 -c "import json; p = '$videos/$1.swoomo/'; e, r = json.load(open(p + 'project.json')), json.load(open(p + 'recording.json')); print(r['source']['name'], len(r['sections']), e['auto_zoom'])" 2>&1 | tail -1; }
 # Something from the settings.
 key() { python3 -c "import json; print(json.load(open('$settings')).get('$1'))"; }
 
@@ -104,6 +111,8 @@ if [ "$box" = wayland ]; then
   press Record 3; is "it closes before the recording" "$(light)" "camera off"
   again; press Stop 3; is "opening Swoomo again also shows the small bar, with Stop" "$(target/release/swoomo status 2>&1 | grep -c seconds) $(editors)" "0 1"
   is "nobody is filmed while the editor is open" "$(light)" "camera off"
+  again; film "$home/Videos/My film.mp4" 3; press "Open a video"; press "My film.mp4" 3
+  is "a video of this computer opens in the editor instead" "$(opened "My film") $(editors)" "My film.mp4 1 False 2"
   stop; export SWOOMO_FAKE_CAMERA=unplug:120
   start --fake; press Record 6; target/release/swoomo stop >/dev/null; sleep 3
   is "the bar says that the camera was unplugged" "$(ps -o args= -p $app | grep -o 'The camera was unplugged') $(editors)" "The camera was unplugged 0"
@@ -120,8 +129,8 @@ windows() {
     awk -F= '/^(X|Y|WIDTH)=/ { printf "%s ", $2 } /^HEIGHT=/ { print $2 " " }'
 }
 # The bar has three sizes: with names, only icons, and while it records.
-bar() { windows '^Swoomo$' | grep -E ' (1084|684|482) 122 $' | head -1; }
-panel() { windows '^Swoomo$' | grep -vE ' (1084|684|482) 122 $' || true; }
+bar() { windows '^Swoomo$' | grep -E ' (1118|684|482) 122 $' | head -1; }
+panel() { windows '^Swoomo$' | grep -vE ' (1118|684|482) 122 $' || true; }
 # Pulls something on the bar like a hand does, and says how far the bar moved:
 # name, to the right, down, steps.
 pull() {
@@ -149,7 +158,7 @@ ground() {
 recording() { target/release/swoomo status 2>&1 | grep -c seconds || true; }
 
 if [ "$part" = bar ]; then
-usual="418 958 1084 122 "
+usual="401 958 1118 122 "
 # Someone new, who uses the bar and never presses "Get started".
 ears() { pactl list short source-outputs | wc -l; }
 echo '{}' >"$settings"; start; shot welcome
@@ -173,7 +182,7 @@ for by in "-250 -300 40" "300 -200 25" "180 -260 15" "-60 90 40"; do
   # shellcheck disable=SC2086
   pull "Move the bar" $by; is "the dots pulled by $by" "$moved" "$(echo "$by" | cut -d' ' -f1,2 | tr ' ' ,)"
 done
-pull "Move the bar" -2000 2000 40; is "past the corner it stays on the screen" "$(bar)" "-26 984 1084 122 "
+pull "Move the bar" -2000 2000 40; is "past the corner it stays on the screen" "$(bar)" "-26 984 1118 122 "
 stop; start; is "after a restart it is at the bottom again" "$(bar)" "$usual"
 pull "Move the bar" -200 -300 20; is "it is somewhere else" "$moved" -200,-300
 # shellcheck disable=SC2046
@@ -287,14 +296,30 @@ target/release/swoomo-app >/dev/null; sleep 1.5; press Settings; press General .
 is "the settings say so too" "$(has "This folder is not there")" yes; shot gone
 press "Usual folder"; is "back to the usual folder" "$(key folder) $(has "This folder is not there")" "None no"
 
+# R17. Videos of this computer.
+x key Escape; sleep .5; film "$home/My film.mp4" 4; n=$(editors)
+portal folder; press "Open a video" 1.5; is "the desktop's own window asks for a video, and choosing nothing changes nothing" "$(tail -2 "$home/portal" | tr '\n' ' ')$([ -n "$(bar)" ] && echo shown)" "asked: Open a video, a file answered: cancelled shown"
+printf 'This is no video.\n' >"$home/notes.mp4"; portal folder "$home/notes.mp4"; press "Open a video" 1.8
+is "what is no video says so" "$(has "This is not a video, or it is damaged")$([ -n "$(bar)" ] && echo shown) $(ls "$videos" | grep -c notes)" "yesshown 0"; shot no-video
+portal folder "$home/My film.mp4"; press "Open a video" 3.5
+is "a video opens in the editor, without zooms" "$(opened "My film") $(($(editors) - n))" "My film.mp4 1 False 1"; shot film
+is "it is not copied" "$(stat -c %h "$home/My film.mp4")" 2
+[ "$box" = gnome ] || is "and the bar makes room" "$(bar)" ""
+# A long one takes a while. Its helpers stand still here, so nothing depends on
+# how fast this computer is.
+film "$home/long.mkv" 3000 color=s=64x64:r=1 pcm_s16le
+target/release/swoomo-app >/dev/null; sleep 1.5; portal folder "$home/long.mkv"; press "Open a video" 0
+for _ in $(seq 100); do ! pkill -STOP -P $app -f ffmpeg || break; sleep .01; done; sleep .5
+is "a long one takes a while, and the bar says so" "$(has "Opening the video") $(portal menu)" "yes [Cancel] [Open Swoomo] [Quit]"; shot opening
+press Cancel 1; is "Cancel leaves nothing of it" "$(ls "$videos" | grep -c long) $([ -n "$(bar)" ] && echo shown)" "0 shown"
+
 # The menu of its icon in the desktop's top bar.
-x key Escape; sleep .5
 is "the icon's menu has only the usual things" "$(portal menu)" "[Start recording] [Open Swoomo] [Quit]"
 state() { target/release/swoomo status 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)["state"])' || echo none; }
 portal press "Start recording"; sleep 3; is "it starts a recording" "$(state) $(portal menu)" "recording [Stop recording] [Pause] [Open Swoomo]"
 portal press Pause; sleep .7; is "Pause pauses it" "$(state) $(portal menu)" "paused [Stop recording] [Resume] [Open Swoomo]"
 portal press Resume; sleep .7; is "Resume goes on" "$(state) $(portal menu)" "recording [Stop recording] [Pause] [Open Swoomo]"
-portal press "Stop recording"; sleep 2.5; is "Stop recording saves it" "$(find "$videos" -name recording.json | wc -l) $(portal menu)" "2 [Start recording] [Open Swoomo] [Quit]"
+portal press "Stop recording"; sleep 2.5; is "Stop recording saves it" "$(find "$videos" -name recording.json | wc -l) $(portal menu)" "3 [Start recording] [Open Swoomo] [Quit]"
 # GNOME also counts minimised windows as visible.
 [ "$box" = gnome ] || is "and the bar stays away" "$(bar)" ""
 portal press "Open Swoomo"; sleep 1.5; is "Open Swoomo does" "$([ -n "$(bar)" ] && echo shown)" shown
@@ -320,6 +345,9 @@ mkdir -p "$home/Big disk"
 press Change 1; is "without the desktop's own window for folders, there is a list" "$(has "Choose a folder for recordings")" yes
 press "One folder up"; shot folders; press "Big disk"; press "Use this folder"; is "a folder can be chosen there" "$(key folder)" "$home/Big disk"
 x key Escape; sleep .5
+mkdir -p "$home/films"; film "$home/films/My film.mp4" 3; press "Open a video" 1; shot videos
+press films; press "My film.mp4" 3; is "a video can be chosen in a list, too" "$(find "$home/Big disk" -name 'My film.swoomo' | wc -l) $(editors)" "1 1"
+pkill -f -- "--edit $home" || true; target/release/swoomo-app >/dev/null; sleep 1.5
 pull "Move the bar" 5 -180 20; is "it can be pulled" "$moved" 5,-180
 press Settings; read -r a b w h < <(panel); is "with little room, the settings cover the bar" "$((a >= 0 && b >= 0 && a + w <= 720 && b + h <= 480 && h > 400))" 1; shot covered
 x key Escape; sleep .5

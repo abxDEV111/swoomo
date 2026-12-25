@@ -1,25 +1,26 @@
 # Swoomo
 
-Linux screen recorder with smooth automatic zooms. Rust with a native `egui` interface (no Tauri or web view). The full brief is `plan.md`; measured results and decisions are in `docs/decisions.md`.
+Linux screen recorder with smooth automatic zooms. Rust with a native `egui` interface (no Tauri or web view). How it works, and what the feature IDs mean, is in `docs/how-it-works.md`; measured results and decisions are in `docs/decisions.md`. The tasks are in `plan.md`, which is only on the owner's computer and never in git.
 
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- Current phase: 3. Done: the editor's tools, the camera with x264 and AGPL, its strip, and zooms by hand. Now eleven steps, listed under Phase 3 in `plan.md`. The first ten, small helpers, the new design, fast editing, highlight and masks, text and shapes, title cards, five small wishes, languages, sizes and looks, and sound and GIF, are done; the next is local videos. Stop after each step. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
+- Phase 3 is done with 0.17.0. The next one is Phase 4: its steps are in `plan.md`, and it begins when the owner says so. Stop after each step. When something in `plan.md` is done and checked, change its `[ ]` to `[x]`, and never before. Keep the file short: explanations go into `docs/how-it-works.md`, measurements into `docs/decisions.md`. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - The approved look of the editor is in `docs/design/`: pictures, colours, sizes and the logo.
 - Colours only from `theme.rs`, texts only from `words/`. Every control needs a name (`named`), for screen readers and for the tests.
 - A new text needs all six languages (U5), in the same commit. Without one of them, nothing builds. The rules of each language are at the top of its file in `words/`. What the crates report in English is translated in `words/reasons.rs`, and a test finds what is missing. After a change to Chinese texts, run `scripts/chinese-font.py`.
+- Whatever can be pulled goes through `pulled` or `pulled_along` in `theme.rs`: that also gives it Tab and the arrow keys. The part `keyboard` of `scripts/test-editor.sh` uses the editor without a mouse.
 - Never give a text a fixed width: other languages are longer. Measure it, let it wrap, or use `fitted`.
 - For each check, show the command and its output. Record measurements in `docs/decisions.md`.
 - If a finding breaks the plan, stop and report it instead of working around it.
-- Never assume a desktop supports something. Ask at runtime and use the fallback in `plan.md`.
+- Never assume a desktop supports something. Ask at runtime and use the fallback in `docs/how-it-works.md`.
 - Licence is `AGPL-3.0-or-later`, because x264 is GPL. Dependencies must fit it; `deny.toml` has the list. Do not copy code from Recordly or Cap.
 - Everyone who gets a package must be able to get its source: `scripts/package.sh` makes the source archive too. Publish it beside the packages.
 - Never record typed characters. Input tests handle pointer devices only.
 - Never open the real camera without the owner's yes. Tests use a made-up one: `SWOOMO_FAKE_CAMERA=1`, which the box scripts set, or `unplug:60` to pull its plug after 60 pictures.
 - Must run on old distributions: build for glibc 2.17, and load libpipewire, libinput and similar at runtime.
 - All timestamps are `CLOCK_MONOTONIC` nanoseconds.
-- Use feature IDs from `plan.md` (R3, Z1) in commit messages and tests.
+- Use feature IDs (R3, Z1) in commit messages and tests. The finished ones are listed in `docs/how-it-works.md`, new ones in `plan.md`. A finished feature moves into that list, in the same commit.
 
 ## Versions
 
@@ -28,7 +29,7 @@ Swoomo has one number, such as 0.12.3, in `Cargo.toml` and shown in Settings ›
 - Whatever a user can notice gets a line under "Next" in `CHANGELOG.md`, together with the change itself: under New, Changed, Fixed or Removed, in plain words, without IDs or file names.
 - When a step or a repair is finished, before the last checks: `scripts/version.py new`, or `scripts/version.py fix` if it only repairs something. That gives "Next" its number and day. So the owner always tries a build with a new number.
 - After the owner's yes, commit, and then `git tag v0.12.3`.
-- 1.0.0 is the version for everybody, in Phase 6.
+- 1.0.0 is the version for everybody, in Phase 8.
 
 ## Commands
 
@@ -46,9 +47,9 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 - `scripts/wayland-box.sh <command>` does the same on Wayland with GNOME's window manager. It cannot record: use `swoomo-app --fake`.
 - `scripts/gnome-box.sh <command>` is the closest to a real GNOME desktop on X11: its window manager, drawn by the real graphics card.
 - `scripts/test-bar.sh` uses the recording bar like a person does, on both X11 desktops and on Wayland, all at once. Run it after every change to the bar. `scripts/test-bar.sh x11-settings` runs one part. With `SWOOMO_STATS=1`, the bar prints when the camera goes on and off.
-- `scripts/test-editor.sh` uses the editor like a person does, on both desktops, and in all window sizes from 720×480 to 4K. Logs and pictures are in `target/editor/`. Run it after every change to the editor. `scripts/test-editor.sh x11-zooms` runs one part. The simple desktop has a usual dark window, the other one the smallest and light; `SWAP=1` is the other way round. `taskset -c 0,1` in front imitates a slow computer.
+- `scripts/test-editor.sh` uses the editor like a person does, on both desktops, and in all window sizes from 720×480 to 4K. Logs and pictures are in `target/editor/`. Run it after every change to the editor. `scripts/test-editor.sh x11-zooms` runs one part. The simple desktop has a usual dark window, the other one the smallest and light; `SWAP=1` is the other way round. `taskset -c 0,1` in front imitates a slow computer. `AT_ONCE=2` in front runs fewer parts at once: with all six, the laptop gets very hot.
 - `scripts/test-languages.py` shows every state of the editor and the bar in all six languages, and finds texts that are cut off, too wide, or still English. Run it after every change to texts or to the layout, and add new states to its `walk`. `scripts/test-languages.py editor-1024x600-dark` runs one part. `PICTURES=1` in front keeps pictures in `target/languages/`.
-- With `SWOOMO_PLACES=FILE`, a window always writes the name and place of every control there, and `scripts/places.py` finds them. Test steps use names (`press "Cut here"`), never places. The bar writes `FILE.bar`, and with places on the screen `FILE.bar.screen`. `FILE.cut` has the texts that nobody can read as a whole, and `FILE.texts` all texts.
+- With `SWOOMO_PLACES=FILE`, a window always writes the name and place of every control there, and `scripts/places.py` finds them. Test steps use names (`press "Cut here"`), never places. The bar writes `FILE.bar`, and with places on the screen `FILE.bar.screen`. `FILE.cut` has the texts that nobody can read as a whole, and `FILE.texts` all texts. `FILE.focus` has the name of what the keyboard has reached with Tab.
 - The editor opens as large as the screen. With `SWOOMO_WINDOW=usual` it has its usual size, for tests that choose the size themselves.
 - `target/release/test-portal dark &` is a made-up desktop for these tests: it says light or dark, chooses a folder or a file, saves a file, and shows the menu of the icon in the top bar (`test-portal menu`, `test-portal press Pause`), with the habits of Ubuntu's extension for GNOME. Run it only in a box.
 - `scripts/sync-test.sh [seconds]` records flashes and beeps there and measures how far apart they end up in the MP4. `CAMERA=1` in front does it with the camera.
@@ -56,7 +57,7 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 - `scripts/export-speed.sh [seconds]` measures whole exports with zooms, and `NOTES=20` in front adds texts and shapes. Let the laptop rest first: it slows down after two minutes of load.
 - Masks change the recording's own pixels in `Player::approach` (`crates/export/src/movie.rs`). Whatever shows a picture outside the editor must get it from there, or secrets come out.
 - `swoomo-app --edit PROJECT` opens the editor. `SWOOMO_STATS=1` prints its pictures a second; `play` also starts playing.
-- `scripts/editor-sync.sh [x11|gnome]` measures sound against picture in the editor, with cuts, and with `CARDS=1` in front also with title cards. `gnome` is a desktop inside another one, and differs by 60 ms from run to run. `cargo run --release -p swoomo-export --example preview-speed -- PROJECT` measures its drawing.
+- `scripts/editor-sync.sh [x11|gnome]` measures sound against picture in the editor, with cuts, with `CARDS=1` in front also with title cards, and with `FILM=1` for a video of another program. `gnome` is a desktop inside another one, and differs by 60 ms from run to run. `cargo run --release -p swoomo-export --example preview-speed -- PROJECT` measures its drawing.
 - `scripts/gnome-box.sh scripts/editor-jumps.sh PROJECT [clicks]` measures jumps in the real editor: 95 of 100 must show the right picture within 20 ms. On mains power, and nothing else running. The example `fast-editing` of `swoomo-export` makes test recordings and measures the small copy alone.
 - The small copies lie in `~/.cache/swoomo`. Measurements need another `HOME` and no `XDG_CACHE_HOME`, so they leave the real ones alone. After a change to the files, raise `VERSION` in `crates/export/src/small.rs`.
 - `cargo run --release -p swoomo-cursors --example sheet -- out.png` draws every cursor in every style. `-p swoomo-notes --example notes-sheet` does it for texts and shapes.
@@ -68,6 +69,8 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 - In the boxes, the made-up microphone reads aloud what `SWOOMO_FAKE_VOICE` names. `SWOOMO_FAKE_VOICE=` in front is a microphone in which nobody speaks. Never put another voice into the repository without a licence for it: ours is CC0.
 - GIFs (X2) are made in `crates/export/src/gif.rs` by `gifski`.
 - Wallpapers are drawn in `crates/export/src/wall.rs`. Never change or remove one: old projects would look different. The example `papers` of `swoomo-export` draws a sheet of all.
+- Videos of other programs (R17): `swoomo import VIDEO` makes a project from one, and the top of `crates/export/src/import.rs` explains how. The video stays as it is, FFmpeg reads it (`crates/media/src/foreign.rs`), and a list of its pictures lies beside it. Ask `Movie::is_import` for what such a project does not have: a pointer, clicks, a camera and automatic zooms.
+- What our FFmpeg can read is listed in `scripts/build-ffmpeg.sh`. Its test pictures work only with `-filter_complex`, not with `-f lavfi -i`. The videos in `crates/export/tests/videos` have formats that it cannot write; `make.sh` there made them with another FFmpeg.
 - `swoomo zooms PROJECT` lists the automatic zooms. Their rules are at the top of `crates/motion/src/zooms.rs`.
 - `cargo run --release -p recording-check -- <project>` reports missed frames, gaps and the sound's start.
 

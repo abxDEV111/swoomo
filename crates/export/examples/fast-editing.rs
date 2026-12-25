@@ -160,7 +160,7 @@ fn measure(project: &Project, cache: &Path) -> anyhow::Result<()> {
     let wave = Wave::open(&movie, small.dir(), Track::Microphone, || true)?;
     println!("wave: {:.0} ms for a minute of sound, {}", ms(t) * 60.0 / seconds, if wave.is_some() { "made" } else { "no sound" });
     let t = Instant::now();
-    small.make(|| 0, || true);
+    small.make(&movie, || 0, || true);
     anyhow::ensure!(small.done() == 1.0, "the copy is not complete");
     println!("copy: {:.1} s of work and {:.1} MB for a minute of video", ms(t) / 1000.0 * 60.0 / seconds, copies_size(cache) as f64 / 1e6 * 60.0 / seconds);
     let mut player = movie.player();

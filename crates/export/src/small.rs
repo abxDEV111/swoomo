@@ -15,7 +15,7 @@
 //! ```
 
 use crate::Movie;
-use crate::picture::at;
+use crate::picture::{SectionVideo, at};
 use anyhow::{Context, ensure};
 use std::ffi::OsStr;
 use std::fs;
@@ -55,7 +55,6 @@ const GIVEN_UP: u8 = 2;
 
 /// One section of the recording.
 pub(crate) struct Part {
-    pub path: PathBuf,
     /// Its start in recording time.
     pub start: i64,
     pub frames: Vec<FrameAt>,
@@ -71,12 +70,14 @@ pub struct Small {
 }
 
 /// Pictures that are written together. Each piece can be read from the
-/// recording without the one before.
-fn pieces(frames: &[FrameAt]) -> Vec<Range<usize>> {
+/// recording without the one before. Other programs often have a whole picture
+/// only every ten seconds. There, `anywhere` lets a piece begin at every picture:
+/// mostly one piece is read after the other anyway.
+fn pieces(frames: &[FrameAt], anywhere: bool) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = vec![];
     for (i, f) in frames.iter().enumerate() {
         match out.last_mut() {
-            Some(r) if !f.key || f.t - frames[r.start].t < PIECE_NS => r.end = i + 1,
+            Some(r) if !(f.key || anywhere) || f.t - frames[r.start].t < PIECE_NS => r.end = i + 1,
             _ => out.push(i..i + 1),
         }
     }
@@ -178,16 +179,14 @@ pub fn folder(movie: &Movie, cache: &Path) -> Option<PathBuf> {
 impl Small {
     /// Looks at what is there already. `cache` is the folder for all copies.
     pub fn open(movie: &Movie, cache: Option<&Path>) -> anyhow::Result<Self> {
-        let project = &movie.project;
         let dir = cache.and_then(|c| folder(movie, c));
         let mut parts = vec![];
         for (i, span) in movie.spans.iter().enumerate() {
             let s = &span.section;
-            let path = project.media(&s.screen)?;
-            let frames = MkvReader::frames(&path)?;
+            let frames = movie.frames(i)?;
             let is_made = |n: usize| dir.as_ref().is_some_and(|d| d.join(name(i, n)).is_file());
-            let pieces = pieces(&frames).into_iter().enumerate().map(|(n, r)| (r, AtomicU8::new(if is_made(n) { MADE } else { MISSING }))).collect();
-            parts.push(Part { path, start: span.start, frames, k: factor(s.width, s.height), pieces });
+            let pieces = pieces(&frames, movie.is_import()).into_iter().enumerate().map(|(n, r)| (r, AtomicU8::new(if is_made(n) { MADE } else { MISSING }))).collect();
+            parts.push(Part { start: span.start, frames, k: factor(s.width, s.height), pieces });
         }
         let this = Self { dir, parts };
         this.sweep();
@@ -246,14 +245,15 @@ impl Small {
 
     /// Makes all that is missing, first around the moment that `near` gives.
     /// Asks `go_on` before every picture, which may wait there; false ends it.
-    pub fn make(&self, near: impl Fn() -> i64, go_on: impl Fn() -> bool) {
+    pub fn make(&self, movie: &Movie, near: impl Fn() -> i64, go_on: impl Fn() -> bool) {
         let Some(dir) = &self.dir else { return };
+        let mut video = None;
         for turn in 0_u32.. {
             let Some((s, n)) = self.next(near()) else { return };
             if turn % 16 == 0 && !self.has_room(dir) {
                 return;
             }
-            let state = match self.piece(dir, s, n, &go_on) {
+            let state = match self.piece(movie, &mut video, dir, (s, n), &go_on) {
                 Ok(true) => MADE,
                 // Someone has deleted all copies, to have more room.
                 _ if !dir.is_dir() => return,
@@ -273,16 +273,18 @@ impl Small {
         bytes(dir) < LIMIT && free(dir) > FREE
     }
 
-    /// Returns false if it was told to stop.
-    fn piece(&self, dir: &Path, s: usize, n: usize, go_on: &impl Fn() -> bool) -> anyhow::Result<bool> {
+    /// Returns false if it was told to stop. `video` stays open for the next piece.
+    fn piece(&self, movie: &Movie, video: &mut Option<(usize, SectionVideo)>, dir: &Path, (s, n): (usize, usize), go_on: &impl Fn() -> bool) -> anyhow::Result<bool> {
         let part = &self.parts[s];
         let range = part.pieces[n].0.clone();
-        let mut reader = MkvReader::open(&part.path)?;
-        reader.jump(&part.frames[range.start])?;
-        let mut decoder = Decoder::new(reader.codec, &reader.private)?;
+        let mut whole = match video.take_if(|v| v.0 == s) {
+            Some(v) => v.1,
+            // One thread, so that most of the computer stays free.
+            None => SectionVideo::open(movie, s, 1)?,
+        };
         let unfinished = Unfinished(dir.join(format!("{s}-{n}.{}.part", std::process::id())));
         let _ = fs::remove_file(&unfinished.0);
-        let (mut whole, mut small) = (Frame::default(), Frame::default());
+        let mut small = Frame::default();
         let mut work: Option<(H264Encoder, Option<MkvWriter>)> = None;
         let mut size = (0, 0);
         let (mut last_whole, mut hard) = (0, false);
@@ -290,9 +292,8 @@ impl Small {
             if !go_on() {
                 return Ok(false);
             }
-            let p = reader.next_packet()?.context("the recording is shorter than expected")?;
-            decoder.decode_frame(&p.data, &mut whole)?;
-            whole.smaller(part.k, &mut small)?;
+            whole.approach(i, None)?;
+            whole.picture().smaller(part.k, &mut small)?;
             if work.is_none() {
                 size = small.size();
                 let settings = H264Settings { width: size.0, height: size.1, fps: 60.0, qp: QUALITY, threads: 1, careful: false };
@@ -320,6 +321,7 @@ impl Small {
         // In one step, so another program finds all of it or nothing. It does
         // not wait for the disk: `Reader` finds out if a power cut left less.
         fs::rename(&unfinished.0, dir.join(name(s, n)))?;
+        *video = Some((s, whole));
         Ok(true)
     }
 }

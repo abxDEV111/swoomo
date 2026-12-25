@@ -27,7 +27,7 @@ pub fn clock(seconds: f64) -> String {
 fn menu(stage: &Stage) -> Vec<Entry> {
     let mut m = match stage {
         Stage::Recording { paused } => vec![(w().stop_recording, Some(Do::Stop)), (if *paused { w().resume } else { w().pause }, Some(Do::TogglePause))],
-        Stage::Opening | Stage::Countdown(_) => vec![(w().cancel, Some(Do::Cancel))],
+        Stage::Opening | Stage::Countdown(_) | Stage::Importing(_) => vec![(w().cancel, Some(Do::Cancel))],
         Stage::Saving => vec![(w().saving, None)],
         Stage::Ready | Stage::Done(_) => vec![(w().start_recording, Some(Do::Toggle))],
     };
@@ -281,7 +281,7 @@ impl Tray {
 mod tests {
     use super::*;
 
-    const ALL: [Stage; 6] = [Stage::Ready, Stage::Opening, Stage::Countdown(2.0), Stage::Recording { paused: false }, Stage::Recording { paused: true }, Stage::Saving];
+    const ALL: [Stage; 7] = [Stage::Ready, Stage::Opening, Stage::Countdown(2.0), Stage::Recording { paused: false }, Stage::Recording { paused: true }, Stage::Saving, Stage::Importing(0.5)];
 
     #[test]
     fn r16_the_menu_follows_the_recording() {

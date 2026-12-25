@@ -77,18 +77,16 @@ pub(super) fn zone(now: Rect, side: (i8, i8)) -> Rect {
 }
 
 /// Lets the mouse move a part of the picture at `place`, and pull its edges and
-/// corners. Returns where it is on the screen. `names` are for the whole of it,
-/// if that has one, and for an edge.
+/// corners. Returns where it is on the screen. `names` are for the whole of it, and
+/// for an edge.
 pub(super) fn handles(ui: &mut Ui, place: Rect, c: &mut Crop, form: Option<f32>, least: f32, names: (&str, &'static str)) -> Rect {
     let part = |p: Pos2| ((p.x - place.left()) / place.width(), (p.y - place.top()) / place.height());
     let rect = |c: Crop| Rect::from_min_size(place.min + vec2(c.x, c.y) * place.size(), vec2(c.width, c.height) * place.size());
     let now = rect(*c);
 
     // First the inside, so that the handles get the mouse before it.
-    let inside = ui.interact(now, ui.scope_id().with("inside"), if names.0.is_empty() { Sense::drag() } else { Sense::click_and_drag() }).on_hover_cursor(CursorIcon::Move);
-    if !names.0.is_empty() {
-        theme::named(&inside, names.0, None);
-    }
+    let inside = ui.interact(now, ui.scope_id().with("inside"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::Move);
+    theme::named(&inside, names.0, None);
     if let Some(p) = theme::pulled(&inside, now.min) {
         let to = (p - place.min) / place.size();
         (c.x, c.y) = (to.x.clamp(0.0, 1.0 - c.width), to.y.clamp(0.0, 1.0 - c.height));
@@ -137,7 +135,7 @@ impl Cropping {
     /// The handles, over the picture at `place`. `size` is the recording's.
     pub fn over(&mut self, ui: &mut Ui, place: Rect, size: (f32, f32)) {
         let form = self.form(size);
-        let now = handles(ui, place, &mut self.crop, form, Crop::LEAST, ("", w().crop_edge));
+        let now = handles(ui, place, &mut self.crop, form, Crop::LEAST, (w().crop_frame, w().crop_edge));
         let p = ui.painter();
         let dark = Color32::from_black_alpha(165);
         for r in [
@@ -201,7 +199,10 @@ impl Cropping {
         });
         // Enter in a number field only finishes the number.
         if keys && !ui.ctx().text_edit_focused() {
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+            // U1. A button that Tab has reached gets it, such as Cancel, or the one
+            // that has just opened this.
+            let free = ui.memory(|m| m.focused()).is_none() || theme::steered(ui.ctx()).is_some();
+            if free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
                 done = Some(self.result());
             }
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {

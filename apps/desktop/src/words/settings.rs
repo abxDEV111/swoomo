@@ -99,6 +99,4 @@ words! { Settings {
     what: "Screen recorder with smooth zooms",
     rights: "© 2026 The Swoomo contributors",
     licence: "Free software under the GNU AGPL, version 3 or later (AGPL-3.0-or-later). You may use, study, change and share it. It comes without any warranty.",
-    parts: "What is inside",
-    all_licences: "All licences",
 } }

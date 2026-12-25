@@ -5,17 +5,20 @@
 //! JPEG makes large files, but its speed barely depends on the picture, so it
 //! takes over when H.264 cannot keep up. `docs/decisions.md` has the numbers.
 
+mod foreign;
 mod h264;
+mod hdr;
 mod hide;
 mod jpeg;
 mod mkv;
 mod x264;
 mod yuv;
 
+pub use foreign::{Colors, Foreign, ForeignReader, complaint, look_at};
 pub use h264::{H264Decoder, H264Encoder, H264Settings};
 pub use hide::{Hide, Mask};
 pub use jpeg::{JpegDecoder, JpegEncoder};
-pub use mkv::{FrameAt, MkvReader, MkvWriter, TICK_NS};
+pub use mkv::{FrameAt, Head, MkvReader, MkvStream, MkvWriter, TICK_NS};
 pub use x264::{X264, X264Settings};
 pub use yuv::{Yuv, bgrx_to_yuv};
 

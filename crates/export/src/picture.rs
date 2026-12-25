@@ -1,13 +1,14 @@
+use crate::Movie;
+use crate::foreign::Outside;
 use anyhow::{Context, ensure};
 use std::time::{Duration, Instant};
 use swoomo_media::{Decoder, Frame, FrameAt, Image, JpegDecoder, MkvReader};
-use swoomo_render::FilmOf;
 use swoomo_project::{Project, Section};
+use swoomo_render::FilmOf;
 
 /// Shows one section's picture for any moment.
 pub struct SectionVideo {
-    reader: MkvReader,
-    decoder: Decoder,
+    file: Source,
     frames: Vec<FrameAt>,
     /// The frame in `picture`.
     shown: Option<usize>,
@@ -18,18 +19,31 @@ pub struct SectionVideo {
     each: Duration,
 }
 
+/// Where the pictures come from.
+enum Source {
+    Own(Box<(MkvReader, Decoder)>),
+    /// R17. A video of another program.
+    Outside(Box<Outside>),
+}
+
 /// Pictures up to half a frame ahead count as now. Capture times wobble by a
 /// few milliseconds, and without this some would show twice and others never.
 const AHEAD_NS: i64 = 8_000_000;
 
 impl SectionVideo {
-    pub fn open(project: &Project, s: &Section) -> anyhow::Result<Self> {
-        let path = project.media(&s.screen)?;
-        let frames = MkvReader::frames(&path)?;
-        ensure!(frames.first().is_some_and(|f| f.key), "{} has no pictures", s.screen);
-        let reader = MkvReader::open(&path)?;
-        let decoder = Decoder::new(reader.codec, &reader.private)?;
-        Ok(Self { reader, decoder, frames, shown: None, picture: Frame::default(), size: (s.width, s.height), each: Duration::ZERO })
+    /// `threads` is how many a video of another program may use.
+    pub fn open(movie: &Movie, section: usize, threads: usize) -> anyhow::Result<Self> {
+        let s = &movie.spans[section].section;
+        let frames = movie.frames(section)?;
+        let file = match movie.outside()? {
+            Some(video) => Source::Outside(Box::new(Outside::new(video, threads))),
+            None => {
+                let reader = MkvReader::open(&movie.project.media(&s.screen)?)?;
+                let decoder = Decoder::new(reader.codec, &reader.private)?;
+                Source::Own(Box::new((reader, decoder)))
+            }
+        };
+        Ok(Self { file, frames, shown: None, picture: Frame::default(), size: (s.width, s.height), each: Duration::ZERO })
     }
 
     /// The number of the picture shown `t` after the section's start.
@@ -47,6 +61,13 @@ impl SectionVideo {
         self.shown
     }
 
+    /// R17. How many pictures a second a video of another program has. None for our
+    /// own recordings.
+    pub fn film_rate(&self) -> Option<f32> {
+        let time = self.frames.last()?.t - self.frames.first()?.t;
+        matches!(self.file, Source::Outside(_)).then(|| (self.frames.len() - 1) as f32 * 1e9 / time.max(1) as f32)
+    }
+
     pub fn each(&self) -> Duration {
         self.each
     }
@@ -54,13 +75,17 @@ impl SectionVideo {
     /// The first picture to read on the way to this one. Each picture builds on
     /// the one before, back to a key frame.
     fn start(&self, want: usize) -> usize {
-        let key = self.frames[..=want].iter().rposition(|f| f.key).unwrap_or(0);
+        let key = key(&self.frames, want);
         self.shown.map(|s| s + 1).filter(|n| *n <= want && key <= *n).unwrap_or(key)
     }
 
     /// How many pictures have to be read for this one.
     pub fn steps(&self, want: usize) -> usize {
-        if self.shown == Some(want) { 0 } else { want + 1 - self.start(want) }
+        match &self.file {
+            _ if self.shown == Some(want) => 0,
+            Source::Own(_) => want + 1 - self.start(want),
+            Source::Outside(o) => o.steps(&self.frames, want),
+        }
     }
 
     /// Goes to a picture, but reads only one more after this moment. Returns
@@ -70,31 +95,54 @@ impl SectionVideo {
             return Ok(true);
         }
         let start = self.start(want);
-        if self.shown.map(|s| s + 1) != Some(start) {
-            self.shown = None;
-            self.reader.jump(&self.frames[start])?;
-        }
-        for i in start..=want {
-            let begun = Instant::now();
-            // Only true again when this frame came out whole.
-            self.shown = None;
-            let p = self.reader.next_packet()?.context("the recording is shorter than expected")?;
-            self.decoder.decode_frame(&p.data, &mut self.picture)?;
-            self.shown = Some(i);
-            let took = begun.elapsed();
-            self.each = if self.each.is_zero() { took } else { self.each * 7 / 8 + took / 8 };
-            if until.is_some_and(|u| Instant::now() >= u) {
-                break;
+        let there = match &mut self.file {
+            Source::Own(file) => {
+                let (reader, decoder) = &mut **file;
+                if self.shown.map(|s| s + 1) != Some(start) {
+                    self.shown = None;
+                    reader.jump(&self.frames[start])?;
+                }
+                for i in start..=want {
+                    let begun = Instant::now();
+                    // Only true again when this frame came out whole.
+                    self.shown = None;
+                    let p = reader.next_packet()?.context("the recording is shorter than expected")?;
+                    decoder.decode_frame(&p.data, &mut self.picture)?;
+                    self.shown = Some(i);
+                    self.each = lately(self.each, begun.elapsed());
+                    if until.is_some_and(|u| Instant::now() >= u) {
+                        break;
+                    }
+                }
+                self.shown == Some(want)
             }
-        }
+            Source::Outside(o) => {
+                // Something has to show, however long the first one takes.
+                let until = until.filter(|_| self.shown.is_some());
+                let (there, each) = o.approach(&self.frames, want, until, &mut self.picture)?;
+                self.each = each.map_or(self.each, |e| lately(self.each, e));
+                self.shown = o.shown(&self.frames).or(self.shown);
+                there
+            }
+        };
         let ((w, h), (width, height)) = (self.size, self.picture.size());
         ensure!(w > 0 && h > 0 && w <= width && h <= height, "a picture has the wrong size");
-        Ok(self.shown == Some(want))
+        Ok(there)
     }
 
     pub fn picture(&self) -> &Frame {
         &self.picture
     }
+}
+
+/// The last whole picture up to this one.
+pub(crate) fn key(frames: &[FrameAt], want: usize) -> usize {
+    frames[..=want].iter().rposition(|f| f.key).unwrap_or(0)
+}
+
+/// Follows slowly, so that one late picture does not count much.
+fn lately(before: Duration, took: Duration) -> Duration {
+    if before.is_zero() { took } else { before * 7 / 8 + took / 8 }
 }
 
 /// The number of the picture shown `t` after the start. E1. One that was

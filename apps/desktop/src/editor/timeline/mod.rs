@@ -13,7 +13,7 @@ use super::item::Items;
 use super::little::Little;
 use super::zoom::Zooms;
 use crate::icons::Icon;
-use crate::theme::{colors, keys_held};
+use crate::theme::{colors, keys_held, snaps};
 use crate::words::{editor as w, numbers};
 use eframe::egui::{self, Color32, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::fmt::Debug;
@@ -52,6 +52,9 @@ pub enum Lane {
     Items,
     Camera,
     Microphone,
+    /// R17. The sound that a video of another program brought along. It lies where
+    /// that of a microphone would, so it can do all the same.
+    Own,
     Sound,
 }
 
@@ -64,6 +67,7 @@ impl Lane {
             Self::Items => w().row_items,
             Self::Camera => w().row_camera,
             Self::Microphone => w().row_microphone,
+            Self::Own => w().sound,
             Self::Sound => w().row_sound,
         }
     }
@@ -76,7 +80,7 @@ impl Lane {
             Self::Items => Icon::Light,
             Self::Camera => Icon::Camera,
             Self::Microphone => Icon::Microphone,
-            Self::Sound => Icon::Speaker,
+            Self::Own | Self::Sound => Icon::Speaker,
         }
     }
 
@@ -88,12 +92,12 @@ impl Lane {
             Self::Items => colors().items,
             Self::Camera => colors().camera,
             Self::Microphone => colors().microphone,
-            Self::Sound => colors().sound,
+            Self::Own | Self::Sound => colors().sound,
         }
     }
 
     pub fn is_sound(self) -> bool {
-        matches!(self, Self::Microphone | Self::Sound)
+        matches!(self, Self::Microphone | Self::Own | Self::Sound)
     }
 
     pub fn of(self, rows: &Rows) -> Row {
@@ -103,7 +107,7 @@ impl Lane {
             Self::Notes => rows.notes,
             Self::Items => rows.items,
             Self::Camera => rows.camera,
-            Self::Microphone => rows.microphone,
+            Self::Microphone | Self::Own => rows.microphone,
             Self::Sound => rows.system,
         }
     }
@@ -115,7 +119,7 @@ impl Lane {
             Self::Notes => &mut rows.notes,
             Self::Items => &mut rows.items,
             Self::Camera => &mut rows.camera,
-            Self::Microphone => &mut rows.microphone,
+            Self::Microphone | Self::Own => &mut rows.microphone,
             Self::Sound => &mut rows.system,
         }
     }
@@ -127,7 +131,7 @@ impl Lane {
             Self::Zoom | Self::Camera => BAR,
             Self::Notes => all(lines.0),
             Self::Items => all(lines.1),
-            Self::Microphone | Self::Sound => 30.0,
+            Self::Microphone | Self::Own | Self::Sound => 30.0,
         }
     }
 }
@@ -136,9 +140,10 @@ impl Lane {
 pub type Lines = (usize, usize);
 
 /// The rows that there is something for. The zooms always have one, because
-/// zooms can be added there.
-pub fn lanes(notes: bool, items: bool, camera: bool, microphone: bool, sound: bool) -> Vec<Lane> {
-    let all = [(Lane::Video, true), (Lane::Zoom, true), (Lane::Notes, notes), (Lane::Items, items), (Lane::Camera, camera), (Lane::Microphone, microphone), (Lane::Sound, sound)];
+/// zooms can be added there. `import` is whether another program made the video.
+pub fn lanes(notes: bool, items: bool, camera: bool, microphone: bool, sound: bool, import: bool) -> Vec<Lane> {
+    let voice = if import { Lane::Own } else { Lane::Microphone };
+    let all = [(Lane::Video, true), (Lane::Zoom, true), (Lane::Notes, notes), (Lane::Items, items), (Lane::Camera, camera), (voice, microphone), (Lane::Sound, sound)];
     all.into_iter().filter(|l| l.1).map(|l| l.0).collect()
 }
 
@@ -332,11 +337,14 @@ pub struct Timeline {
     /// Where the last click was. Until the mouse has moved away from there, the
     /// large picture shows that moment already.
     clicked: Option<Pos2>,
+    /// U1. The arrow keys move a marker or a title card. Its number can change
+    /// with that, and the focus has to go along.
+    follow: bool,
 }
 
 impl Default for Timeline {
     fn default() -> Self {
-        Self { chosen: Chosen::default(), strip: Lane::Video, zoom: 1.0, left: 0.0, down: 0.0, pull: None, band: None, held: None, held_item: None, last: 0, over: None, clicked: None }
+        Self { chosen: Chosen::default(), strip: Lane::Video, zoom: 1.0, left: 0.0, down: 0.0, pull: None, band: None, held: None, held_item: None, last: 0, over: None, clicked: None, follow: false }
     }
 }
 
@@ -526,7 +534,10 @@ impl Timeline {
             }
             None => Scale { line, left: self.left, k: line.width() * self.zoom / (whole as f32 / 1e9) },
         };
-        let n = Now { g, s, snapping: !ui.input(|i| i.modifiers.alt) };
+        let n = Now { g, s, snapping: snaps(ui.ctx()) };
+        if ui.input(|i| i.key_pressed(egui::Key::Tab) || i.pointer.any_pressed()) || self.chosen.len() != 1 {
+            self.follow = false;
+        }
 
         let mut left = within(ui, rows.with_max_x(field.left()));
         if g.frozen {
@@ -746,8 +757,9 @@ mod tests {
 
     #[test]
     fn u1_only_rows_with_something_in_them_show() {
-        assert_eq!(lanes(false, false, false, false, false), [Lane::Video, Lane::Zoom]);
-        let all = lanes(true, true, true, true, true);
+        assert_eq!(lanes(false, false, false, false, false, false), [Lane::Video, Lane::Zoom]);
+        assert_eq!(lanes(false, false, false, true, false, true), [Lane::Video, Lane::Zoom, Lane::Own]);
+        let all = lanes(true, true, true, true, true, false);
         assert_eq!(all, [Lane::Video, Lane::Zoom, Lane::Notes, Lane::Items, Lane::Camera, Lane::Microphone, Lane::Sound]);
         // Every one of them can be hidden and locked by itself.
         for l in all {
@@ -756,7 +768,7 @@ mod tests {
             let on = [Lane::Video, Lane::Zoom, Lane::Notes, Lane::Items, Lane::Camera, Lane::Microphone, Lane::Sound].into_iter().filter(|o| o.of(&rows).locked).collect::<Vec<_>>();
             assert_eq!(on, [l]);
         }
-        let [least, usual, most] = heights(&lanes(true, true, true, true, true), (1, 1), false);
+        let [least, usual, most] = heights(&lanes(true, true, true, true, true, false), (1, 1), false);
         assert!(least < usual && usual < most && usual < 290.0, "{least} {usual} {most}");
     }
 }

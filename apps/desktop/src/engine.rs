@@ -16,7 +16,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use swoomo_capture::x11::{self, Monitor};
@@ -28,6 +28,8 @@ const VANISH: Duration = Duration::from_millis(450);
 /// How long the shortcuts stay free without being asked for it again. So they
 /// come back even if the window that wanted it has crashed.
 const FREE: Duration = Duration::from_secs(3);
+/// R17. A video that opens within this time needs no word about waiting.
+const AT_ONCE: Duration = Duration::from_millis(400);
 
 /// What the window, tray, shortcuts and notifications can ask for.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,8 +41,10 @@ pub enum Do {
     TogglePause,
     Stop,
     Discard,
-    /// Before recording begins, or while an MP4 is saved.
+    /// Before recording begins, or while an MP4 is saved or a video opens.
     Cancel,
+    /// R17. A video of this computer, for the editor.
+    OpenVideo(PathBuf),
     SaveMp4,
     OpenFolder(PathBuf),
     /// Opens the editor for this recording.
@@ -88,6 +92,8 @@ pub enum Stage {
         paused: bool,
     },
     Saving,
+    /// R17. A video of this computer becomes a project. From 0.0 to 1.0.
+    Importing(f32),
     Done(Done),
 }
 
@@ -151,10 +157,56 @@ impl Handle {
     }
 }
 
-struct Export {
+/// Something long, on a thread of its own. It ends early if nobody waits for it
+/// any more.
+struct Work<T> {
     progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
-    result: Receiver<Result<PathBuf, String>>,
+    result: Receiver<Result<T, String>>,
+}
+
+impl<T: Send + 'static> Work<T> {
+    /// `f` tells its function how far it is, from 0.0 to 1.0, and hears whether to
+    /// go on.
+    fn start(name: &str, f: impl FnOnce(&mut dyn FnMut(f64) -> bool) -> anyhow::Result<T> + Send + 'static) -> anyhow::Result<Self> {
+        let (progress, cancel, (tx, result)) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)), channel());
+        let (p, c) = (progress.clone(), cancel.clone());
+        std::thread::Builder::new().name(name.into()).spawn(move || {
+            let r = f(&mut |v| {
+                p.store((v * 1000.0) as u32, Relaxed);
+                !c.load(Relaxed)
+            });
+            let _ = tx.send(r.map_err(|e| why(&e)));
+        })?;
+        Ok(Self { progress, cancel, result })
+    }
+}
+
+impl<T> Work<T> {
+    fn part(&self) -> f32 {
+        self.progress.load(Relaxed) as f32 / 1000.0
+    }
+
+    fn cancel(&self) {
+        self.cancel.store(true, Relaxed);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.load(Relaxed)
+    }
+}
+
+impl<T> Drop for Work<T> {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// R17. A project that was a video before. Its length is in seconds.
+struct Opened {
+    project: PathBuf,
+    seconds: f64,
+    note: Option<String>,
 }
 
 struct Engine {
@@ -166,7 +218,8 @@ struct Engine {
     project: PathBuf,
     /// When the recording begins.
     begin_at: Option<Instant>,
-    export: Option<Export>,
+    export: Option<Work<PathBuf>>,
+    import: Option<Work<Opened>>,
     tray: Option<Tray>,
     notifier: Option<Notifier>,
     shortcuts: Option<Shortcuts>,
@@ -201,6 +254,7 @@ pub fn start(ctx: &egui::Context, server: Server, start: Start) -> Handle {
         project: PathBuf::new(),
         begin_at: None,
         export: None,
+        import: None,
         tray: None,
         notifier: None,
         shortcuts: None,
@@ -427,11 +481,14 @@ impl Engine {
                 Ok(())
             }
             (Do::Cancel, Stage::Done(_)) => {
-                if let Some(e) = &self.export {
-                    e.cancel.store(true, Relaxed);
-                }
+                self.export.as_ref().inspect(|e| e.cancel());
                 Ok(())
             }
+            (Do::Cancel, Stage::Importing(_)) => {
+                self.import.as_ref().inspect(|i| i.cancel());
+                Ok(())
+            }
+            (Do::OpenVideo(p), Stage::Ready | Stage::Done(_)) => self.import(p),
             (Do::SaveMp4, Stage::Done(d)) => self.save_mp4(d),
             (Do::Delete, Stage::Done(d)) => delete(&d.project).map(|()| self.stage(Stage::Ready)),
             (Do::Recover(p), Stage::Ready) => self.recover(&p),
@@ -477,6 +534,12 @@ impl Engine {
                 // A running recording goes on, and shows again at the next start.
                 if matches!(stage, Stage::Opening | Stage::Countdown(_)) {
                     self.abandon();
+                }
+                // Half a video would stay on the disk for ever.
+                if let Some(i) = self.import.take() {
+                    i.cancel();
+                    let _ = i.result.recv_timeout(Duration::from_secs(3));
+                    self.stage(Stage::Ready);
                 }
                 self.quit = true;
                 self.ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
@@ -595,6 +658,7 @@ impl Engine {
                 }
             },
             Stage::Done(_) => self.follow_export(),
+            Stage::Importing(_) => self.follow_import(),
             Stage::Ready | Stage::Saving => {}
         }
     }
@@ -728,17 +792,92 @@ impl Engine {
         if project.join("project.json").exists() {
             return;
         }
-        let (auto_zoom, look) = { let s = lock(&self.me.settings); (s.auto_zoom, s.new_look.clone()) };
+        let auto_zoom = lock(&self.me.settings).auto_zoom;
+        self.dress(project, Edit { auto_zoom, ..Edit::default() });
+    }
+
+    /// R20. Gives a new project the look that the settings say.
+    fn dress(&self, project: &Path, mut edit: Edit) {
+        let look = lock(&self.me.settings).new_look.clone();
         let saved = Project::open(project).and_then(|p| {
-            let mut edit = Edit { auto_zoom, ..Edit::default() };
-            // The zooms are still right when a look cannot be read.
+            let sound = edit.sound;
+            // The rest is still right when a look cannot be read.
             if let Err(e) = Shelf::open().dress(&look, &mut edit, &p.pictures()) {
                 eprintln!("the recording has the usual look: {e:#}");
+            }
+            // R17. The sound of a video is not a voice in the owner's microphone.
+            if p.load()?.import.is_some() {
+                edit.sound = sound;
             }
             if edit == Edit::default() { Ok(()) } else { p.save_edit(&edit) }
         });
         if let Err(e) = saved {
             eprintln!("the recording looks as usual: {e:#}");
+        }
+    }
+
+    /// R17. Makes a project from a video of this computer, and opens it in the
+    /// editor.
+    fn import(&mut self, file: PathBuf) -> anyhow::Result<()> {
+        let folder = recordings_folder()?;
+        let work = Work::start("import", move |go_on| {
+            let i = swoomo_export::import(&file, &folder, go_on)?;
+            Ok(Opened { project: i.project.dir().to_owned(), seconds: i.length as f64 / 1e9, note: i.note.map(reason) })
+        })?;
+        self.view().error = None;
+        self.tell_folder(Duration::from_secs(6));
+        // Mostly it is done before anyone could read what the bar says.
+        match work.result.recv_timeout(AT_ONCE) {
+            Err(RecvTimeoutError::Timeout) => {
+                self.stage(Stage::Importing(work.part()));
+                self.import = Some(work);
+            }
+            r => self.imported(r.ok(), false),
+        }
+        Ok(())
+    }
+
+    fn follow_import(&mut self) {
+        let Some(i) = &self.import else { return self.stage(Stage::Ready) };
+        match i.result.try_recv() {
+            Err(TryRecvError::Empty) => {
+                let part = i.part();
+                self.view().stage = Stage::Importing(part);
+                self.ctx.request_repaint();
+            }
+            r => {
+                let cancelled = i.is_cancelled();
+                self.import = None;
+                self.imported(r.ok(), cancelled);
+            }
+        }
+    }
+
+    /// `None` if the import has crashed.
+    fn imported(&mut self, r: Option<Result<Opened, String>>, cancelled: bool) {
+        let why = match r {
+            Some(Ok(o)) if cancelled => {
+                let _ = delete(&o.project);
+                None
+            }
+            Some(Ok(o)) => {
+                // It has its own settings already: no zooms, and its sound as it is.
+                match Project::open(&o.project).and_then(|p| p.load_edit()) {
+                    Ok(edit) => self.dress(&o.project, edit),
+                    Err(e) => eprintln!("the video looks as usual: {e:#}"),
+                }
+                return match o.note {
+                    None => self.edit(o.project, o.seconds),
+                    note => self.done(o.project, o.seconds, note),
+                };
+            }
+            Some(Err(_)) if cancelled => None,
+            Some(Err(why)) => Some(why),
+            None => Some(reason("a thread crashed while opening the video")),
+        };
+        self.stage(Stage::Ready);
+        if let Some(why) = why {
+            self.fail(&why);
         }
     }
 
@@ -829,16 +968,10 @@ impl Engine {
         let project = Project::open(&d.project)?;
         let edit = project.load_edit()?;
         let out = free_name(&d.project, "mp4");
-        let (progress, cancel, (tx, result)) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)), channel());
-        let (p, c) = (progress.clone(), cancel.clone());
-        std::thread::Builder::new().name("export".into()).spawn(move || {
-            let r = swoomo_export::export(&project, &edit, &swoomo_export::Settings::default(), &out, |v| {
-                p.store((v * 1000.0) as u32, Relaxed);
-                !c.load(Relaxed)
-            });
-            let _ = tx.send(r.map(|()| out).map_err(|e| why(&e)));
-        })?;
-        self.export = Some(Export { progress, cancel, result });
+        self.export = Some(Work::start("export", move |go_on| {
+            swoomo_export::export(&project, &edit, &swoomo_export::Settings::default(), &out, go_on)?;
+            Ok(out)
+        })?);
         self.mp4(Mp4::Working(0.0));
         Ok(())
     }
@@ -853,22 +986,14 @@ impl Engine {
     fn follow_export(&mut self) {
         let Some(e) = &self.export else { return };
         let now = match e.result.try_recv() {
-            Err(std::sync::mpsc::TryRecvError::Empty) => return self.mp4(Mp4::Working(e.progress.load(Relaxed) as f32 / 1000.0)),
+            Err(TryRecvError::Empty) => return self.mp4(Mp4::Working(e.part())),
             Ok(Ok(path)) => Mp4::Saved(path),
-            Ok(Err(_)) if e.cancel.load(Relaxed) => Mp4::None,
+            Ok(Err(_)) if e.is_cancelled() => Mp4::None,
             Ok(Err(why)) => Mp4::Failed(why),
             Err(_) => Mp4::Failed(w().export_crashed.into()),
         };
         self.export = None;
         self.mp4(now);
-    }
-}
-
-impl Drop for Engine {
-    fn drop(&mut self) {
-        if let Some(e) = &self.export {
-            e.cancel.store(true, Relaxed);
-        }
     }
 }
 

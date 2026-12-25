@@ -135,11 +135,14 @@ impl Shelf {
         Ok(())
     }
 
-    /// R20. Remembers how the last video looked.
-    pub fn keep_last(&self, edit: &Edit, pictures: &Path) -> anyhow::Result<()> {
+    /// R20. Remembers how the last video looked. `import` is whether another
+    /// program made it.
+    pub fn keep_last(&self, edit: &Edit, pictures: &Path, import: bool) -> anyhow::Result<()> {
         let mut look = unpack(pack("", edit, pictures), &self.pictures())?;
-        // These depend on the camera and on the voice, and not on the video.
-        (look.camera.delay, look.sound.voice) = (edit.camera.delay, edit.sound.voice);
+        // These depend on the camera and on the voice, and not on the video. One of
+        // another program knows neither, so they stay as they were.
+        let before = if import { self.last().unwrap_or_default() } else { edit.clone() };
+        (look.camera.delay, look.sound.voice) = (before.camera.delay, before.sound.voice);
         std::fs::create_dir_all(&self.0)?;
         write_atomic(&self.0.join("last-look.json"), &serde_json::to_vec_pretty(&look)?)?;
         self.clear();
@@ -297,7 +300,7 @@ mod tests {
         assert_eq!(new, Edit::default(), "there is no last one yet");
         let mut last = edit(Some(Wall::Own("4.png".into())));
         (last.camera.delay, last.clips) = (70, vec![swoomo_project::Clip::new(1, 9, 1.0)]);
-        shelf.keep_last(&last, &a).unwrap();
+        shelf.keep_last(&last, &a, false).unwrap();
         // The recording of the last video is gone.
         std::fs::remove_dir_all(&a).unwrap();
         shelf.wear_last(&mut new, &b).unwrap();
@@ -314,7 +317,9 @@ mod tests {
         }
         // A2. So does a voice sound like in the last video, but not how loud it is
         // there, and never because of a look with a name.
-        shelf.keep_last(&Edit { sound: Sound { microphone: 0.5, voice: Voice::Podcast, ..Sound::plain() }, ..Edit::default() }, &b).unwrap();
+        shelf.keep_last(&Edit { sound: Sound { microphone: 0.5, voice: Voice::Podcast, ..Sound::plain() }, ..Edit::default() }, &b, false).unwrap();
+        // R17. The voice in a video of another program says nothing about it.
+        shelf.keep_last(&Edit { sound: Sound { voice: Voice::Loud, ..Sound::plain() }, ..Edit::default() }, &b, true).unwrap();
         for (look, voice) in [(NewLook::Last, Voice::Podcast), (NewLook::Named("Mine".into()), Voice::Clean), (NewLook::Usual, Voice::Clean)] {
             let mut e = Edit::default();
             shelf.dress(&look, &mut e, &b).unwrap();

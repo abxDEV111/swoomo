@@ -1112,7 +1112,7 @@ fn e9_a_secret_under_a_mask_never_shows() {
         ("cut and fast", Edit { clips: vec![clip(3, 10, 1.7), clip(11, 19, 0.5)], ..grey.clone() }),
     ];
     let copy = Arc::new(Small::open(&movie, Some(cache.path())).unwrap());
-    copy.make(|| 0, || true);
+    copy.make(&movie, || 0, || true);
     let kinds = [None, Some(Kind::Cover), Some(Kind::Pixels), Some(Kind::Blur)];
     let see = |plain: &Edit, kind: Option<Kind>| {
         let look = Look::new(&movie, &Edit { items: kind.map(mask).into_iter().collect(), ..plain.clone() }).unwrap();
@@ -1567,7 +1567,7 @@ fn e21_the_small_copy_shows_the_same_moments() {
     let copy = Small::open(&movie, Some(cache.path())).unwrap();
     assert_eq!(copy.done(), 0.0);
     let left = std::cell::Cell::new(200);
-    copy.make(|| length / 2, || left.replace(left.get() - 1) > 0);
+    copy.make(&movie, || length / 2, || left.replace(left.get() - 1) > 0);
     let half = copy.done();
     assert!(half > 0.0 && half < 1.0, "{half}");
     let copy = Arc::new(Small::open(&movie, Some(cache.path())).unwrap());
@@ -1613,7 +1613,7 @@ fn e21_the_small_copy_shows_the_same_moments() {
         from_copy
     };
     let some = jumps(&mut player, &copy, false);
-    copy.make(|| 0, || true);
+    copy.make(&movie, || 0, || true);
     assert_eq!(copy.done(), 1.0);
     let all = jumps(&mut player, &copy, true);
     assert!(some < all, "{some} and {all} came from the copy");
@@ -1645,14 +1645,14 @@ fn e21_the_small_copy_shows_the_same_moments() {
 
     // The little pictures, with and without the copy.
     let without = Arc::new(Small::open(&movie, None).unwrap());
-    without.make(|| 0, || true);
+    without.make(&movie, || 0, || true);
     assert_eq!(without.done(), 0.0);
     let movie = Arc::new(movie);
     let mut glance = Glance::new(movie.clone(), without);
     let little = glance.at(length / 2, None, 90, true).unwrap();
     assert_eq!((little.image.height, little.image.data.len()), (90, little.image.width as usize * 90 * 4));
     let made = Arc::new(Small::open(&movie, Some(cache.path())).unwrap());
-    made.make(|| 0, || true);
+    made.make(&movie, || 0, || true);
     let mut glance = Glance::new(movie.clone(), made);
     let crop = Some(Crop { x: 0.5, y: 0.5, width: 0.25, height: 0.5 });
     let (whole, part) = (glance.at(length / 4, None, 90, true).unwrap(), glance.at(length / 4, crop, 90, false).unwrap());

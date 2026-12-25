@@ -6,7 +6,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use swoomo_capture::x11;
-use swoomo_control::{Who, program, recordings_folders, running, send};
+use swoomo_control::{Who, program, recordings_folder, recordings_folders, running, send};
 use swoomo_cursors::Style;
 use swoomo_export::{GifQuality, GifSettings, Look, Movie, Quality, Settings};
 use swoomo_project::{Edit, Project, Rect};
@@ -41,6 +41,8 @@ Swoomo, a screen recorder with smooth zooms
       --cursor pop|comic|classic|dark|light|recorded
       --plain                    the recording as it is, without zooms and frame
       --force                    replace the file
+  swoomo import VIDEO            make a project from a video of another program
+      --folder PATH              where to save
   swoomo zooms PROJECT           list the automatic zooms
   swoomo recover [PATH]          repair recordings after a crash
   swoomo info PROJECT            show what a project contains
@@ -82,6 +84,7 @@ fn run() -> anyhow::Result<()> {
             return record::record(record_args(args)?);
         }
         "export" => return export(args),
+        "import" => return import(args),
         "zooms" => return zooms(&path(args)?.context("which project?")?),
         "recover" => return recover(path(args)?),
         "info" => return info(&path(args)?.context("which project?")?),
@@ -249,6 +252,36 @@ fn export(mut args: lexopt::Parser) -> anyhow::Result<()> {
         eprintln!();
     }
     println!("{}", out.display());
+    Ok(())
+}
+
+/// R17.
+fn import(mut args: lexopt::Parser) -> anyhow::Result<()> {
+    let (mut file, mut folder) = (None, None);
+    while let Some(a) = args.next()? {
+        match a {
+            Value(v) if file.is_none() => file = Some(PathBuf::from(v)),
+            Long("folder") => folder = Some(PathBuf::from(args.value()?)),
+            _ => return Err(a.unexpected().into()),
+        }
+    }
+    let file = file.context("which video?")?;
+    let folder = folder.map_or_else(recordings_folder, Ok)?;
+    let show = std::io::stderr().is_terminal();
+    let done = swoomo_export::import(&file, &folder, &mut |v| {
+        if show {
+            eprint!("\r{:3.0}%", v * 100.0);
+        }
+        true
+    });
+    if show {
+        eprintln!();
+    }
+    let done = done?;
+    if let Some(note) = done.note {
+        eprintln!("{note}");
+    }
+    println!("{}", done.project.dir().display());
     Ok(())
 }
 

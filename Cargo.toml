@@ -6,14 +6,14 @@ members = ["apps/desktop", "crates/project", "crates/audio", "crates/media", "cr
 # U7. The version of the whole app. scripts/version.py changes it, together with
 # CHANGELOG.md. Only the three programs take it: with it in every crate, each new
 # version would build everything again.
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
 anyhow = "1"
-rustix = { version = "1", features = ["time", "fs", "mm"] }
+rustix = { version = "1", features = ["time", "fs", "mm", "pipe"] }
 spike-common = { path = "spikes/common" }
 
 # Enough to name the line of a crash. Full debugging data made the test builds

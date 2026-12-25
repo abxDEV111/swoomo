@@ -97,6 +97,7 @@ mod tests {
         "no frame was drawn",
         "no permission to read mice and touchpads",
         "no picture buffers",
+        "no pipe",
         "not a plain picture",
         "on Wayland the desktop asks what to record",
         "only a GIF can play several times",
@@ -133,6 +134,7 @@ mod tests {
         "use --ask or --pick-window",
         "use 24, 30 or 60 frames a second",
         "which project?",
+        "which video?",
         "{} exists. Add --force to replace it",
         "{} has no pictures",
     ];

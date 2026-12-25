@@ -70,6 +70,7 @@ pub fn compare(file: &Path) -> anyhow::Result<()> {
     let n = pairs.len().min(15);
     println!("flash after beep: {:.1} ms at the start, {:.1} ms at the end", median(&pairs[..n]), median(&pairs[pairs.len() - n..]));
     let (low, high) = pairs.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+    println!("each: {}", pairs.iter().map(|p| format!("{:.1} s {:+.0}", p.0, p.1)).collect::<Vec<_>>().join(", "));
     println!("all pairs: {low:.1} to {high:.1} ms (limit 40)");
     ensure!(low.abs().max(high.abs()) <= 40.0, "sound and picture are too far apart");
     Ok(())

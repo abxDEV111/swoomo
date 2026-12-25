@@ -6,7 +6,7 @@ use super::super::item;
 use super::super::note;
 use super::{Act, BAR, GAP, Lane, Now, Timeline, Track, clock, grips, id, spans, times};
 use crate::icons::{Icon, icon};
-use crate::theme::{colors, medium, mix, named, pulled};
+use crate::theme::{colors, medium, mix, named, pulled_along, taken};
 use crate::words::editor as w;
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::ops::Range;
@@ -147,12 +147,12 @@ impl Timeline {
             if r.clicked() && self.choose(ui, g, Thing::Zoom(*i)) {
                 act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
             }
-            if r.drag_started() {
+            if taken(&r) {
                 self.held = Some(g.zooms.clone());
             }
             busy |= r.dragged();
-            if let (Some(at), Some(held)) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held) {
-                let (was, room, t) = (g.cuts.run_of(&held.shown[k].1), held.room(k, g.cuts), g.cuts.run(s.t(at.x)));
+            if let (Some(at), Some(held)) = (pulled_along(&r, s.x(place.start)), &self.held) {
+                let (was, room, t) = (g.cuts.run_of(&held.shown[k].1), held.room(k, g.cuts), g.cuts.run(s.t(at)));
                 to = Some((moved(n, &was, t, &room), true));
             }
             if !locked {
@@ -169,12 +169,12 @@ impl Timeline {
                 let name = if start { (w().zoom_start)(k + 1) } else { (w().zoom_end)(k + 1) };
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
                 lit |= r.hovered() || r.dragged();
-                if r.drag_started() {
+                if taken(&r) {
                     self.held = Some(g.zooms.clone());
                 }
                 busy |= r.dragged();
-                if let (Some(at), Some(held)) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held) {
-                    let (was, room, t) = (g.cuts.run_of(&held.shown[k].1), held.room(k, g.cuts), g.cuts.run(s.t(at.x)));
+                if let (Some(at), Some(held)) = (pulled_along(&r, s.x(if start { place.start } else { place.end })), &self.held) {
+                    let (was, room, t) = (g.cuts.run_of(&held.shown[k].1), held.room(k, g.cuts), g.cuts.run(s.t(at)));
                     let t = n.near_run(t).unwrap_or(t);
                     let least = ZoomPart::LEAST.min(was.end - was.start);
                     to = Some(if start { (t.clamp(room.start, was.end - least)..was.end, true) } else { (was.start..t.clamp(was.start + least, room.end), false) });
@@ -235,12 +235,12 @@ impl Timeline {
             }
             // Where it is pulled to, in running time.
             let mut to = None;
-            if r.drag_started() {
+            if taken(&r) {
                 self.held_item = Some((lane, g.cuts.run_of(place)));
             }
             busy |= r.dragged();
-            if let (Some(at), Some((_, was))) = (pulled(&r, pos2(s.x(place.start), 0.0)), &self.held_item) {
-                to = Some(moved(n, was, g.cuts.run(s.t(at.x)), &(0..whole)));
+            if let (Some(at), Some((_, was))) = (pulled_along(&r, s.x(place.start)), &self.held_item) {
+                to = Some(moved(n, was, g.cuts.run(s.t(at)), &(0..whole)));
             }
             if !locked {
                 r.on_hover_cursor(CursorIcon::Grab);
@@ -256,12 +256,12 @@ impl Timeline {
                 let name = match (notes, start) { (true, true) => w().note_start, (true, false) => w().note_end, (false, true) => w().item_start, (false, false) => w().item_end }(i + 1);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
                 lit |= r.hovered() || r.dragged();
-                if r.drag_started() {
+                if taken(&r) {
                     self.held_item = Some((lane, g.cuts.run_of(place)));
                 }
                 busy |= r.dragged();
-                if let (Some(at), Some((_, was))) = (pulled(&r, pos2(s.x(if start { place.start } else { place.end }), 0.0)), &self.held_item) {
-                    let t = g.cuts.run(s.t(at.x));
+                if let (Some(at), Some((_, was))) = (pulled_along(&r, s.x(if start { place.start } else { place.end })), &self.held_item) {
+                    let t = g.cuts.run(s.t(at));
                     let t = n.near_run(t).unwrap_or(t);
                     let least = Item::LEAST.min(was.end - was.start);
                     to = Some(if start { t.clamp(0, was.end - least)..was.end } else { was.start..t.clamp(was.start + least, whole) });
@@ -346,8 +346,8 @@ impl Timeline {
             if r.hovered() || r.dragged() {
                 p.rect_filled(grip.shrink2(vec2(3.0, 1.0)), 2.0, c.accent);
             }
-            if let Some(at) = pulled(&r, pos2(x, 0.0)) {
-                let to = g.cuts.run(s.t(at.x));
+            if let Some(at) = pulled_along(&r, x) {
+                let to = g.cuts.run(s.t(at));
                 let to = n.near_run(to).unwrap_or(to);
                 // Not past the parts that show beside it.
                 let (least, most) = (g.cuts.run(two[0].1.start) + CameraLook::LEAST, g.cuts.run(two[1].1.end) - CameraLook::LEAST);

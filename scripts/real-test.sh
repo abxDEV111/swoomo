@@ -32,7 +32,7 @@ cat >"$dir/first.swoomo/project.json" <<'P'
 {"schema_version": 3, "auto_zoom": false, "frame": null, "camera": {"views": [{"start": 0, "view": "screen"}]}, "clips": [
  {"start": 1200000000, "end": 5200000000, "speed": 1}, {"start": 6300000000, "end": 9200000000, "speed": 2}, {"start": 10200000000, "end": 15600000000, "speed": 0.75}]}
 P
-SWOOMO_STATS=play target/release/swoomo-app --edit "$dir/first.swoomo" >"$dir/editor" 2>&1 & editor=$!
+XDG_CACHE_HOME=$PWD/$dir/cache SWOOMO_STATS=play target/release/swoomo-app --edit "$dir/first.swoomo" >"$dir/editor" 2>&1 & editor=$!
 sleep 1.5
 target/release/swoomo record --system --seconds 14 --folder "$dir" --name second >"$dir/log" 2>&1 || cat "$dir/log"
 kill $editor; editor=

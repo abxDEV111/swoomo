@@ -42,10 +42,20 @@ EXPORT = ["Export", "Exportieren", "Exporter", "Esporta", "Экспорт", "导
 RECORD = ["Record", "Aufnehmen", "Enregistrer", "Registra", "Записать", "录制"]
 PAUSE = ["Pause", "Pause", "Pause", "Pausa", "Пауза", "暂停"]
 CANCEL = ["Cancel", "Abbrechen", "Annuler", "Annulla", "Отмена", "取消"]
+OPEN_VIDEO = ["Open a video", "Video öffnen", "Ouvrir une vidéo", "Apri un video", "Открыть видео", "打开视频"]
 KEEP = ["Keep", "Behalten", "Garder", "Conserva", "Оставить", "保留"]
 PAGES = ["General", "Recording", "Editor", "Shortcuts", "Storage", "About"]
 # Names are the same everywhere, and so is what a person has written.
 SAME = r"Swoomo|Recording \d|English|Deutsch|Français|Italiano|Ctrl|Shift|Esc$|Inter|/|x264|FFmpeg|egui|wgpu|MIT|BSD|GPL|OFL|OpenH264|cosmic-text|libjpeg|Made-up camera|Your (text|title)|(Twitter|YouTube|Instagram)$|^GIF$"
+
+
+def film(path, seconds, picture="testsrc2=s=1280x720:r=30"):
+    """R17. A video of another program, which our own FFmpeg makes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    what = ["-filter_complex", f"{picture}:d={seconds}[v];sine=440:r=8000:d={seconds}[a]", "-map", "[v]", "-map", "[a]"]
+    make = [ROOT / ".deps/sw/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-y", *what, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "pcm_s16le", path]
+    subprocess.run(make, check=True)
+    return path
 
 
 class Walk:
@@ -144,9 +154,10 @@ class Walk:
     def wrong(self, *what):
         print("WRONG", *what, flush=True)
 
-    def show(self, state, words=None, names=False):
+    def show(self, state, words=None, names=False, ask=None):
         """Shows this state in every language, and at last in English again. With
-        `names`, there are many names, which are the same everywhere."""
+        `names`, there are many names, which are the same everywhere. A message stays
+        in the language that it came in: `ask` brings it again in each one."""
         words, texts = words or self.words, {}
         for language in [*LANGUAGES[1:], "english"]:
             word = words[LANGUAGES.index(language)]
@@ -154,6 +165,8 @@ class Walk:
             if not self.until(lambda: word in self.controls()):
                 self.wrong(f"{state}: no {word} in {language}")
                 continue
+            if ask:
+                ask(LANGUAGES.index(language))
             self.rest()
             if self.lines(".cut"):
                 # Some things take their place in the next picture.
@@ -190,8 +203,11 @@ class Editor(Walk):
 
     def open(self, name, seconds):
         """Makes a recording and opens it."""
-        make = ["record", "--fake", "--mic", "--system", "--camera", "--seconds", str(seconds), "--name", name, "--folder", self.home]
-        subprocess.run([ROOT / "target/release/swoomo", *make], check=True)
+        self.edit(name, "record", "--fake", "--mic", "--system", "--camera", "--seconds", str(seconds), "--name", name)
+
+    def edit(self, name, *make):
+        """Opens what a command of Swoomo makes."""
+        subprocess.run([ROOT / "target/release/swoomo", *make, "--folder", self.home], check=True, stdout=subprocess.DEVNULL)
         self.id = None
         self.start("--edit", self.home / f"{name}.swoomo")
         self.until(lambda: self.count("Segment 1 of"), 20)
@@ -256,7 +272,8 @@ class Editor(Walk):
 
     def menu(self, name):
         """A click on the recording's name opens it. A small window has one button."""
-        self.press("This recording" if self.count("This recording$") else "Menu")
+        own = [n for n in ("This recording", "This video") if self.count(f"{n}$")]
+        self.press(own[0] if own else "Menu")
         if name:
             self.press(name)
 
@@ -445,16 +462,36 @@ class Editor(Walk):
         self.press("Sound: settings")
         self.press("Unmute")
         self.show("no-voice")
+        self.stop()
+        # R17. A video of another program: nobody knows about any pointer, and its
+        # sound is not a microphone.
+        path = film(self.home / "films/Recording 3.mov", 4)
+        self.edit("Recording 3", "import", path)
+        self.show("film")
+        self.press("Sound: settings")
+        self.show("sound-of-a-film")
+        self.press("Voice: Clean")
+        self.show("clean-sound-of-a-film")
+        self.press("Zoom: settings")
+        self.show("zooms-of-a-film")
+        self.key("z")
+        self.show("zoom-of-a-film")
+        self.key("Escape")
+        self.show("a-film-with-a-zoom")
+        self.press("Video size")
+        self.press("9:16")
+        self.press("Video size")
+        self.press("Fill the video")
+        self.show("a-film-fills-the-video")
+        self.key("Escape")
+        self.menu("Remove from Swoomo")
+        self.show("remove-a-film")
 
 
 class Bar(Walk):
     def __init__(self, part):
         super().__init__(part, RECORD, ".bar")
-        # The desktop, which also shows the menu of the icon in its top bar.
-        self.desktop = subprocess.Popen([ROOT / "target/release/test-portal", "dark"])
         subprocess.run(["docker", "exec", "-d", os.environ["BOX"], "xcompmgr"])
-        time.sleep(0.5)
-        self.start()
 
     def spot(self, name):
         def find():
@@ -478,6 +515,21 @@ class Bar(Walk):
         time.sleep(1.5)
 
     def walk(self):
+        # R17. A desktop without a window for files: there is a list.
+        self.set(setup_seen=True)
+        film(self.home / "Videos/Recording 1.mov", 1)
+        (self.home / "Videos/Recording 2").mkdir()
+        self.start()
+        self.press("Open a video")
+        self.show("videos")
+        self.press("Recording 2")
+        self.show("no-videos")
+        self.stop()
+        self.set(setup_seen=False)
+        # The usual one, which also shows the menu of the icon in its top bar.
+        self.desktop = subprocess.Popen([ROOT / "target/release/test-portal", "dark"])
+        time.sleep(0.5)
+        self.start()
         self.show("welcome")
         self.stop()
         self.set(setup_seen=True, countdown=3, camera=False)
@@ -536,6 +588,22 @@ class Bar(Walk):
         self.again()
         self.press("Recent recordings")
         self.show("one-recording")
+        self.key("Escape")
+        (self.home / "text.mp4").write_text("This is no video.")
+        self.chooses("text.mp4")
+        self.show("no-video", ask=lambda n: self.press(OPEN_VIDEO[n], 1))
+        # A long one takes a while. While its helpers stand still, it can be read.
+        film(self.home / "long.mov", 3000, "color=s=64x64:r=1")
+        self.chooses("long.mov")
+        self.press("Open a video", 0)
+        self.until(lambda: subprocess.run(["pkill", "-STOP", "-P", str(self.app.pid), "-f", "ffmpeg"]).returncode == 0)
+        time.sleep(0.5)
+        self.show("opening-a-video", CANCEL)
+        self.press("Cancel", 1)
+
+    def chooses(self, name):
+        """What the desktop's own window for files answers from now on."""
+        subprocess.run([ROOT / "target/release/test-portal", "folder", self.home / name])
 
 
 def walk(part):

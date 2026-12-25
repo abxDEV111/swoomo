@@ -175,7 +175,7 @@ impl App {
         let wide: f32 = match panel {
             Some(Panel::Countdown) => 260.0,
             Some(Panel::Microphones | Panel::Cameras | Panel::Source) => 360.0,
-            Some(Panel::Recent) => 420.0,
+            Some(Panel::Videos | Panel::Recent) => 420.0,
             Some(Panel::Settings) => 460.0,
             None => 440.0,
         };
@@ -203,6 +203,7 @@ impl App {
             (Some(Panel::Microphones), _) => self.pick_microphone(ui),
             (Some(Panel::Cameras), _) => self.pick_camera(ui),
             (Some(Panel::Countdown), _) => self.pick_countdown(ui),
+            (Some(Panel::Videos), _) => self.show_videos(ui, high),
             (Some(Panel::Recent), _) => self.show_recent(ui),
             (Some(Panel::Settings), _) => {
                 if self.settings.as_mut().is_some_and(|s| s.welcome(ui, &self.me.settings)) {
@@ -482,12 +483,15 @@ fn recording(ui: &mut Ui, o: &Old) -> egui::Response {
 /// Returns true when the user closes it.
 fn message(ui: &mut Ui, text: &str) -> bool {
     let mut close = false;
+    // The first line stands between the sign and the button to close it.
+    const HIGH: f32 = 32.0;
     ui.horizontal_top(|ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(22.0, HIGH), Sense::hover());
         ui.painter().circle_filled(r.center(), 10.0, colors().red.gamma_multiply(0.2));
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "!", strong(13.0), colors().red);
-        ui.scope(|ui| {
+        ui.vertical(|ui| {
             ui.set_width(ui.available_width() - 40.0);
+            ui.add_space((HIGH - ui.text_style_height(&egui::TextStyle::Body)) / 2.0);
             ui.add(egui::Label::new(text).wrap());
         });
         close = icon_button(ui, Icon::Close, w().close_message).clicked();

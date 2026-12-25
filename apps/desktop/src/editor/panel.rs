@@ -103,6 +103,8 @@ pub struct Panel {
     pub(super) wanted_font: String,
     /// Whether clicks could be recorded.
     clicks: bool,
+    /// R17. Another program made the video, so nobody knows about any pointer.
+    pub(super) import: bool,
     /// An arrow, a caret and a hand for each style, and their size on screen.
     pointers: Vec<Vec<(TextureHandle, Vec2)>>,
     pub(super) behind: Behind,
@@ -224,7 +226,7 @@ impl Panel {
             let all = [Shape::Arrow, Shape::Text, Shape::Hand].into_iter();
             all.filter_map(|s| draw(s, *style, FINE * 0.85, 0)).map(|d| texture(d.width, d.height, &d.rgba, FINE)).collect()
         });
-        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, writing: false, wanted_font: String::new(), clicks: movie.has_clicks(), pointers: pointers.collect(), behind: Behind::new(ctx, Shelf::open(), pictures), looks: Looks::default() }
+        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, writing: false, wanted_font: String::new(), clicks: movie.has_clicks(), import: movie.is_import(), pointers: pointers.collect(), behind: Behind::new(ctx, Shelf::open(), pictures), looks: Looks::default() }
     }
 
     /// The next picture puts the keyboard into this marker's name.
@@ -330,24 +332,13 @@ impl Panel {
     fn zoom(&mut self, ui: &mut Ui, edit: &mut Edit) {
         let locked = notices(ui, Lane::Zoom, &mut edit.rows);
         ui.add_enabled_ui(!locked, |ui| {
-            let any = edit.zooms.as_ref().is_none_or(|z| z.iter().any(|z| z.auto));
-            ui.add_enabled_ui(any, |ui| switch(ui, &mut edit.auto_zoom, if self.clicks { w().zoom_on_clicks } else { w().zoom_on_rests }));
-            if !self.clicks {
-                ui.label(dim(w().no_clicks));
-            }
-            ui.label(dim(w().automatic_hint));
-            if let Some(z) = &edit.zooms {
-                let none = z.is_empty();
-                ui.label(dim(w().zooms_changed));
-                ui.horizontal_wrapped(|ui| {
-                    if button(ui, w().zooms_again).on_hover_text(if self.clicks { w().again_from_clicks } else { w().again_from_rests }).clicked() {
-                        (edit.zooms, edit.auto_zoom) = (None, true);
-                    } else if ui.add_enabled_ui(!none, |ui| button(ui, w().remove_all)).inner.clicked() {
-                        edit.zooms = Some(vec![]);
-                    }
-                });
-            } else {
+            if self.import {
                 ui.label(dim(w().zooms_hint));
+                if edit.zooms.as_ref().is_some_and(|z| !z.is_empty()) && button(ui, w().remove_all).clicked() {
+                    edit.zooms = Some(vec![]);
+                }
+            } else {
+                self.automatic_zooms(ui, edit);
             }
             ui.add_space(2.0);
             heading(ui, w().movement);
@@ -355,6 +346,28 @@ impl Panel {
                 segments(ui, &mut edit.style, &[(Style::Focused, w().focused), (Style::Smooth, w().smooth)]);
             });
         });
+    }
+
+    fn automatic_zooms(&self, ui: &mut Ui, edit: &mut Edit) {
+        let any = edit.zooms.as_ref().is_none_or(|z| z.iter().any(|z| z.auto));
+        ui.add_enabled_ui(any, |ui| switch(ui, &mut edit.auto_zoom, if self.clicks { w().zoom_on_clicks } else { w().zoom_on_rests }));
+        if !self.clicks {
+            ui.label(dim(w().no_clicks));
+        }
+        ui.label(dim(w().automatic_hint));
+        if let Some(z) = &edit.zooms {
+            let none = z.is_empty();
+            ui.label(dim(w().zooms_changed));
+            ui.horizontal_wrapped(|ui| {
+                if button(ui, w().zooms_again).on_hover_text(if self.clicks { w().again_from_clicks } else { w().again_from_rests }).clicked() {
+                    (edit.zooms, edit.auto_zoom) = (None, true);
+                } else if ui.add_enabled_ui(!none, |ui| button(ui, w().remove_all)).inner.clicked() {
+                    edit.zooms = Some(vec![]);
+                }
+            });
+        } else {
+            ui.label(dim(w().zooms_hint));
+        }
     }
 }
 

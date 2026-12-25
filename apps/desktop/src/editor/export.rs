@@ -5,7 +5,7 @@ use crate::engine::{free_name, lock};
 use crate::icons::{Icon, icon};
 use crate::theme::{button, colors, dim, dropdown, primary, sheet, title};
 use crate::words::{editor as w, numbers, why};
-use eframe::egui::{self, FontId, RichText, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{self, Align, FontId, Layout, RichText, ScrollArea, Sense, Ui, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -40,6 +40,13 @@ enum What {
 const LARGE: u64 = 50_000_000;
 /// The row with the buttons below the choices, and the gap above it.
 const DECIDE: f32 = 46.0;
+
+/// A row of buttons at the right side. The first one is the outermost, and the
+/// first one for the keyboard. In some languages they need two lines.
+fn decisions<R>(ui: &mut Ui, inside: impl FnOnce(&mut Ui) -> R) -> R {
+    let row = Vec2::new(ui.available_width(), 32.0);
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center).with_main_wrap(true), inside).inner
+}
 
 /// Choices that need no explanation.
 fn plain<T: Copy>(all: &[(T, &'static str)]) -> Vec<(T, &'static str, String)> {
@@ -212,7 +219,7 @@ impl Export {
                 Stage::Failed(why) => {
                     title(ui, w().export_failed);
                     ui.add(egui::Label::new(RichText::new(why).color(colors().red)).wrap());
-                    ui.horizontal(|ui| {
+                    decisions(ui, |ui| {
                         if primary(ui, w().try_again).clicked() {
                             self.stage = Stage::Choosing;
                         } else if button(ui, w().close).clicked() {
@@ -319,7 +326,7 @@ impl Export {
     }
 
     fn decide(&mut self, ui: &mut Ui, project: &Project, edit: &Edit) {
-        ui.horizontal(|ui| {
+        decisions(ui, |ui| {
             if primary(ui, if self.format == Format::Gif { w().export_gif } else { w().export_mp4 }).clicked() {
                 self.start(project, edit);
             } else if button(ui, w().cancel).clicked() {
@@ -334,17 +341,18 @@ impl Export {
         title(ui, w().exporting);
         // Beside the line: on its orange, no colour is easy to read.
         ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_sized([40.0, 20.0], egui::Label::new(dim(numbers().percent(part))));
                 ui.add(egui::ProgressBar::new(part).desired_height(8.0).fill(colors().accent));
             });
         });
         let gone = r.since.elapsed().as_secs_f64();
-        ui.horizontal(|ui| {
+        let when = if part > 0.03 && gone > 2.0 { (w().ready_in)(&time_text(gone / f64::from(part) * f64::from(1.0 - part))) } else { w().starting.into() };
+        decisions(ui, |ui| {
             if button(ui, w().cancel).clicked() {
                 r.cancel.store(true, Relaxed);
             }
-            ui.label(dim(if part > 0.03 && gone > 2.0 { (w().ready_in)(&time_text(gone / f64::from(part) * f64::from(1.0 - part))) } else { w().starting.into() }));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(dim(when)).wrap()));
         });
     }
 
@@ -360,8 +368,7 @@ impl Export {
         });
         let size = std::fs::metadata(&path).map_or(String::new(), |m| format!(" ({})", size_text(m.len())));
         ui.add(egui::Label::new(dim(format!("{}{size}", path.display()))).wrap());
-        // Three buttons can need two lines in some languages.
-        ui.horizontal_wrapped(|ui| {
+        decisions(ui, |ui| {
             if primary(ui, if gif { w().open_gif } else { w().play_video }).clicked() {
                 let _ = crate::desktop::open(&path);
             }

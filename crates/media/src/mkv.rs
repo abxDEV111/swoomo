@@ -7,7 +7,7 @@
 use crate::{Codec, Packet};
 use anyhow::{Context, bail, ensure};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// Timestamps count in tenths of a millisecond.
@@ -31,6 +31,13 @@ const HEIGHT: u32 = 0xBA;
 const CLUSTER: u32 = 0x1F43_B675;
 const CLUSTER_TIME: u32 = 0xE7;
 const SIMPLE_BLOCK: u32 = 0xA3;
+// These only come from other programs.
+const BLOCK_GROUP: u32 = 0xA0;
+const BLOCK: u32 = 0xA1;
+const DISPLAY_WIDTH: u32 = 0x54B0;
+const DISPLAY_HEIGHT: u32 = 0x54BA;
+const INTERLACED: u32 = 0x9A;
+const COLOR: u32 = 0x55B0;
 
 fn id(out: &mut Vec<u8>, id: u32) {
     let b = id.to_be_bytes();
@@ -149,6 +156,13 @@ pub struct FrameAt {
     pub key: bool,
     at: u64,
     cluster: i64,
+}
+
+impl FrameAt {
+    /// R17. In a video of another program. Only FFmpeg knows where it lies.
+    pub fn elsewhere(t: i64, key: bool) -> Self {
+        Self { t, key, at: 0, cluster: 0 }
+    }
 }
 
 /// Reads files made by `MkvWriter`, including ones cut short by a crash.
@@ -320,6 +334,121 @@ impl MkvReader {
     }
 }
 
+/// What a file says about its pictures. Colours have the numbers of H.273, where 2
+/// means that nobody knows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Head {
+    pub width: u32,
+    pub height: u32,
+    /// How wide one pixel shows if it is 1.0 high.
+    pub pixel: f64,
+    pub interlaced: bool,
+    pub matrix: u64,
+    pub transfer: u64,
+    pub primaries: u64,
+}
+
+/// R17. Reads a Matroska file while another program is still writing it into a
+/// pipe. So it can never go back.
+pub struct MkvStream<R> {
+    from: BufReader<R>,
+    pub head: Head,
+    /// Nanoseconds in one step of its clock.
+    tick: i64,
+    cluster: i64,
+}
+
+impl<R: Read> MkvStream<R> {
+    /// Reads until the pictures begin.
+    pub fn open(from: R) -> anyhow::Result<Self> {
+        let mut this = Self {
+            from: BufReader::with_capacity(1 << 16, from),
+            head: Head { width: 0, height: 0, pixel: 1.0, interlaced: false, matrix: 2, transfer: 2, primaries: 2 },
+            tick: 1_000_000,
+            cluster: 0,
+        };
+        loop {
+            match this.header()?.context("no picture")? {
+                (EBML, len) => this.skip(len)?,
+                (SEGMENT, _) => {}
+                (INFO, len) => {
+                    let info = this.small(len)?;
+                    this.tick = find(&info, TIMESTAMP_SCALE).map_or(1_000_000, |v| number(Some(v)) as i64);
+                }
+                (TRACKS, len) => {
+                    let tracks = this.small(len)?;
+                    let video = find(&tracks, TRACK).and_then(|t| find(t, VIDEO)).context("no picture")?;
+                    let get = |name: u32| find(video, name).map(|v| number(Some(v)));
+                    let color = |name: u32| find(video, COLOR).and_then(|c| find(c, name)).map_or(2, |v| number(Some(v)));
+                    let (width, height) = (get(WIDTH).unwrap_or(0) as u32, get(HEIGHT).unwrap_or(0) as u32);
+                    let shape = |a: Option<u64>, b: Option<u64>| Some(a? as f64 / b.filter(|b| *b > 0)? as f64);
+                    let pixel = shape(get(DISPLAY_WIDTH), get(DISPLAY_HEIGHT)).map_or(1.0, |s| s * f64::from(height) / f64::from(width.max(1)));
+                    this.head = Head { width, height, pixel, interlaced: get(INTERLACED) == Some(1), matrix: color(0x55B1), transfer: color(0x55BA), primaries: color(0x55BB) };
+                    return Ok(this);
+                }
+                (_, len) => this.skip(len)?,
+            }
+        }
+    }
+
+    /// The time of the next picture and how many bytes it has. All of them must be
+    /// read before the next call. None at the end.
+    pub fn next_picture(&mut self) -> anyhow::Result<Option<(i64, usize)>> {
+        while let Some((name, len)) = self.header()? {
+            match name {
+                SEGMENT | CLUSTER | BLOCK_GROUP => {}
+                CLUSTER_TIME => self.cluster = number(Some(&self.small(len)?)) as i64,
+                SIMPLE_BLOCK | BLOCK => {
+                    ensure!(len > 4, "the picture is empty");
+                    let mut d = [0; 4];
+                    self.from.read_exact(&mut d)?;
+                    let t = self.cluster.checked_add(i16::from_be_bytes([d[1], d[2]]).into()).and_then(|t| t.checked_mul(self.tick));
+                    return Ok(Some((t.context("bad video file")?, usize::try_from(len - 4)?)));
+                }
+                _ => self.skip(len)?,
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn read(&mut self, out: &mut [u8]) -> std::io::Result<()> {
+        self.from.read_exact(out)
+    }
+
+    fn small(&mut self, len: u64) -> anyhow::Result<Vec<u8>> {
+        ensure!(len < 1 << 20, "bad video file");
+        let mut out = vec![0; len as usize];
+        self.from.read_exact(&mut out)?;
+        Ok(out)
+    }
+
+    fn skip(&mut self, len: u64) -> anyhow::Result<()> {
+        ensure!(std::io::copy(&mut self.from.by_ref().take(len), &mut std::io::sink())? == len, "the video file is cut short");
+        Ok(())
+    }
+
+    /// Name and size of what comes next. None at the end.
+    fn header(&mut self) -> anyhow::Result<Option<(u32, u64)>> {
+        let mut first = [0];
+        match self.from.read_exact(&mut first) {
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
+            r => r?,
+        }
+        let name = self.vint(first[0], false)?;
+        self.from.read_exact(&mut first)?;
+        Ok(Some((name as u32, self.vint(first[0], true)?)))
+    }
+
+    fn vint(&mut self, first: u8, value: bool) -> anyhow::Result<u64> {
+        let extra = first.leading_zeros() as usize;
+        ensure!(extra < 8, "bad video file");
+        let mut rest = [0; 7];
+        self.from.read_exact(&mut rest[..extra])?;
+        let start = if value { u64::from(first) & ((1 << (7 - extra)) - 1) } else { first.into() };
+        Ok(rest[..extra].iter().fold(start, |n, b| n << 8 | u64::from(*b)))
+    }
+}
+
 /// First child element called `name`.
 fn find(mut data: &[u8], name: u32) -> Option<&[u8]> {
     let vint = |data: &mut &[u8], value: bool| -> Option<u64> {
@@ -346,4 +475,88 @@ fn find(mut data: &[u8], name: u32) -> Option<&[u8]> {
 
 fn number(data: Option<&[u8]>) -> u64 {
     data.unwrap_or_default().iter().take(8).fold(0, |n, b| n << 8 | u64::from(*b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(name: u32, body: &[u8]) -> Vec<u8> {
+        let len = (body.len() as u32 | 0x1000_0000).to_be_bytes();
+        let name = name.to_be_bytes();
+        [&name[name.iter().take_while(|b| **b == 0).count()..], &len[..], body].concat()
+    }
+
+    /// Like `part`, but nobody knows yet how long it will be.
+    fn open_part(name: u32, body: &[u8]) -> Vec<u8> {
+        [&name.to_be_bytes()[..], &UNKNOWN, body].concat()
+    }
+
+    fn block(name: u32, at: i16, picture: &[u8]) -> Vec<u8> {
+        part(name, &[&[0x81][..], &at.to_be_bytes(), &[0], picture].concat())
+    }
+
+    fn stream() -> Vec<u8> {
+        let color = [part(0x55B1, &[9]), part(0x55BA, &[18]), part(0x55BB, &[9])].concat();
+        // 720 columns that show as 1024.
+        let sizes = [part(WIDTH, &[2, 208]), part(HEIGHT, &[2, 64]), part(DISPLAY_WIDTH, &[4, 0]), part(DISPLAY_HEIGHT, &[2, 64])].concat();
+        let video = [part(INTERLACED, &[1]), sizes, part(COLOR, &color)].concat();
+        let tracks = part(TRACKS, &part(TRACK, &[part(CODEC_ID, b"V_UNCOMPRESSED"), part(VIDEO, &video)].concat()));
+        let first = [part(CLUSTER_TIME, &[0]), block(SIMPLE_BLOCK, 0, b"one"), block(SIMPLE_BLOCK, 40, b"two!")].concat();
+        let second = [part(CLUSTER_TIME, &[39, 16]), part(BLOCK_GROUP, &block(BLOCK, -20, b"three")), block(SIMPLE_BLOCK, 25, b"4")].concat();
+        let info = part(INFO, &part(TIMESTAMP_SCALE, &[15, 66, 64]));
+        // Something that nobody here knows, between the others.
+        let strange = part(0xEC, &[7; 300]);
+        [part(EBML, b"what kind of file"), open_part(SEGMENT, &[strange.clone(), info, tracks, strange].concat()), open_part(CLUSTER, &first), part(CLUSTER, &second)].concat()
+    }
+
+    type Pictures = Vec<(i64, Vec<u8>)>;
+
+    fn read(from: &[u8]) -> anyhow::Result<(Head, Pictures)> {
+        let (mut s, mut all) = (MkvStream::open(from)?, vec![]);
+        while let Some((t, len)) = s.next_picture()? {
+            ensure!(len < 1000, "far too large");
+            let mut picture = vec![0; len];
+            s.read(&mut picture)?;
+            all.push((t / 1_000_000, picture));
+        }
+        Ok((s.head, all))
+    }
+
+    #[test]
+    fn r17_pictures_come_out_of_a_pipe() {
+        let all = stream();
+        let (head, pictures) = read(&all).unwrap();
+        assert_eq!((head.width, head.height, head.interlaced), (720, 576, true));
+        assert_eq!((head.matrix, head.transfer, head.primaries), (9, 18, 9));
+        assert!((head.pixel - 1024.0 / 720.0).abs() < 1e-9, "{}", head.pixel);
+        let wanted: Pictures = [(0, &b"one"[..]), (40, b"two!"), (9980, b"three"), (10025, b"4")].map(|(t, p)| (t, p.to_vec())).into();
+        assert_eq!(pictures, wanted);
+        let empty = [&all[..], &block(SIMPLE_BLOCK, 30, b"")].concat();
+        assert!(read(&empty).is_err_and(|e| e.to_string() == "the picture is empty"));
+    }
+
+    /// The other program can end at any moment, and what it says can be nonsense.
+    #[test]
+    fn r17_a_broken_pipe_is_an_error_and_no_crash() {
+        let all = stream();
+        let whole = read(&all).unwrap().1;
+        for n in 0..all.len() {
+            match read(&all[..n]) {
+                Ok((_, some)) => assert!(whole.starts_with(&some) && some.len() < whole.len(), "cut at {n}"),
+                Err(e) => assert!(!e.to_string().is_empty()),
+            }
+        }
+        let mut seed = 7u64;
+        for _ in 0..20_000 {
+            let mut bad = all.clone();
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                let at = (seed >> 33) as usize % bad.len();
+                bad[at] = (seed >> 24) as u8;
+            }
+            let _ = read(&bad);
+        }
+        assert!(read(b"").is_err_and(|e| e.to_string() == "no picture"));
+    }
 }

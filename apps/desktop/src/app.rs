@@ -11,6 +11,7 @@ use crate::recent::{self, Old};
 use crate::settings::{Settings, Source};
 use crate::settings_window::{Page, SettingsWindow};
 use crate::theme::{self, colors};
+use crate::videos::Search;
 use crate::wayland::Region;
 use crate::words::{self, bar as w, numbers, why};
 use eframe::egui::{self, Pos2, Rect, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
@@ -89,6 +90,7 @@ pub struct App {
     picker: Option<Picker>,
     pointing: Option<Pointing>,
     pub recent: Shared<Option<Vec<Old>>>,
+    pub search: Search,
     /// Deleting takes a second click.
     pub sure: bool,
     /// Size and place that the window was last given, in points.
@@ -387,6 +389,7 @@ impl App {
             picker: None,
             pointing: None,
             recent: Shared::default(),
+            search: Search::No,
             sure: false,
             sent: None,
             sent_at: Instant::now(),
@@ -420,6 +423,7 @@ impl App {
         match p {
             Panel::Source => self.windows_at = None,
             Panel::Countdown => {}
+            Panel::Videos => self.list_videos(ctx),
             Panel::Recent => self.recent = recent::load(ctx),
             Panel::Microphones => {
                 let (list, ctx) = (self.microphones.clone(), ctx.clone());
@@ -530,12 +534,14 @@ impl eframe::App for App {
         if is_small(&v.stage) {
             self.close();
         }
-        // Closing the window must not end a recording.
-        let busy = matches!(v.stage, Stage::Recording { .. } | Stage::Saving);
-        if ctx.input(|i| i.viewport().close_requested()) && busy {
+        // Closing the window must not end a recording, and a video that is just
+        // being opened has to tidy up first.
+        let (closes, opens) = (ctx.input(|i| i.viewport().close_requested()), matches!(v.stage, Stage::Importing(_)));
+        if closes && (opens || matches!(v.stage, Stage::Recording { .. } | Stage::Saving)) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            if opens { self.me.ask(Do::Quit) } else { ctx.send_viewport_cmd(ViewportCommand::Minimized(true)) }
         }
+        self.follow_search(ctx);
         self.pull(ctx, &v);
         // It keeps its form as long as it is in the hand.
         if self.pulled.is_none() {
@@ -769,10 +775,12 @@ impl App {
 
     fn small(&mut self, ui: &mut Ui, r: Rect, v: &View) -> Out {
         let how = self.how_to_stop(v.hidden);
+        let opening = if let Stage::Importing(part) = v.stage { (w().opening_video)(&numbers().percent(part)) } else { String::new() };
         let now = match v.stage {
             Stage::Countdown(left) => Now::Countdown(left, v.countdown as f32, &how),
             Stage::Recording { paused } => Now::Recording { seconds: v.seconds, paused, microphone: v.microphone, system: v.system, silent: self.silent().is_some(), camera: v.camera, sure: self.sure },
             Stage::Saving => Now::Saving,
+            Stage::Importing(_) => Now::Opening(&opening),
             _ => Now::Opening(if self.x11 { w().opening } else { w().may_ask }),
         };
         bar::small(ui, r, &now)
@@ -847,6 +855,10 @@ impl App {
             Press::Camera => self.change(|s| s.camera = !s.camera),
             Press::System => self.change(|s| s.system = !s.system),
             Press::Open(p) if self.panel == Some(p) => self.close(),
+            Press::Open(Panel::Videos) => {
+                self.close();
+                self.find_video(ctx);
+            }
             Press::Open(p) => {
                 self.close();
                 self.open(p, ctx);

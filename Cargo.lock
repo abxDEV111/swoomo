@@ -3200,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-cli"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "lexopt",
@@ -3240,7 +3240,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-desktop"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3266,6 +3266,7 @@ dependencies = [
  "tokio",
  "wayland-client",
  "winit",
+ "x11-dl",
  "x11rb 0.14.0",
  "zbus",
 ]
@@ -3299,7 +3300,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-input"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "input",
@@ -3313,6 +3314,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "openh264-sys2",
+ "rustix 1.1.7",
  "tempfile",
  "turbojpeg",
  "yuv",

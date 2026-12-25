@@ -56,10 +56,16 @@ pub struct Project {
     dir: PathBuf,
 }
 
+/// The whole path. FFmpeg takes a short one like "10:30.swoomo" for an address.
+fn whole(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
+}
+
 impl Project {
     /// Creates `<parent>/<name>.swoomo`, adding a number if the name is taken.
     pub fn create(parent: &Path, name: &str) -> anyhow::Result<Self> {
         fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+        let parent = whole(parent);
         for n in 1..10_000 {
             let file = if n == 1 { format!("{name}.{EXTENSION}") } else { format!("{name} {n}.{EXTENSION}") };
             let dir = parent.join(file);
@@ -80,7 +86,7 @@ impl Project {
         if !dir.join(RECORDING).is_file() {
             bail!("{} is not a Swoomo project", dir.display());
         }
-        Ok(Self { dir: dir.to_owned() })
+        Ok(Self { dir: whole(dir) })
     }
 
     pub fn dir(&self) -> &Path {
@@ -184,6 +190,19 @@ mod tests {
         let b = Project::create(t.path(), "Demo").unwrap();
         assert!(a.dir().ends_with("Demo.swoomo"));
         assert!(b.dir().ends_with("Demo 2.swoomo"));
+    }
+
+    #[test]
+    fn r17_a_project_knows_its_whole_path() {
+        let t = tempfile::tempdir().unwrap();
+        let up: PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
+        let short = up.join(t.path().strip_prefix("/").unwrap());
+        assert!(short.is_relative());
+        let p = Project::create(&short, "10:30").unwrap();
+        assert!(p.dir().is_absolute(), "{p:?}");
+        p.save(&sample()).unwrap();
+        let p = Project::open(&short.join("10:30.swoomo")).unwrap();
+        assert!(p.dir().is_absolute(), "{p:?}");
     }
 
     #[test]

@@ -2,13 +2,12 @@
 //! recording, or a look that someone has sent.
 
 use crate::desktop;
-use crate::engine::lock;
 use crate::icons::Icon;
-use crate::settings_window::{Folders, waiting};
+use crate::settings_window::{Clicked, Folders};
 use crate::shelf::Shelf;
-use crate::theme::{button, colors, dim, entry, medium, sheet, small_button, title};
+use crate::theme::{button, sheet, title};
 use crate::words::{editor as w, why};
-use eframe::egui::{self, Label, RichText, ScrollArea};
+use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -131,53 +130,23 @@ impl Own {
                 }
             }
             Stage::Here(here) => {
-                let (mut go, mut file) = (None, None);
-                let close = egui::Modal::new(egui::Id::unique("own picture")).frame(sheet(ctx)).show(ctx, |ui| list(ui, what, here, &mut go, &mut file));
-                if let Some(f) = file {
-                    self.0 = Some(ask(what, movie, ctx, Some(f)));
-                } else if let Some(to) = go {
-                    self.0 = Some((what, Stage::Here(Folders::new(to, what.kinds(), ctx))));
-                } else if close.inner || close.should_close() {
-                    self.0 = None;
+                let mut found = None;
+                let close = egui::Modal::new(egui::Id::unique("own picture")).frame(sheet(ctx)).show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    title(ui, what.texts()[0]);
+                    let high = (ui.ctx().content_rect().height() - 260.0).clamp(120.0, 340.0);
+                    let (i, nothing) = if what == Purpose::Look { (Icon::Palette, w().no_looks_there) } else { (Icon::Picture, w().nothing_there) };
+                    found = here.files(ui, i, nothing, high);
+                    button(ui, w().cancel).clicked()
+                });
+                match found {
+                    Some(Clicked::File(f)) => self.0 = Some(ask(what, movie, ctx, Some(f))),
+                    Some(Clicked::Folder(to)) => self.0 = Some((what, Stage::Here(Folders::new(to, what.kinds(), ctx)))),
+                    None if close.inner || close.should_close() => self.0 = None,
+                    None => {}
                 }
             }
         }
         None
     }
-}
-
-/// For desktops without a window for files. True if it can close.
-fn list(ui: &mut egui::Ui, what: Purpose, here: &Folders, go: &mut Option<PathBuf>, file: &mut Option<PathBuf>) -> bool {
-    ui.set_width(380.0);
-    title(ui, what.texts()[0]);
-    let up = here.at.parent().map(Path::to_owned);
-    ui.horizontal(|ui| {
-        ui.add_enabled_ui(up.is_some(), |ui| {
-            if small_button(ui, Icon::Back, w().folder_up, 32.0, 18.0).clicked() {
-                *go = up;
-            }
-        });
-        ui.add(Label::new(RichText::new(here.at.display().to_string()).font(medium(12.5))).truncate());
-    });
-    let high = (ui.ctx().content_rect().height() - 260.0).clamp(120.0, 340.0);
-    ScrollArea::vertical().max_height(high).min_scrolled_height(high).auto_shrink([false, true]).show(ui, |ui| match &*lock(&here.inside) {
-        None => waiting(ui, w().looking),
-        Some((folders, files)) => {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            for name in folders {
-                if entry(ui, Icon::Folder, name, colors().text).clicked() {
-                    *go = Some(here.at.join(name));
-                }
-            }
-            for name in files {
-                if entry(ui, if what == Purpose::Look { Icon::Palette } else { Icon::Picture }, name, colors().text).clicked() {
-                    *file = Some(here.at.join(name));
-                }
-            }
-            if files.is_empty() {
-                ui.label(dim(if what == Purpose::Look { w().no_looks_there } else { w().nothing_there }));
-            }
-        }
-    });
-    button(ui, w().cancel).clicked()
 }

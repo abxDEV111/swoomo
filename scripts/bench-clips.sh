@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 tmp=$1
 font=$(fc-match -f '%{file}' monospace)
 f() { ffmpeg -hide_banner -loglevel error -nostdin "$@"; }
-text="drawtext=fontfile=$font:textfile=plan.md:expansion=none:fontsize=17:fontcolor=0xd0d4dc:x=24"
+text="drawtext=fontfile=$font:textfile=docs/decisions.md:expansion=none:fontsize=17:fontcolor=0xd0d4dc:x=24"
 raw=(-frames:v 60 -pix_fmt bgr0 -f rawvideo)
 f -f lavfi -i "color=0x1e1e24:s=1920x1080:r=60" -f lavfi -i "color=white:s=11x20:r=60" \
   -filter_complex "[0]$text:y=-300[a];[a][1]overlay=x=100+n*12:y=500" "${raw[@]}" "$tmp/typing" & a=$!

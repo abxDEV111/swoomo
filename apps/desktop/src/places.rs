@@ -20,6 +20,8 @@
 //! `over`: it lies on another text. A fourth file, with `.texts`, has every text
 //! that is there, to find the ones that stay English.
 //!
+//! U1. A fifth one, with `.focus`, has the name of what has the focus.
+//!
 //! The bar can open the editor, so its files have `.bar` before that.
 
 use eframe::egui::accesskit::{NodeId, Role};
@@ -46,7 +48,7 @@ struct Places {
     /// What a dialog or a menu covers in it, also if it is only a corner.
     covered: HashSet<NodeId>,
     /// What the files have now.
-    last: [String; 4],
+    last: [String; 5],
 }
 
 /// U5. A text as it was drawn.
@@ -223,6 +225,8 @@ impl Plugin for Places {
             save(&with(&self.file, ".cut"), cut, &mut self.last[2]);
             save(&with(&self.file, ".texts"), texts, &mut self.last[3]);
             save(&with(&self.file, ".screen"), all, &mut self.last[1]);
+            let focus = tree.nodes.iter().find(|n| n.0 == tree.focus).and_then(|n| n.1.label().or(n.1.value())).unwrap_or_default();
+            save(&with(&self.file, ".focus"), format!("{focus}\n"), &mut self.last[4]);
             save(&self.file, own, &mut self.last[0]);
         }
     }

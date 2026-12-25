@@ -118,7 +118,7 @@ fn work(movie: &Movie, copy: bool, s: &State, ctx: &egui::Context) {
         ctx.request_repaint();
     }
     if copy {
-        small.make(|| s.near.load(Relaxed), go_on);
+        small.make(movie, || s.near.load(Relaxed), go_on);
         s.making.store(false, Relaxed);
         ctx.request_repaint();
     }

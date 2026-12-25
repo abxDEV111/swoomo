@@ -362,7 +362,7 @@ Step 1 of 4: changing, adding, moving and deleting zooms (Z2, Z3, Z4). The owner
 
 ## Phase 3: the new order and the small copy
 
-On 23 December 2026 the owner put new things before the remaining steps of part 3: `plan.md` has the ten steps, and `docs/design/` the look they approved.
+On 23 December 2026 the owner put new things before the remaining steps of part 3: ten steps, with the look they approved in `docs/design/`.
 
 **Jumping to a far moment is slow because a recording has a whole picture only every 2 seconds.** Everything in between must be decoded first. The owner suggested a small copy, as Blender makes them, so I measured different ones. Two 1080p recordings of the owner, 28.8 s with 900 pictures and 29.8 s with 619; only numbers were looked at. One thread, H.264 by OpenH264.
 
@@ -735,6 +735,89 @@ The owner asked for them on 25 December 2026, after trying 0.15.0: where the bar
 - **“Show everything” is the usual choice.** Videos with another shape that were changed before keep filling it: the file says so when it is read (schema 13).
 - **A list in a dialog could open behind it.** `egui` brings to the front whatever was pressed, which is the dialog, and also a list that opens. If a click is so short that it begins and ends in one picture, as a tap on a touchpad can, both want to the front, and the older order stays. The test found it in the new export window, and the languages in the settings had it since 0.13.0. Every list in a dialog says now that it belongs to it (`theme::list_of`).
 - **The list of what works on this desktop is only on the page for the first start.** Together with it, the two lines about the bar left the page Recording, because the owner asked for all text under that title to go.
+- **Checks of 0.16.0** (25 December 2026): `scripts/check.sh x11`: 312 tests passed. `scripts/test-bar.sh`: 251 checks. `scripts/test-editor.sh`: 924 checks. `scripts/test-languages.py`: 66 to 70 states of the editor and 23 of the bar in six languages, and nothing is cut off. `scripts/editor-sync.sh x11`: the editor adds at most 21 ms between sound and picture (limit 40). Two faults came out after the commit. Their repairs are in 0.17.0, and with them all checks pass:
+  - **On CentOS 7 the editor did not open: 0 of 15 times, and 15 of 15 after the repair.** `winit` tells the window manager that a window wants to be large, or that it does not, in the moment before OpenGL gets its surface. Old versions of libX11 can end the program when an event arrives together with an answer there (`xcb_xlib_threads_sequence_lost`). So on X11 nobody asks `winit` for that any more, and `desktop::start_large` writes the wish through the window's own connection. The other three old systems never had it.
+  - **An open list closed when the language changed,** because it was found by its translated name. Only the test does that. It is found by its place in the window now.
+
+## Phase 3, step 11 of 11: local videos
+
+A button in the bar opens a video of this computer in the editor, instead of recording one (R17). As the owner wanted it: at once, and without any zooms.
+
+**Decision (25 December 2026): the video goes into the project as it is, and FFmpeg reads it.** The other way was to convert it into our own format first. Then one would wait for as long as an export takes, and it would look a little worse.
+
+- **On the same disk, the video is there only once.** The project gets a second name for the same file (a hard link). That takes no time and no room, and the project still works if someone deletes the original. From another disk, such as a USB stick, it is copied, with a bar that shows how far it is.
+- **Only two things have to be made:** a list of all pictures with their times, and the sound as a WAV file. Short videos open in 0.05 to 0.5 s, and a film of 20 minutes with 1.5 GB in 1.4 to 1.8 s.
+- **FFmpeg runs as a program of its own,** as for exports, and sends finished pictures through a pipe. A damaged file can end that program, but never Swoomo.
+- **Our FFmpeg can read much more now**: H.264, HEVC, VP8, VP9, AV1 (with dav1d 1.5.5, BSD), MPEG-2 and -4, ProRes, DNxHD, Motion JPEG and older ones, and the usual sounds. It still needs only glibc 2.17. It has 14.5 MB instead of 9.2, and the packages grow by about 1.6 MB.
+- **What differs in such a project:** no pointer, no clicks, and so neither automatic zooms nor the groups “Cursor” and “Clicks”. A zoom made by hand stays at its spot, because there is no mouse to follow. The sound stays as it is, but can be cleaned. The background is the usual one, or that of the last video.
+
+**Every kind of video has its own trap.** 37 made-up ones have their number in each picture and a beep each second, so a wrong picture or a late sound shows. Among them are B-frames, 1000 pictures between two whole ones, 29.97 pictures a second, pictures at any time, videos that were cut or turned without a new encoding, a sound that begins later, files that broke off, and GNOME’s own WebM files, which have no length. All of them show the right picture at every jump and while they play, and the beeps come at the same moment as from the system’s own FFmpeg.
+
+- **Old television material** has two half pictures in each. FFmpeg puts them together (`bwdif`), so that moving things have no stripes.
+- **Colours.** What the file says counts. If it says nothing, small videos have the colours of old television, and large ones ours. The test allows 4 of 255.
+- **HDR, as new iPhones film it, needed code of our own** (`crates/media/src/hdr.rs`). FFmpeg’s own conversion needs 1.5 s of all cores for every start, and each jump is a start. White paper also became a light gray (0.67). A table with 65 points each way now does it: dark and middle tones stay, bright ones move closer together, and white paper gets 0.85.
+- **A second sound.** New phones store one that only their own programs understand. The first one that can be read counts. If there is none, the bar says so before the editor opens.
+- **What cannot be opened says why:** no pictures, not a video or damaged, or a kind that Swoomo cannot read. Then nothing of it stays on the disk. After a crash in the middle, the next one that is opened removes the rest.
+
+Speed on the owner’s laptop, on mains, median of 40 jumps. “Playing” counts pictures of a video with 60 a second:
+
+| | Playing | Jump | Making the small copy, for a minute | Jump with it |
+| --- | --- | --- | --- | --- |
+| H.264, 1080p, 30 a second, 19 Mbit/s | 167 | 0.32 s | | |
+| H.264, 1080p, 60 a second, whole picture every 4 s | 109 | 0.42 s | 34 s | 3.4 ms |
+| HEVC, 1080p, 30 a second | 174 | 0.24 s | 21 s | 3.5 ms |
+| HEVC with HDR, 1080p, 30 a second | 95 | 0.35 s | | |
+| H.264, 4K, 30 a second, 60 Mbit/s | 65 | 0.63 s | 42 s | 3.5 ms |
+
+- **A jump is slow because FFmpeg starts anew each time.** The small copy (E21) hides that. With it, 97 to 100 of 100 jumps show the right picture within 20 ms (E6), and the sharp one follows. Making it takes less work than for our own recordings (36 to 151 s for a minute).
+- **When a new start is quicker than reading on** was measured too: it takes 80 ms, and as long as reading 10 pictures. Pictures before the right one are only decoded then, which costs about a third (0.18 to 0.43). A jump of 6 s in a video that has only one whole picture takes 0.7 to 1.0 s since then, and not 1.1 to 1.7 s.
+- **Whoever pulls the white line before the small copy is ready** gets pictures on the way. A start may bring its first picture before the next one ends it (`PATIENCE`). In a test with a small video, 12 different pictures show within half a second. Before, 6 took 9 s.
+- **FFmpeg uses all threads.** With half of them, jumps are up to 22% quicker, but 4K plays 10% slower, and that just about plays.
+- **After a cut, the small copy shows until FFmpeg has begun anew**, which takes 0.2 to 0.4 s. At first, the player believed the start to be only two pictures away. So it waited for it, and showed the picture from before the cut once more.
+- **Where more than 75 pictures a second pass, the copy plays alone** (`MOST`), such as at double speed with 60 pictures a second. FFmpeg could not bring them: it fell up to 141 pictures behind, used all cores for pictures that nobody saw, and the preview showed only 30 to 47 a second. The same happens if a film has not caught up after a second (`CATCH_UP`). After a cut, it needs 0.75 to 0.84 s for that on battery, where this laptop is slowest.
+- **Without a graphics card, a film always plays from the copy** (`Player::set_card`). There, the processor has to draw the pictures too, and FFmpeg took it away from that. On battery, FFmpeg read about 100 pictures a second, the film has 60, and each picture that showed was 15 further on. So it never caught up. For the first second only 9 pictures showed, up to 153 ms late. The preview is 960 points wide at most there, and so is the copy, so nothing gets less sharp. Now 19 to 20 pictures show from the start, as for our own recordings. A lower priority for FFmpeg changed nothing.
+- **A film is as exact as our own recordings** (sound against picture, limit 40 ms). On the desktop without a graphics card, `FILM=1 scripts/editor-sync.sh x11` gives −39.6 to 15.0 ms and −37.5 to 19.2 ms, and our own recording −35.4 to 13.7 ms, both on battery. On mains, six runs with the film gave between −34.0 and 33.9 ms with 30 to 33 pictures a second, our own recording −1.8 to 15.7, and title cards −19.3 to 6.1. In half of the film runs the script found five flashes and not six. Nothing was lost: its last cut is at 15.6 s, and that is just where a flash begins, or begins a moment later. On GNOME’s desktop inside another one, films seemed up to 80 ms late. So both were measured there in turns, from the same recording and in the same box: the flash came 97 ms after the beep on average for our own recording (60 to 129), 88 ms for the film (43 to 153), and 85 ms for our own while a second FFmpeg worked just as hard. The player’s own log agrees: 618 of 621 moments had their exact picture, also right after cuts. So the rest belongs to that desktop, as was already seen in part 1.
+- **The first half second was late on slow computers,** in every video, by 49 to 66 ms. The editor asks for each picture a little sooner, by as long as pictures take. It learned that too slowly. Now it measures the whole way of each picture, and the first ones count more (`Ahead` in `preview.rs`).
+- **4K with HDR does not play at full speed on this laptop.** FFmpeg alone needs 1.9 s for 60 pictures there, which would play for 2 s. While it plays, the small copy shows instead.
+
+Together with it came two wishes of the same day: the buttons of the export window are at its right side (X1), and the About page no longer lists the libraries inside (U7). Their licences are in every package as before.
+
+**Without a mouse (U1).** The last check of Phase 3 that nobody had made was “All editing can be done with the keyboard”. Everything that is pulled with the mouse was missing: ends in the timeline, markers, title cards, the crop, and the frames in the picture.
+
+- **Tab reaches each of them, and the arrow keys move it** by 8 points, with Alt by 1 and without jumping to what is near. They all go through one function (`theme::pulled`), so nothing had to be built twice, and new ones have it too.
+- **The arrow keys still move the white line when nothing of that has the focus.** ↑ and ↓ do so also from the timeline, where nothing goes up or down.
+- **One press is one step for undo, and so is a key that is held.**
+- **Two faults came out:** a menu stayed open after Enter, because `egui` closes it only for the mouse. And in the crop, Enter always meant “Done”, also on Cancel, and on the button that had just opened it. Choosing an area of the screen had the second one too.
+- **Only drawing with the pen needs a mouse.** Lines, arrows and boxes do not.
+
+- **Tests.** `crates/export/tests/import.rs` makes its videos itself. Five with formats that our FFmpeg cannot write lie in `crates/export/tests/videos`, together 0.1 MB. `scripts/test-editor.sh x11-film gnome-film` edits a film and exports it, `scripts/test-bar.sh` opens some in every way, and `scripts/old-systems.sh` opens those five on the four old systems.
+- **Found with them, and corrected:** a project whose name begins like 10:30 could not be exported with a short path, because FFmpeg took the name for an address. That was so for recordings too. A project now always knows its whole path. And in a film, Shift+Z spoke of a button that is only there for recordings.
+- **The speed of exports has not changed.** That was open since 0.15.0. Now 0.14.0 and 0.17.0 were measured in turns, on the same recordings, and each time after the laptop had cooled down: 81 and 81 pictures a second against 80 and 82 for typing, 69 and 63 against 64 and 64 for scrolling. What is slower than on the first day is the laptop.
+- **`scripts/editor-sync.sh` has a home of its own now.** Until then it left its small copies in the owner’s cache. They were all removed again, and nothing of the owner’s was touched.
+- **Checks of 0.17.0** (25 December 2026), all on invisible desktops:
+  - `scripts/check.sh x11`: licences, lints and build pass, 340 tests pass, and none fail. The six that `cargo test` leaves out need a screen or speakers; they pass on the invisible X11 desktops.
+  - `scripts/test-editor.sh`: 1018 checks in 36 parts. One failed at first, “it plays on meanwhile”. The fault was in the test: the made-up speaker of the box works in blocks of two seconds when nobody plays, so playing began 0.4 to 2.3 s after the key, and always after 0.3 s with a speaker that was kept awake. The test now waits for the start. Both `design` parts then passed twice.
+  - `scripts/test-bar.sh`: 266 checks on X11, GNOME and Wayland.
+  - `scripts/test-languages.py`: in six languages: the editor with 74 to 78 states in five sizes and colours, and the bar with 27 states in three. Nothing is cut off, too wide or still English.
+  - `scripts/package.sh`: .deb 23 MB, AppImage 30 MB, source 77 MB, glibc 2.17. `scripts/old-systems.sh` passes on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10, and opens five videos of other programs on each.
+  - Not tried: the real screen, speakers and camera with this version, and Wayland outside a box.
+
+## The checks of Phase 3
+
+The plan had eight. All pass on 25 December 2026:
+
+| Check | Result |
+| --- | --- |
+| Every edit can be undone and redone | **Pass**: 1,000 random changes undone and redone, each state equal (`e14_a_thousand_changes_can_be_undone_and_redone`). `scripts/test-editor.sh` undoes each kind of change in the window too |
+| Cuts and speed leave zooms at their moment | **Pass**: zooms are saved in the time of the recording. 1,500 random changes with cuts and speeds from 0.5 to 4 leave all other zooms where they were (`z3_a_zoom_ends_up_exactly_where_it_was_pulled`), and so do title cards and deleting several things |
+| 30 minutes on the timeline | **Pass**: a recording of 30 minutes with 60 cuts and 131 automatic zooms plays with 55 to 60 pictures a second in all 18 measured seconds after the first two, while someone zooms and scrolls the timeline all the time. The first two seconds after opening had 17 and 27. Longest wait after them: 50 ms. Measured with 0.17.0 on GNOME’s window manager with the graphics card |
+| Another shape keeps the mouse in view | **Pass**: in at least 99 of 100 moments, in five shapes from 9:16 to 3:1 (`l3_every_shape_shows_where_the_mouse_is`) |
+| All editing with the keyboard | **Pass**: `scripts/test-editor.sh x11-keyboard gnome-keyboard`, 23 checks on each desktop, with no mouse at all |
+| Lips and voice | **Pass**: −16.1 to 17.2 ms with the real camera (limit 40), measured in part 2. For cameras that are later, there is a slider |
+| A mask never shows what it covers | **Pass**: `e9_a_secret_under_a_mask_never_shows` looks for it in every picture, on the card and the processor, zoomed, cropped, cut and at other speeds, and after jumps in the editor |
+| Nothing is cut off at 1024×600 | **Pass**: `scripts/test-languages.py`, in six languages, dark and light |
+
+Other desktops (KDE, Sway, Hyprland, Xfce), other graphics cards and the beta were a part of Phase 3 once. The owner’s new plan of 25 December 2026 gives them a phase of their own.
 
 ## Phase 0 checks
 
@@ -791,7 +874,7 @@ How the last two runs were scored with `spikes/compare.py`:
 | --- | --- | --- |
 | GNOME 42 Wayland | Portal Metadata mode | **Works** (22 December 2026) |
 | GNOME 42 X11 | XFixes | **Works** (22 December 2026) |
-| KDE, Sway, Hyprland, Xfce, COSMIC | See `plan.md` | Untested |
+| KDE, Sway, Hyprland, Xfce, COSMIC | See [`how-it-works.md`](how-it-works.md#what-linux-does-not-allow-and-what-swoomo-does-instead) | Untested |
 
 ## Interface: native `egui` instead of Tauri
 
@@ -830,7 +913,7 @@ One binary, built for glibc 2.17, tested with `spikes/native-ui/old-distros.sh`.
 
 The test program is in commit `bd2fbeb`, under `spikes/preview`.
 
-Chosen at the time: route 1 of `plan.md`, raw frames to a WebGL canvas, sent as NV12 (4:2:0 YUV) through Tauri's binary IPC with three requests in flight.
+Chosen at the time: route 1 of the first plan, raw frames to a WebGL canvas, sent as NV12 (4:2:0 YUV) through Tauri's binary IPC with three requests in flight.
 
 Command: `preview ipc 60 yuv`. Frames are 1280×720, rendered by wgpu 31 on Vulkan.
 
@@ -865,4 +948,4 @@ Command: `preview ipc 60 yuv`. Frames are 1280×720, rendered by wgpu 31 on Vulk
 ## Open before Phase 1
 
 - Test 60 fps capture on a newer GNOME on Wayland, for example from a live USB. So far only the source code suggests it is better.
-- KDE, Sway or Hyprland, Xfce, and NVIDIA or Intel graphics are untested. They must pass before the public beta (Phase 3).
+- KDE, Sway or Hyprland, Xfce, and NVIDIA or Intel graphics are untested. They must pass before the public beta (Phase 3). (Changed by the owner on 25 December 2026: before 1.0.0. The beta says openly what is untested.)

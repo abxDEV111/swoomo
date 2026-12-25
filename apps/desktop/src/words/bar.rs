@@ -31,6 +31,7 @@ words! { Bar {
     seconds(n: u32): format!("{n}s"),
     /// The same with more room.
     seconds_long(n: u32): format!("{n} s"),
+    open_video: "Open a video",
     recent: "Recent recordings",
     settings: "Settings",
     record: "Record",
@@ -43,6 +44,7 @@ words! { Bar {
     saving: "Saving…",
     opening: "Opening the screen and sound…",
     may_ask: "Your desktop may ask what to share.",
+    opening_video(percent: &str): format!("Opening the video… {percent}"),
     press_stop: "Press Stop when you are done.",
     hides_keys(keys: &str): format!("This bar hides. Stop with {keys}."),
     hides: "This bar hides. To stop, open Swoomo.",
@@ -66,6 +68,10 @@ words! { Bar {
     no_camera_found: "No camera was found. Plug one in, then open this list again.",
     no_camera: "No camera",
     countdown_about: "Time to get ready before recording starts.",
+    // On the button of the desktop’s window for files, and the kind of files there.
+    open_it: "Open",
+    videos: "Videos",
+    no_videos: "There are no videos here.",
     open_folder: "Open folder",
     no_recordings: "Your recordings will show up here.",
     edit: "Edit",

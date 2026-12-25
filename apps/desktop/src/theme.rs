@@ -269,6 +269,15 @@ pub fn named(r: &Response, text: &str, on: Option<bool>) {
 /// taken. The mouse keeps hold of the same spot on it. None until the mouse
 /// has really moved, because a press alone must not change anything.
 pub fn pulled(r: &Response, at: Pos2) -> Option<Pos2> {
+    by_keys(r, false).map(|by| at + by).or_else(|| by_mouse(r, at))
+}
+
+/// The same for something that only goes to the left and right.
+pub fn pulled_along(r: &Response, x: f32) -> Option<f32> {
+    by_keys(r, true).map(|by| x + by.x).or_else(|| by_mouse(r, pos2(x, 0.0)).map(|p| p.x))
+}
+
+fn by_mouse(r: &Response, at: Pos2) -> Option<Pos2> {
     let (now, from) = r.ctx.input(|i| (i.pointer.interact_pos(), i.pointer.press_origin()));
     let now = now?;
     let id = r.id.with("hold");
@@ -284,6 +293,73 @@ pub fn pulled(r: &Response, at: Pos2) -> Option<Pos2> {
     }
     r.ctx.data_mut(|d| d.insert_temp(id, (from, hold, true)));
     Some(now - hold)
+}
+
+/// How far an arrow key moves something, and how far with Alt.
+const STEP: f32 = 8.0;
+const FINE: f32 = 1.0;
+
+/// Where an arrow key goes. With Ctrl or Shift, it means something else.
+fn arrow(e: &egui::Event) -> Option<Vec2> {
+    let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return None };
+    let way = match key {
+        egui::Key::ArrowLeft => vec2(-1.0, 0.0),
+        egui::Key::ArrowRight => vec2(1.0, 0.0),
+        egui::Key::ArrowUp => vec2(0.0, -1.0),
+        egui::Key::ArrowDown => vec2(0.0, 1.0),
+        _ => return None,
+    };
+    (!modifiers.ctrl && !modifiers.command && !modifiers.shift).then(|| way * if modifiers.alt { FINE } else { STEP })
+}
+
+/// U1. Whatever can be pulled also goes with the arrow keys, once Tab has reached
+/// it. Says how far now. `flat` is for what only goes to the left and right.
+pub fn by_keys(r: &Response, flat: bool) -> Option<Vec2> {
+    if !r.has_focus() || !r.sense.senses_drag() {
+        return None;
+    }
+    // Without this, egui would go on to another control.
+    let all = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+    r.ctx.memory_mut(|m| m.set_focus_lock_filter(r.id, all));
+    r.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("steered"), (r.id, flat)));
+    // Above what it is a part of, and below all dialogs.
+    let p = r.ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("steered")));
+    p.rect_stroke(r.interact_rect.expand(1.0), 4.0, Stroke::new(2.0, colors().ink), StrokeKind::Outside);
+    let mut by = Vec2::ZERO;
+    // Each press counts once, also if egui draws this picture twice.
+    r.ctx.input_mut(|i| i.events.retain(|e| match arrow(e) {
+        Some(way) if !flat || way.y == 0.0 => {
+            by += way;
+            false
+        }
+        _ => true,
+    }));
+    (by != Vec2::ZERO).then_some(by)
+}
+
+/// Whether someone has just taken it, with the mouse or with a key.
+pub fn taken(r: &Response) -> bool {
+    r.drag_started() || r.has_focus() && r.ctx.input(|i| i.events.iter().any(|e| arrow(e).is_some()))
+}
+
+/// Whether what is pulled may jump to something near. Alt switches it off. With
+/// keys, nothing would get away from there again.
+pub fn snaps(ctx: &egui::Context) -> bool {
+    ctx.input(|i| !i.modifiers.alt && !i.events.iter().any(|e| arrow(e).is_some()))
+}
+
+/// What the arrow keys move, and whether only to the left and right.
+pub fn steered(ctx: &egui::Context) -> Option<(egui::Id, bool)> {
+    let last: Option<(egui::Id, bool)> = ctx.data(|d| d.get_temp(egui::Id::unique("steered")));
+    last.filter(|l| ctx.memory(|m| m.focused()) == Some(l.0))
+}
+
+/// The same while such a key is down. All that it moves until then is one step
+/// for undo.
+pub fn steers(ctx: &egui::Context) -> Option<egui::Id> {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    let down = ctx.input(|i| [ArrowLeft, ArrowRight, ArrowUp, ArrowDown].into_iter().any(|k| i.key_down(k)));
+    steered(ctx).filter(|_| down).map(|s| s.0)
 }
 
 /// Whether Ctrl or Shift belong to a click. On a busy computer, the click and
@@ -421,7 +497,17 @@ pub fn entry(ui: &mut Ui, i: Icon, text: &str, color: Color32) -> Response {
     icon(ui.painter(), i, rect.left_center() + vec2(18.0, 0.0), 17.0, color);
     ui.painter().galley(rect.left_center() + vec2(36.0, -g.size().y / 2.0), g, color);
     named(&r, text, None);
+    done_with(ui, &r);
     r
+}
+
+/// U1. A list closes once something is chosen, also if that was done with Enter.
+/// By itself, egui only does it for the mouse.
+fn done_with(ui: &Ui, r: &Response) {
+    let list = |s: &egui::UiStack| matches!(s.kind(), Some(egui::UiKind::Menu | egui::UiKind::Popup));
+    if r.clicked() && ui.stack().iter().any(list) {
+        ui.close();
+    }
 }
 
 pub fn dim(text: impl Into<String>) -> RichText {
@@ -447,12 +533,13 @@ pub fn divider(ui: &mut Ui) {
 /// the list. Each choice has a name, and maybe something about it.
 pub fn dropdown<T: PartialEq + Copy>(ui: &mut Ui, name: &str, wide: f32, now: &mut T, all: &[(T, &str, String)]) {
     let c = colors();
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    let (row, line) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     let field = row.with_min_x(row.right() - wide);
     let g = cut_off(ui, name, FontId::proportional(12.5), c.text, field.left() - row.left() - 8.0);
     ui.painter().galley(row.left_center() - vec2(0.0, g.size().y / 2.0), g, c.text);
 
-    let r = ui.interact(field, ui.scope_id().with(name), Sense::click());
+    // Not by its name: that is another one in every language.
+    let r = ui.interact(field, line.id.with("list"), Sense::click());
     let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&r));
     let edge = if open { c.accent } else if r.hovered() { c.dim } else { c.line };
     ui.painter().rect(field, 9.0, if r.hovered() || open { c.hover } else { c.field }, Stroke::new(1.0, edge), StrokeKind::Inside);
@@ -507,6 +594,7 @@ pub fn choice_about(ui: &mut Ui, text: &str, said: &str, on: bool) -> Response {
     }
     named(&r, &if said.is_empty() { text.into() } else { format!("{text}, {said}") }, Some(on));
     focus_ring(ui, &r, 7);
+    done_with(ui, &r);
     r
 }
 
@@ -865,6 +953,43 @@ mod tests {
         show(vec![to(200.0, 150.0)]);
         show(vec![button(200.0, 150.0, true)]);
         assert_eq!(show(vec![button(200.0, 150.0, false)]), pos2(200.0, 150.0));
+    }
+
+    /// U1. Tab goes to it, and then the arrow keys move it.
+    #[test]
+    fn u1_arrow_keys_move_what_has_the_focus() {
+        let ctx = egui::Context::default();
+        let mut at = [pos2(50.0, 50.0), pos2(150.0, 50.0)];
+        let mut show = |key: egui::Key, modifiers: egui::Modifiers| {
+            // Pressed and let go, and one more picture, as egui moves the focus then.
+            for events in [vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }], vec![egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }], vec![]] {
+                let events = [vec![egui::Event::ModifiersChanged(modifiers)], events].concat();
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let thing = |ui: &Ui, n: usize, at: Pos2| ui.interact(Rect::from_center_size(at, Vec2::splat(20.0)), egui::Id::unique(("thing", n)), Sense::drag());
+                    let (free, flat) = (thing(ui, 0, at[0]), thing(ui, 1, at[1]));
+                    if let Some(p) = pulled(&free, at[0]) {
+                        at[0] = p;
+                    }
+                    if let Some(x) = pulled_along(&flat, at[1].x) {
+                        at[1].x = x;
+                    }
+                });
+                out.textures_delta.clear();
+            }
+            (at, steered(&ctx).map(|s| s.1))
+        };
+        use egui::{Key, Modifiers};
+        let no = Modifiers::NONE;
+        assert_eq!(show(Key::ArrowRight, no), ([pos2(50.0, 50.0), pos2(150.0, 50.0)], None), "nothing has the focus");
+        assert_eq!(show(Key::Tab, no).1, Some(false));
+        assert_eq!(show(Key::ArrowRight, no).0[0], pos2(58.0, 50.0));
+        assert_eq!(show(Key::ArrowUp, no).0[0], pos2(58.0, 42.0));
+        assert_eq!(show(Key::ArrowLeft, Modifiers::ALT).0[0], pos2(57.0, 42.0));
+        assert_eq!(show(Key::ArrowDown, Modifiers::SHIFT).0, [pos2(57.0, 42.0), pos2(150.0, 50.0)], "that key is for something else");
+        assert_eq!(show(Key::Tab, no).1, Some(true));
+        show(Key::ArrowDown, no);
+        assert_eq!(show(Key::ArrowLeft, no), ([pos2(57.0, 42.0), pos2(142.0, 50.0)], Some(true)));
     }
 
     #[test]

@@ -141,8 +141,9 @@ pub fn arrives(place: &Range<i64>, cuts: &Cuts) -> i64 {
     cuts.wait(run.start + LEAD.min((run.end - run.start) / 2))
 }
 
-/// The settings of one zoom. `closer` is that of `Zooms`.
-pub fn settings(ui: &mut Ui, z: &mut ZoomPart, closer: f32) {
+/// The settings of one zoom. `closer` is that of `Zooms`. Without a pointer to
+/// follow, it always stays at a spot.
+pub fn settings(ui: &mut Ui, z: &mut ZoomPart, closer: f32, pointer: bool) {
     let before = *z;
     let [least, now, most] = [*ZoomPart::LEVELS.start(), z.level, *ZoomPart::LEVELS.end()].map(|l| ZoomPart::enlarges(l, closer));
     let mut times = now;
@@ -150,7 +151,9 @@ pub fn settings(ui: &mut Ui, z: &mut ZoomPart, closer: f32) {
     if times != now {
         z.level = ZoomPart::level_for(times, closer).clamp(*ZoomPart::LEVELS.start(), *ZoomPart::LEVELS.end());
     }
-    segments(ui, &mut z.stay, &[(false, w().follow_mouse), (true, w().stay)]);
+    if pointer {
+        segments(ui, &mut z.stay, &[(false, w().follow_mouse), (true, w().stay)]);
+    }
     if z.stay {
         ui.label(dim(w().stay_hint));
     }

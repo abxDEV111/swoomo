@@ -18,6 +18,7 @@ mod shelf;
 mod shortcuts;
 mod theme;
 mod tray;
+mod videos;
 mod wayland;
 mod words;
 
@@ -133,16 +134,21 @@ fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
     // Pictures that wait in a queue come later than their sound.
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     wgpu_options.surface.desired_maximum_frame_latency = Some(1);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(format!("{name} - Swoomo"))
+        .with_app_id("swoomo")
+        .with_icon(logo::window_icon())
+        // For when someone makes it smaller.
+        .with_inner_size(editor::SIZE)
+        .with_min_inner_size(editor::LEAST_SIZE);
+    // Not on X11, not even `false`: it has no effect on a window that nobody has
+    // seen yet, and CentOS 7 ends the program over it. `start_large` does it there.
+    if large && !engine::on_x11() {
+        viewport = viewport.with_maximized(true);
+    }
     let options = eframe::NativeOptions {
         renderer: if gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
-        viewport: egui::ViewportBuilder::default()
-            .with_title(format!("{name} - Swoomo"))
-            .with_app_id("swoomo")
-            .with_icon(logo::window_icon())
-            // For when someone makes it smaller.
-            .with_inner_size(editor::SIZE)
-            .with_min_inner_size(editor::LEAST_SIZE)
-            .with_maximized(large),
+        viewport,
         centered: true,
         persist_window: false,
         wgpu_options,
@@ -153,8 +159,8 @@ fn edit(project: &std::path::Path, gl: bool) -> eframe::Result {
         options,
         Box::new(move |cc| {
             needs_card(cc)?;
-            if large && let Some(window) = app::own_window(cc) {
-                desktop::start_large(window);
+            if large {
+                desktop::start_large(cc);
             }
             Ok(Box::new(editor::Editor::new(cc, project)?))
         }),

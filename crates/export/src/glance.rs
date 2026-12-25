@@ -1,11 +1,10 @@
 //! E6. Very small pictures of the recording, for the timeline.
 
 use crate::Movie;
-use crate::picture::at;
+use crate::picture::{SectionVideo, at, key};
 use crate::small::{Reader, Small};
-use anyhow::Context;
 use std::sync::Arc;
-use swoomo_media::{Decoder, Frame, Image, MkvReader};
+use swoomo_media::{Frame, Image};
 use swoomo_project::Crop;
 use swoomo_render::Area;
 
@@ -14,8 +13,7 @@ pub struct Glance {
     movie: Arc<Movie>,
     small: Arc<Small>,
     reader: Reader,
-    original: Option<(usize, MkvReader, Decoder)>,
-    whole: Frame,
+    original: Option<(usize, SectionVideo)>,
     spare: Frame,
 }
 
@@ -27,7 +25,7 @@ pub struct Little {
 
 impl Glance {
     pub fn new(movie: Arc<Movie>, small: Arc<Small>) -> Self {
-        Self { movie, reader: Reader::new(small.clone()), small, original: None, whole: Frame::default(), spare: Frame::default() }
+        Self { movie, reader: Reader::new(small.clone()), small, original: None, spare: Frame::default() }
     }
 
     /// The picture at this moment of the recording, with this many rows. It is
@@ -42,17 +40,15 @@ impl Glance {
         if let Some((frame, k)) = copy.and_then(|i| self.reader.show(s, i)) {
             return Ok(Little { image: little(frame, area, k as f32, rows, &mut self.spare)?, right: true });
         }
-        let key = part.frames[..=want].iter().rposition(|f| f.key).unwrap_or(0);
-        if self.original.as_ref().is_none_or(|o| o.0 != s) {
-            let r = MkvReader::open(&part.path)?;
-            let d = Decoder::new(r.codec, &r.private)?;
-            self.original = Some((s, r, d));
-        }
-        let (_, reader, decoder) = self.original.as_mut().expect("opened above");
-        reader.jump(&part.frames[key])?;
-        let p = reader.next_packet()?.context("the recording is shorter than expected")?;
-        decoder.decode_frame(&p.data, &mut self.whole)?;
-        Ok(Little { image: little(&self.whole, area, 1.0, rows, &mut self.spare)?, right: key == want })
+        let key = key(&part.frames, want);
+        let mut video = match self.original.take_if(|o| o.0 == s) {
+            Some(o) => o.1,
+            None => SectionVideo::open(&self.movie, s, 1)?,
+        };
+        video.approach(key, None)?;
+        let image = little(video.picture(), area, 1.0, rows, &mut self.spare)?;
+        self.original = Some((s, video));
+        Ok(Little { image, right: key == want })
     }
 }
 

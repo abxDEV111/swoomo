@@ -148,7 +148,8 @@ impl Picker {
         if escape {
             return Some(Answer::Cancel);
         }
-        if enter {
+        // U1. Enter on a button is a click on that, such as Cancel.
+        if enter && asked.is_none() {
             return Some(self.answer());
         }
         asked

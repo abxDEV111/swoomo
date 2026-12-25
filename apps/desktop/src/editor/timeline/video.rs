@@ -4,9 +4,9 @@
 use super::super::chosen::Thing;
 use super::{Act, GAP, Lane, Now, Pull, SNAP, Timeline, grips, id, length, times};
 use crate::icons::{Icon, icon};
-use crate::theme::{colors, cut_off, gradient, medium, mix, named, on_background, pulled, sign, strong};
+use crate::theme::{by_keys, colors, cut_off, gradient, medium, mix, named, on_background, pulled, pulled_along, sign, strong};
 use crate::words::editor as w;
-use eframe::egui::{self, Align2, Color32, CursorIcon, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use swoomo_project::Title;
 
 pub const CORNERS: f32 = 9.0;
@@ -136,6 +136,17 @@ impl Timeline {
                 act = Some(n.show(r.interact_pointer_pos().unwrap_or(body.center())));
             }
         }
+        // With the keys, it goes on from where it is, and takes the focus along.
+        if self.follow && chosen && !r.has_focus() {
+            r.request_focus();
+        }
+        if let Some(by) = by_keys(&r, true) {
+            let place = g.cuts.place(i);
+            let from = n.s.x(if by.x < 0.0 { place.start } else { place.end });
+            self.chosen.set(Thing::Clip(i));
+            self.follow = true;
+            act = Some(Act::MoveTitle(i, n.s.t(from + by.x).clamp(0, g.cuts.length())));
+        }
         let goes = pulled(&r, body.min).zip(ui.input(|i| i.pointer.interact_pos())).map(|(corner, at)| {
             let t = n.s.t(at.x).clamp(0, g.cuts.length());
             (corner, n.near(t, [g.now, g.cuts.length()].into_iter()).unwrap_or(t))
@@ -209,7 +220,7 @@ impl Timeline {
                     self.pull = Some(Pull { clip: i, start, fixed: if start { b } else { a } - s.line.left(), scale: s.k, from: c.start });
                 }
                 held |= r.dragged();
-                if let Some(Pos2 { x: edge, .. }) = pulled(&r, pos2(at, 0.0)) {
+                if let Some(edge) = pulled_along(&r, at) {
                     let away = |from: f32| (f64::from(from) / f64::from(s.k) * f64::from(c.speed) * 1e9) as i64;
                     let near = if n.snapping { away(SNAP) } else { 0 };
                     if c.is_card() {

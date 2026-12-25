@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use swoomo_cursors::{Drawing, FRAMES, Shape, Style, Themes, draw};
-use swoomo_media::{Frame, FrameAt, Mask, MkvReader};
+use swoomo_media::{Foreign, Frame, FrameAt, Mask, MkvReader};
 use swoomo_motion::{Camera, Click, HOLD, LEAD, Manner, Place, Pointer, Reach, Room, Smoothing, Stretch, View, Zoom, from_clicks, from_rests, place_at};
-use swoomo_project::{ClickEffect, ClickSource, Color, Crop, Cuts, Edit, Effect, Event, Project, Rect, Section, State, Track, ZoomPart};
+use swoomo_project::{ClickEffect, ClickSource, Color, Crop, Cuts, Edit, Effect, Event, Import, Project, Rect, Section, State, Track, ZoomPart};
 use swoomo_render::{Area, CameraAt, CursorAt, CursorImage, FilmOf, Light, Ring, Scene, Shadow};
 
 /// A section and where it starts in the video. Pauses are gone.
@@ -40,6 +40,8 @@ pub struct Movie {
     /// Width of the camera's picture divided by its height.
     aspect: Option<f32>,
     crop: Option<Rect>,
+    /// R17.
+    import: Option<Import>,
     has_clicks: bool,
     /// The recorded pictures of the pointer, and the shapes they show.
     cursors: Vec<CursorImage>,
@@ -93,6 +95,7 @@ impl Movie {
             spans,
             events,
             crop: r.source.crop,
+            import: r.import,
             has_clicks: r.clicks != ClickSource::None,
             cursors: vec![],
             shapes: vec![],
@@ -107,6 +110,28 @@ impl Movie {
         }
         this.read_pointer();
         Ok(this)
+    }
+
+    /// R17. Nobody recorded this: it is a video of another program. It has no
+    /// pointer and no clicks.
+    pub fn is_import(&self) -> bool {
+        self.import.is_some()
+    }
+
+    /// R17. How to read it then.
+    pub(crate) fn outside(&self) -> anyhow::Result<Option<Foreign>> {
+        self.import.as_ref().map(|i| crate::import::foreign(&self.project, &self.spans[0].section, i)).transpose()
+    }
+
+    /// The times of all pictures in a section, and which of them are whole.
+    pub(crate) fn frames(&self, section: usize) -> anyhow::Result<Vec<FrameAt>> {
+        let name = &self.spans[section].section.screen;
+        let frames = match &self.import {
+            Some(i) => crate::import::read_times(&self.project.media(&i.times)?)?,
+            None => MkvReader::frames(&self.project.media(name)?)?,
+        };
+        ensure!(frames.first().is_some_and(|f| f.key), "{name} has no pictures");
+        Ok(frames)
     }
 
     /// Length in nanoseconds, before any cuts.
@@ -297,7 +322,7 @@ impl Movie {
     }
 
     pub fn player(&self) -> Player<'_> {
-        Player { movie: self, video: None, film: None, small: None, ahead: None, last: None, playing: false, wanted: 0, late: 0, masks: vec![], hidden: Frame::default() }
+        Player { movie: self, video: None, film: None, small: None, ahead: None, last: None, playing: false, wanted: 0, late: 0, no_card: false, unread: false, behind: None, masks: vec![], hidden: Frame::default() }
     }
 }
 
@@ -332,6 +357,12 @@ const FAR_BEHIND: usize = 6;
 /// up, as with a 4K recording. After this many times, the copy plays alone.
 const LATE: Duration = Duration::from_millis(20);
 const TIMES: u32 = 5;
+/// R17. Where a film passes with more pictures a second than this, a screen skips
+/// many of them, but FFmpeg would have to read them all. The copy plays alone there.
+const MOST: f32 = 75.0;
+/// R17. A film that has not caught up after this time never will. Trying it takes
+/// the processor away from the copy.
+const CATCH_UP: Duration = Duration::from_secs(1);
 
 /// E21. The original, while a thread of its own reads on to a picture. Even one
 /// picture can take 20 ms, and the next jump must not wait for that.
@@ -382,6 +413,12 @@ pub struct Player<'a> {
     /// The picture that was wanted last, and how often it came late.
     wanted: usize,
     late: u32,
+    /// R17. The processor has to draw the pictures as well.
+    no_card: bool,
+    /// R17. The film is not read here while it plays.
+    unread: bool,
+    /// R17. Since when the copy shows because the film is behind.
+    behind: Option<Instant>,
     /// E9. The masks of what was shown last, and that picture with them.
     masks: Vec<Mask>,
     hidden: Frame,
@@ -397,12 +434,24 @@ impl Player<'_> {
     /// E21. A picture must not take long now, even if it is less sharp.
     pub fn set_playing(&mut self, on: bool) {
         if self.playing != on {
-            (self.playing, self.late) = (on, 0);
+            (self.playing, self.late, self.unread, self.behind) = (on, 0, false, None);
         }
     }
 
+    /// R17. Without a graphics card, the processor draws the pictures. Reading a film
+    /// would take it away from that, so the copy plays alone. The pictures are not
+    /// drawn larger than the copy is then.
+    pub fn set_card(&mut self, there: bool) {
+        self.no_card = !there;
+    }
+
+    /// While it plays, the original is not even tried.
+    fn copy_alone(&self) -> bool {
+        self.late >= TIMES || self.unread
+    }
+
     /// Whether the original would take too long, so that the copy shows.
-    fn needs_copy(&mut self, video: &SectionVideo, want: usize) -> bool {
+    fn needs_copy(&mut self, video: &SectionVideo, want: usize, speed: f32) -> bool {
         let steps = video.steps(want);
         let on = want.wrapping_sub(std::mem::replace(&mut self.wanted, want));
         if self.playing {
@@ -410,7 +459,14 @@ impl Player<'_> {
             if self.late < TIMES && (1..30).contains(&on) {
                 self.late = if video.each() * on as u32 > LATE { self.late + 1 } else { self.late.saturating_sub(1) };
             }
-            return steps > 0 && (self.late >= TIMES || steps >= FAR_BEHIND || steps > 1 && video.each() * steps as u32 > LATE);
+            self.unread = video.film_rate().is_some_and(|r| self.no_card || r * speed > MOST);
+            let needs = steps > 0 && (self.copy_alone() || steps >= FAR_BEHIND || steps > 1 && video.each() * steps as u32 > LATE);
+            if !needs || self.unread || video.film_rate().is_none() {
+                self.behind = None;
+            } else if self.behind.get_or_insert_with(Instant::now).elapsed() > CATCH_UP {
+                self.late = TIMES;
+            }
+            return needs;
         }
         // From one picture to the next, nobody wants to see a less sharp one. After
         // a jump, nobody knows how long even a single picture will take.
@@ -454,13 +510,14 @@ impl Player<'_> {
     /// The same, but stops at an earlier picture soon after this moment, so that
     /// a window can show something. Calling it again goes on.
     pub fn approach(&mut self, look: &Look, t: i64, scene: &Scene, until: Option<Instant>) -> anyhow::Result<Shot<'_>> {
+        let speed = look.cuts.clips()[look.cuts.at(t)].speed;
         let (t, stop) = (look.cuts.recording(t), look.cuts.stops(t));
         let span = self.movie.span(t);
         let s = &self.movie.spans[span];
         let stop = stop - s.start;
         let copy = self.small.as_ref().filter(|_| until.is_some() && !self.playing).and_then(|r| r.has(span, t - s.start, stop));
         self.take_back(span, copy, until)?;
-        let open = || SectionVideo::open(&self.movie.project, &s.section);
+        let open = || SectionVideo::open(self.movie, span, 0);
         let mut video = self.video.take_if(|v| v.0 == span).map(|v| v.1);
         // E21. After a jump, the copy first. The original follows with the next
         // call, if nobody wants another picture by then. Opening another
@@ -474,12 +531,12 @@ impl Player<'_> {
                     None => open()?,
                 };
                 let want = v.at(t - s.start, stop);
-                let use_copy = until.is_some() && self.small.is_some() && self.needs_copy(&v, want);
+                let use_copy = until.is_some() && self.small.is_some() && self.needs_copy(&v, want, speed);
                 video = Some(v);
                 (want, use_copy)
             }
         };
-        let alone = self.late >= TIMES;
+        let alone = self.copy_alone();
         let playing = self.playing;
         let before = self.small.as_ref().is_some_and(|r| r.shown() == Some((span, want)));
         let copy = self.small.as_mut().filter(|_| use_copy);

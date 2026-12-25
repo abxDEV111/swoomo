@@ -100,23 +100,24 @@ fn time(ui: &mut Ui, now: i64, length: i64) {
     b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, (w().time)(&now, &all)));
 }
 
-/// The recording's name, as a button if there is a menu for it.
-fn name(ui: &mut Ui, text: &str, room: f32, menu: bool) -> Response {
-    let more = if menu { 34.0 } else { 8.0 };
+/// The recording's name, as a button if there is a menu for it. Then `menu` is
+/// what the menu is about.
+fn name(ui: &mut Ui, text: &str, room: f32, menu: Option<&str>) -> Response {
+    let more = if menu.is_some() { 34.0 } else { 8.0 };
     let g = cut_off(ui, text, strong(13.5), colors().text, (room - more).max(20.0));
-    let (r, b) = ui.allocate_exact_size(vec2(g.size().x + more, 32.0), if menu { Sense::click() } else { Sense::hover() });
-    if menu && (b.hovered() || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&b))) {
+    let (r, b) = ui.allocate_exact_size(vec2(g.size().x + more, 32.0), if menu.is_some() { Sense::click() } else { Sense::hover() });
+    if menu.is_some() && (b.hovered() || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&b))) {
         ui.painter().rect_filled(r, 9.0, colors().hover);
     }
-    let left = r.left() + if menu { 8.0 } else { 2.0 };
+    let left = r.left() + if menu.is_some() { 8.0 } else { 2.0 };
     let short = g.elided;
     ui.painter().galley(pos2(left, r.center().y - g.size().y / 2.0), g, colors().text);
-    if !menu {
-        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-    } else {
+    if let Some(about) = menu {
         icon(ui.painter(), Icon::Down, pos2(r.right() - 14.0, r.center().y), 14.0, colors().dim);
-        named(&b, w().this_recording, None);
+        named(&b, about, None);
         focus_ring(ui, &b, 9);
+    } else {
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     }
     if short { b.on_hover_text(text) } else { b }
 }
@@ -171,7 +172,7 @@ impl Editor {
         {
             self.message = Some(Message::error(why(&e)));
         }
-        if entry(ui, Icon::Bin, w().delete_recording, colors().red).clicked() {
+        if entry(ui, Icon::Bin, if self.import { w().remove_video } else { w().delete_recording }, colors().red).clicked() {
             self.deleting = true;
         }
     }
@@ -199,7 +200,7 @@ impl Editor {
     fn size_button(&mut self, ui: &mut Ui) {
         let own = self.open.as_ref().map(|o| o.movie.shape(self.edit.crop));
         let ready = own.is_some() && self.cropping.is_none();
-        ui.add_enabled_ui(ready, |ui| sizes::button(ui, &mut self.edit, own.map_or(16.0 / 9.0, |(w, h)| w / h)));
+        ui.add_enabled_ui(ready, |ui| sizes::button(ui, &mut self.edit, own.map_or(16.0 / 9.0, |(w, h)| w / h), self.import));
     }
 
     fn undo_buttons(&mut self, ui: &mut Ui) {
@@ -241,7 +242,7 @@ impl Editor {
                     let copying = self.open.as_ref().and_then(|o| o.background.progress());
                     if tiny {
                         let room = if copying.is_some() { SMALL_BAR + 8.0 } else { 0.0 };
-                        name(ui, &text, ui.available_width() - TWO - size - 16.0 - room, false);
+                        name(ui, &text, ui.available_width() - TWO - size - 16.0 - room, None);
                         if let Some(done) = copying {
                             copy_progress(ui, done, false);
                         }
@@ -259,7 +260,7 @@ impl Editor {
                     let wide = |t: &str| ui.painter().layout_no_wrap(t.into(), egui::FontId::proportional(12.0), colors().dim).size().x;
                     let state = (45.0 + wide(w().saved).max(wide(w().saving))).max(130.0);
                     let copy = if copying.is_some() { progress_width(ui.painter()) + 32.0 } else { 0.0 };
-                    let b = name(ui, &text, (ui.available_width() - TWO - size - state - copy).min(420.0), true);
+                    let b = name(ui, &text, (ui.available_width() - TWO - size - state - copy).min(420.0), Some(if self.import { w().this_video } else { w().this_recording }));
                     Popup::menu(&b).gap(6.0).show(|ui| {
                         ui.set_min_width(220.0);
                         ui.spacing_mut().item_spacing.y = 2.0;

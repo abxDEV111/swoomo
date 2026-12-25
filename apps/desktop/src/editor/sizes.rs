@@ -116,8 +116,9 @@ fn row(ui: &mut Ui, sizes: &[Size], sign: Option<(Icon, &str)>, own: f32, now: W
 }
 
 /// The whole list. `own` is the recording's shape, and `fills` whether the video
-/// has another one, so that there is something to choose about the rest.
-fn list(ui: &mut Ui, edit: &mut Edit, own: f32) {
+/// has another one, so that there is something to choose about the rest. `import`
+/// is whether another program made it.
+fn list(ui: &mut Ui, edit: &mut Edit, own: f32, import: bool) {
     let line = |ui: &mut Ui| {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, colors().line));
@@ -125,7 +126,11 @@ fn list(ui: &mut Ui, edit: &mut Edit, own: f32) {
     let mut hit = None;
     if edit.shape.is_some_and(|(a, b)| !(0.99..1.01).contains(&(a as f32 / b as f32 / own))) {
         segments(ui, &mut edit.fill, &[(false, w().show_everything), (true, w().fill_picture)]);
-        ui.label(dim(if edit.fill { w().fill_hint } else { w().show_all_hint }));
+        ui.label(dim(match (edit.fill, import) {
+            (false, _) => w().show_all_hint,
+            (true, false) => w().fill_hint,
+            (true, true) => w().fill_hint_own,
+        }));
         line(ui);
     }
     let now = chosen(edit);
@@ -161,8 +166,9 @@ pub fn width(ui: &Ui, edit: &Edit) -> f32 {
     ui.painter().layout_no_wrap(text(edit), medium(12.5), colors().text).size().x + AROUND
 }
 
-/// The button, and the list below it. `own` is the recording's shape.
-pub fn button(ui: &mut Ui, edit: &mut Edit, own: f32) -> Response {
+/// The button, and the list below it. `own` is the recording's shape, and `import`
+/// whether another program made it.
+pub fn button(ui: &mut Ui, edit: &mut Edit, own: f32, import: bool) -> Response {
     let c = colors();
     let g = ui.painter().layout_no_wrap(text(edit), medium(12.5), c.text);
     let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + AROUND, 32.0), Sense::hover());
@@ -189,7 +195,7 @@ pub fn button(ui: &mut Ui, edit: &mut Edit, own: f32) -> Response {
             ui.set_width(WIDTH);
             egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 8)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 11.0;
-                list(ui, edit, own);
+                list(ui, edit, own, import);
             });
         });
     });

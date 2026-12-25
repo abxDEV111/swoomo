@@ -4,3 +4,6 @@ dist/
 *.swoomo/
 /.deps
 __pycache__/
+# Only on the owner's computer.
+/plan.md
+/tmp.md

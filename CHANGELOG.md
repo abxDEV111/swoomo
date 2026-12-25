@@ -10,6 +10,25 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.17.0 (25 December 2026)
+
+### New
+
+- Open a video from your computer instead of recording one, with the new button in the recording bar. MP4, MOV, MKV and WebM work, also from phones and from other recorders. The video opens in the editor at once, without any zooms. The file itself stays as it is.
+- The editor works without a mouse: Tab goes to the edges, frames and markers, and the arrow keys move them. With Alt they move in small steps.
+
+### Changed
+
+- The buttons of the export window are at its right side.
+- The About page of the settings no longer lists the libraries that are inside. Their licences are still part of every package.
+
+### Fixed
+
+- The editor opens again on very old systems, such as CentOS 7.
+- The command `swoomo export` also works for a recording whose name begins like a time, such as 10:30.
+- A menu closes after you choose something in it with Enter, and Enter on Cancel really cancels when you crop a video or choose an area of the screen.
+- On slow computers, the picture was a little late for the first half second when you played something in the editor.
+
 ## 0.16.0 (25 December 2026)
 
 ### Changed

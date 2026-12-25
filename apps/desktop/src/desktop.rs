@@ -117,14 +117,24 @@ fn active_window() -> Option<u32> {
 
 /// X11: lets a window that nobody has seen yet open as large as the screen
 /// allows. winit only asks for that once a window is visible, and then it would
-/// jump.
-pub fn start_large(window: u32) -> Option<()> {
-    use x11rb::protocol::xproto::{AtomEnum, PropMode};
-    use x11rb::wrapper::ConnectionExt;
-    let (c, _) = x11rb::connect(None).ok()?;
-    let atom = |name: &str| x11rb::protocol::xproto::ConnectionExt::intern_atom(&c, false, name.as_bytes()).ok()?.reply().ok().map(|a| a.atom);
-    let both = [atom("_NET_WM_STATE_MAXIMIZED_VERT")?, atom("_NET_WM_STATE_MAXIMIZED_HORZ")?];
-    c.change_property32(PropMode::REPLACE, window, atom("_NET_WM_STATE")?, AtomEnum::ATOM, &both).ok()?.check().ok()
+/// jump. The change comes back as an event. It goes over the window's own
+/// connection and waits for that event: in old X11 libraries (Debian 10, CentOS 7),
+/// an event that arrives together with an answer can end the program.
+pub fn start_large(cc: &eframe::CreationContext) -> Option<()> {
+    use std::ffi::CStr;
+    use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    use x11_dl::xlib::{PropModeReplace, XA_ATOM, Xlib};
+    let RawDisplayHandle::Xlib(d) = cc.display_handle().ok()?.as_raw() else { return None };
+    let RawWindowHandle::Xlib(w) = cc.window_handle().ok()?.as_raw() else { return None };
+    let (x, display) = (Xlib::open().ok()?, d.display?.as_ptr().cast());
+    // SAFETY: the window and its connection are open while the app is made.
+    unsafe {
+        let atom = |name: &CStr| (x.XInternAtom)(display, name.as_ptr(), 0);
+        let both = [atom(c"_NET_WM_STATE_MAXIMIZED_VERT"), atom(c"_NET_WM_STATE_MAXIMIZED_HORZ")];
+        (x.XChangeProperty)(display, w.window, atom(c"_NET_WM_STATE"), XA_ATOM, 32, PropModeReplace, both.as_ptr().cast(), 2);
+        (x.XSync)(display, 0);
+    }
+    Some(())
 }
 
 /// The place that `file:///home/me/My%20videos` means.

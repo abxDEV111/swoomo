@@ -6,7 +6,9 @@
 #
 # Usage: scripts/editor-sync.sh [x11|gnome]     gnome: with the real card
 # With PLAIN=1 nothing is cut. With CARDS=1 there are two title cards between
-# the segments, while everything waits.
+# the segments, while everything waits. With FILM=1, the recording first becomes
+# an MP4, and that is opened like a video of another program. It then waits for
+# the small copy, which is there a few seconds after opening.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -z "${IN_BOX:-}" ]; then
@@ -16,17 +18,26 @@ fi
 dir=$(mktemp -d target/sync.XXXX)
 trap 'rm -rf "$dir"' EXIT
 target/release/sync-check play 24 & player=$!
+# The editor keeps small copies and settings there. Yours are left alone.
+# The player before it needs your cookie of the sound server.
+export HOME=$PWD/$dir/home; mkdir "$HOME"; unset XDG_CONFIG_HOME XDG_CACHE_HOME
 sleep 4
 target/release/swoomo record --system --seconds 16 --delay 1 --folder "$dir" --name first
 wait $player
+p=$dir/first.swoomo
+if [ -n "${FILM:-}" ]; then
+  target/release/swoomo export "$p" "$dir/film.mp4" --plain >/dev/null
+  p=$(target/release/swoomo import "$dir/film.mp4" --folder "$dir")
+fi
 # Recording time: 1.2 to 5.2, 6.3 to 9.2 at double speed, 10.2 to 15.6 slower.
 card() { [ -z "${CARDS:-}" ] || echo "{\"start\": $1, \"end\": $1, \"title\": {\"length\": $2, \"background\": [[33, 27, 71], [60, 40, 110]], \"text\": {\"words\": \"Next\", \"comes\": \"fade\", \"width\": 0.8, \"end\": 1}}},"; }
 echo '{"schema_version": 2, "auto_zoom": false, "frame": null, "clips": [{"start": 1200000000, "end": 5200000000, "speed": 1},
   '"$(card 5200000000 1130000000)"' {"start": 6300000000, "end": 9200000000, "speed": 2},
-  '"$(card 9200000000 770000000)"' {"start": 10200000000, "end": 15600000000, "speed": 0.75}]}' >"$dir/first.swoomo/project.json"
-[ -z "${PLAIN:-}" ] || echo '{"schema_version": 2, "auto_zoom": false, "frame": null}' >"$dir/first.swoomo/project.json"
-SWOOMO_STATS=1 target/release/swoomo-app --edit "$dir/first.swoomo" & editor=$!
+  '"$(card 9200000000 770000000)"' {"start": 10200000000, "end": 15600000000, "speed": 0.75}]}' >"$p/project.json"
+[ -z "${PLAIN:-}" ] || echo '{"schema_version": 2, "auto_zoom": false, "frame": null}' >"$p/project.json"
+SWOOMO_STATS=1 target/release/swoomo-app --edit "$p" > >(tee "$dir/app.log") & editor=$!
 sleep 3
+[ -z "${FILM:-}" ] || timeout 60 sh -c 'until grep -q "small copy: 100" "$0"; do sleep .3; done' "$dir/app.log"
 target/release/swoomo record --system --seconds $((${CARDS:-0} * 2 + 14)) --delay 1 --folder "$dir" --name second & recorder=$!
 sleep 2
 docker exec "$BOX" xdotool key space

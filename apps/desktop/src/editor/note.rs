@@ -4,7 +4,7 @@
 use super::crop::zone;
 use super::panel::{Ask, Panel, swatches, tiles};
 use crate::icons::{Icon, icon};
-use crate::theme::{PERCENT, PIXELS, button, choice, colors, cut_off, dim, fitted, focus_ring, heading, named, number, pulled, segments_called, slider, strong, switch};
+use crate::theme::{PERCENT, PIXELS, button, choice, colors, cut_off, dim, fitted, focus_ring, heading, named, number, pulled, segments_called, slider, snaps, strong, switch, taken};
 use crate::words::editor as w;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Color32, CursorIcon, FontId, Popup, PopupCloseBehavior, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2};
@@ -433,12 +433,13 @@ fn line_handles(ui: &Ui, on: &On, n: &mut Note, field: Rect) {
     let around = |at: Pos2| Rect::from_center_size(at, vec2(22.0, 22.0));
     // The bend first: on a short line, the ends matter more.
     let r = handle(ui, around(m), "bend", CursorIcon::Grab, w().note_bend);
+    let easy = snaps(ui.ctx());
     if let Some(p) = pulled(&r, m) {
         let d = b - a;
         let up = vec2(d.y, -d.x);
         let bend = (p - a.lerp(b, 0.5)).dot(up) / up.length_sq().max(1.0);
         // Straight is easy to find again.
-        n.bend = if bend.abs() < 0.02 { 0.0 } else { bend.clamp(*Note::BEND.start(), *Note::BEND.end()) };
+        n.bend = if easy && bend.abs() < 0.02 { 0.0 } else { bend.clamp(*Note::BEND.start(), *Note::BEND.end()) };
     }
     for (k, (at, still, name)) in [(a, b, w().note_from), (b, a, w().note_to)].into_iter().enumerate() {
         let r = handle(ui, around(at), ("end", k), CursorIcon::Crosshair, name);
@@ -491,7 +492,7 @@ fn box_handles(ui: &Ui, on: &On, n: &mut Note, field: Rect, now: Rect, own: bool
         let at = corner(now, side);
         let r = handle(ui, zone(now, side), side, look, if is_corner { w().note_corner } else { w().note_side });
         let id = r.id.with("start");
-        if r.drag_started() {
+        if taken(&r) {
             ui.data_mut(|d| d.insert_temp(id, (n.clone(), now)));
         }
         let Some(p) = pulled(&r, at) else { continue };

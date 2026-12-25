@@ -17,19 +17,24 @@ pub(super) fn volume(ui: &mut Ui, name: &str, value: &mut f32, mixed: Option<&st
 
 /// `lanes` are the rows of the timeline.
 pub(super) fn settings(ui: &mut Ui, edit: &mut Edit, hearing: &Hearing, lanes: &[Lane]) {
-    if lanes.contains(&Lane::Microphone) {
-        heading(ui, Lane::Microphone.name());
-        let locked = notices(ui, Lane::Microphone, &mut edit.rows);
+    if let Some(lane) = [Lane::Microphone, Lane::Own].into_iter().find(|l| lanes.contains(l)) {
+        // The only sound of a video needs no name.
+        let own = lane == Lane::Own;
+        if !own {
+            heading(ui, lane.name());
+        }
+        let locked = notices(ui, lane, &mut edit.rows);
         ui.add_enabled_ui(!locked, |ui| {
-            volume(ui, &(w().for_row)(w().volume, Lane::Microphone.name()), &mut edit.sound.microphone, None);
+            volume(ui, &(w().for_row)(w().volume, lane.name()), &mut edit.sound.microphone, None);
             ui.add_space(2.0);
             ui.label(w().voice);
             let all = [(Voice::Off, w().voice_off), (Voice::Clean, w().voice_clean), (Voice::Podcast, w().voice_podcast), (Voice::Loud, w().voice_loud)];
             segments_called(ui, &mut edit.sound.voice, &all, |v| (w().for_row)(w().voice, v));
         });
         let about = match edit.sound.voice {
+            Voice::Off if own => w().voice_off_own,
             Voice::Off => w().voice_off_hint,
-            _ if hearing.speaks() == Some(false) => w().no_voice,
+            _ if hearing.speaks() == Some(false) => if own { w().no_voice_own } else { w().no_voice },
             Voice::Clean => w().voice_clean_hint,
             Voice::Podcast => w().voice_podcast_hint,
             Voice::Loud => w().voice_loud_hint,
