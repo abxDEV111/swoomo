@@ -1,5 +1,5 @@
 //! How everything looks: two palettes, one font, and the controls that are used
-//! all over the window. The approved look is in `docs/design/`.
+//! all over the window.
 
 use crate::icons::{Icon, icon};
 use crate::settings::Theme;

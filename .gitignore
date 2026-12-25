@@ -6,4 +6,5 @@ dist/
 __pycache__/
 # Only on the owner's computer.
 /plan.md
+/docs/design
 /tmp.md

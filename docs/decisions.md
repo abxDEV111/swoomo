@@ -362,7 +362,7 @@ Step 1 of 4: changing, adding, moving and deleting zooms (Z2, Z3, Z4). The owner
 
 ## Phase 3: the new order and the small copy
 
-On 23 December 2026 the owner put new things before the remaining steps of part 3: ten steps, with the look they approved in `docs/design/`.
+On 23 December 2026 the owner put new things before the remaining steps of part 3: ten steps, and a look that they approved.
 
 **Jumping to a far moment is slow because a recording has a whole picture only every 2 seconds.** Everything in between must be decoded first. The owner suggested a small copy, as Blender makes them, so I measured different ones. Two 1080p recordings of the owner, 28.8 s with 900 pictures and 29.8 s with 619; only numbers were looked at. One thread, H.264 by OpenH264.
 
@@ -412,7 +412,7 @@ One key for all automatic zooms (Z1), jump buttons (E7), cutting at markers (E1)
 
 ## Phase 3, step 2 of 10: the new design
 
-The side panel and the timeline (U1), light and dark (U2), the settings (U3), small screens (U4) and the logo (U6). The approved look, and what differs from it, is in `docs/design/`.
+The side panel and the timeline (U1), light and dark (U2), the settings (U3), small screens (U4) and the logo (U6).
 
 - **The settings of a chosen thing are in the side panel**, so nothing covers the video or the timeline any more. "Back" leads to the group from before.
 - **A hidden row is also missing in the saved video**, and a sound is muted there. The export window names such rows. The video itself can only be locked. This is in `project.json`, version 7.

@@ -1,5 +1,5 @@
 //! U6. The logo: four wings of a wasp without its body. The right half is the
-//! left one mirrored. Its lines are described in `docs/design/README.md`.
+//! left one mirrored.
 
 use crate::theme::colors;
 use eframe::egui::{self, Color32, ColorImage, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2};

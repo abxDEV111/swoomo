@@ -6,7 +6,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
 - Phase 3 is done with 0.17.0. The next one is Phase 4: its steps are in `plan.md`, and it begins when the owner says so. Stop after each step. When something in `plan.md` is done and checked, change its `[ ]` to `[x]`, and never before. Keep the file short: explanations go into `docs/how-it-works.md`, measurements into `docs/decisions.md`. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
-- The approved look of the editor is in `docs/design/`: pictures, colours, sizes and the logo.
+- The approved look of the editor is in `docs/design/`: pictures, colours, sizes and the logo. It is only on the owner's computer, and never in git.
 - Colours only from `theme.rs`, texts only from `words/`. Every control needs a name (`named`), for screen readers and for the tests.
 - A new text needs all six languages (U5), in the same commit. Without one of them, nothing builds. The rules of each language are at the top of its file in `words/`. What the crates report in English is translated in `words/reasons.rs`, and a test finds what is missing. After a change to Chinese texts, run `scripts/chinese-font.py`.
 - Whatever can be pulled goes through `pulled` or `pulled_along` in `theme.rs`: that also gives it Tab and the arrow keys. The part `keyboard` of `scripts/test-editor.sh` uses the editor without a mouse.
