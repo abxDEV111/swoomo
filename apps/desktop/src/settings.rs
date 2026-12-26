@@ -96,6 +96,8 @@ pub struct Settings {
     pub toggle_key: String,
     pub pause_key: String,
     pub setup_seen: bool,
+    /// U9. Ask once a day whether there is a newer version.
+    pub look_for_versions: bool,
     pub theme: Theme,
     #[serde(deserialize_with = "known")]
     pub language: Language,
@@ -153,6 +155,7 @@ impl Default for Settings {
             toggle_key: "Ctrl+Alt+R".into(),
             pause_key: "Ctrl+Alt+P".into(),
             setup_seen: false,
+            look_for_versions: true,
             theme: Theme::System,
             language: Language::System,
             folder: None,
@@ -203,6 +206,11 @@ impl Settings {
 
 /// Calls `changed` whenever the file is written, by whatever program.
 pub fn watch(changed: impl Fn(Settings) + Send + 'static) {
+    watch_file("settings.json", move || changed(Settings::load()));
+}
+
+/// The same for any file beside it.
+pub fn watch_file(name: &'static str, changed: impl Fn() + Send + 'static) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     let ready = || -> anyhow::Result<_> {
         let folder = config_folder()?;
@@ -220,8 +228,8 @@ pub fn watch(changed: impl Fn(Settings) + Send + 'static) {
         let mut room = [std::mem::MaybeUninit::uninit(); 4096];
         let mut events = inotify::Reader::new(watcher, &mut room);
         while let Ok(e) = events.next() {
-            if e.file_name().is_some_and(|n| n.to_bytes() == b"settings.json") {
-                changed(Settings::load());
+            if e.file_name().is_some_and(|n| n.to_bytes() == name.as_bytes()) {
+                changed();
             }
         }
     });

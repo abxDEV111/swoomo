@@ -8,6 +8,7 @@ use crate::icons::{Icon, icon};
 use crate::settings::{Language, NewLook, Settings, Theme};
 use crate::shelf::Shelf;
 use crate::shortcuts::{self, Keys, Way, gnome};
+use crate::update::{self, Updates};
 use crate::theme::{button, choice, colors, dim, entry, focus_ring, heading, icon_button, labelled, list_of, medium, mix, named, opener, primary, segments, sheet, small_button, strong, title, toggle};
 use crate::words::{self, bar, numbers, settings as w, why};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Key, Label, Layout, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, pos2, vec2};
@@ -70,11 +71,15 @@ pub struct SettingsWindow {
     wrong: Option<String>,
     /// The one of the texts that are kept here.
     language: usize,
+    updates: Updates,
+    /// U9. On the first page: put it into the menu when somebody starts.
+    add: bool,
+    adding: Option<Receiver<Result<(), String>>>,
 }
 
 impl SettingsWindow {
-    pub fn new(page: Page) -> Self {
-        Self { page, room: SIZE, round: 0, checks: Checks::default(), keys: GlobalKeys::default(), choosing: Choosing::No, kept: None, permission: Permission::default(), wrong: None, language: words::number() }
+    pub fn new(page: Page, updates: Updates) -> Self {
+        Self { page, room: SIZE, round: 0, checks: Checks::default(), keys: GlobalKeys::default(), choosing: Choosing::No, kept: None, permission: Permission::default(), wrong: None, language: words::number(), updates, add: update::can_be_added(), adding: None }
     }
 
     pub fn page(&self) -> Page {
@@ -127,7 +132,23 @@ impl SettingsWindow {
         ui.add_space(4.0);
         heading(ui, bar().shortcuts);
         self.keys.show(ui, settings);
+        ui.add_space(4.0);
+        heading(ui, w().this_computer);
+        if update::can_be_added() {
+            row(ui, w().in_menu, w().in_menu_about, |ui| toggle(ui, &mut self.add, w().in_menu));
+        }
+        let mut look = lock(settings).look_for_versions;
+        let before = look;
+        row(ui, w().look_for, w().look_for_short, |ui| toggle(ui, &mut look, w().look_for));
+        if look != before {
+            self.change(settings, |s| s.look_for_versions = look);
+        }
         ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| primary(ui, bar().start).clicked()).inner).inner
+    }
+
+    /// U9. The first page closes. Returns whether to put Swoomo into the menu.
+    pub fn wants_menu(&self) -> bool {
+        self.add && update::can_be_added()
     }
 
     fn list(&mut self, ui: &mut Ui, narrow: bool) {
@@ -195,7 +216,7 @@ impl SettingsWindow {
                     Page::Editor => self.editor(ui, settings),
                     Page::Shortcuts => self.shortcuts(ui, settings),
                     Page::Storage => self.storage(ui),
-                    Page::About => about(ui),
+                    Page::About => self.about(ui, settings),
                 }
             });
         });
@@ -413,6 +434,57 @@ impl SettingsWindow {
             self.kept = None;
         }
     }
+
+    /// U7, U9.
+    fn about(&mut self, ui: &mut Ui, settings: &Shared<Settings>) {
+        ui.horizontal(|ui| {
+            crate::logo::show(ui, 60.0, None);
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(RichText::new("Swoomo").font(strong(18.0)));
+                ui.label(dim(w().what));
+                ui.label(dim((w().version)(update::mine())));
+            });
+        });
+        line(ui);
+        let updates = self.updates.clone();
+        updates.page(ui);
+        line(ui);
+        let now = lock(settings).look_for_versions;
+        let mut look = now;
+        row(ui, w().look_for, w().look_for_about, |ui| toggle(ui, &mut look, w().look_for));
+        if look != now {
+            self.change(settings, |s| s.look_for_versions = look);
+        }
+        line(ui);
+        if updates.way_back(ui) {
+            line(ui);
+        }
+        self.add_to_menu(ui);
+        ui.add_space(4.0);
+        ui.label(w().rights);
+        ui.add(Label::new(dim(w().licence)).wrap());
+    }
+
+    fn add_to_menu(&mut self, ui: &mut Ui) {
+        if let Some(Ok(r)) = self.adding.as_ref().map(Receiver::try_recv) {
+            (self.adding, self.wrong) = (None, r.err().map(|e| crate::engine::sentence(&words::reason(&e))));
+        }
+        if !update::can_be_added() && self.adding.is_none() {
+            return;
+        }
+        let add = row(ui, w().in_menu, w().in_menu_about, |ui| ui.add_enabled_ui(self.adding.is_none(), |ui| button(ui, w().add_to_menu).clicked()).inner);
+        if add {
+            let ((tx, rx), ctx) = (channel(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(update::add_to_menu());
+                ctx.request_repaint();
+            });
+            self.adding = Some(rx);
+        }
+        line(ui);
+    }
 }
 
 /// In front of the editor.
@@ -434,17 +506,33 @@ pub fn place_name(f: &Path) -> String {
 
 /// A name with an explanation below it, and something to use at the right.
 fn row<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    row_with(ui, None, name, about, control)
+}
+
+/// The same with a coloured dot before the name.
+pub fn row_with<R>(ui: &mut Ui, mark: Option<Color32>, name: &str, about: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     // As wide as it was in the last picture, so that the text ends before it.
     let id = ui.scope_id().with(("row", name));
     let used = ui.data(|d| d.get_temp(id)).unwrap_or(110.0_f32);
     let room = (ui.available_width() - used - 16.0).max(60.0);
-    let high = |text: &str, font: FontId| ui.painter().layout(text.into(), font, colors().text, room).size().y;
-    let height = (high(name, medium(12.5)) + 2.0 + high(about, FontId::proportional(12.0))).max(32.0);
+    let aside = if mark.is_some() { 16.0 } else { 0.0 };
+    let high = |text: &str, font: FontId, room: f32| ui.painter().layout(text.into(), font, colors().text, room).size().y;
+    let first = high(name, medium(12.5), room - aside);
+    let height = (first + 2.0 + high(about, FontId::proportional(12.0), room)).max(32.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     ui.scope_builder(UiBuilder::new().max_rect(r.with_max_x(r.left() + room)).layout(Layout::top_down(Align::Min)), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add(Label::new(RichText::new(name).font(medium(12.5))).wrap());
-        ui.add(Label::new(dim(about)).wrap());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if let Some(c) = mark {
+                ui.painter().circle_filled(ui.cursor().left_top() + vec2(4.0, first / 2.0), 4.0, c);
+                ui.add_space(aside);
+            }
+            ui.add(Label::new(RichText::new(name).font(medium(12.5))).wrap());
+        });
+        if !about.is_empty() {
+            ui.add(Label::new(dim(about)).wrap());
+        }
     });
     let shown = ui.scope_builder(UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)), control);
     let now = shown.response.rect.width();
@@ -1024,22 +1112,6 @@ pub fn amount(bytes: u64) -> String {
         b if b >= 1e6 => n.megabytes(b, 0),
         b => n.kilobytes(b),
     }
-}
-
-fn about(ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        crate::logo::show(ui, 60.0, None);
-        ui.add_space(6.0);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            ui.label(RichText::new("Swoomo").font(strong(18.0)));
-            ui.label(dim(w().what));
-            ui.label(dim((w().version)(env!("CARGO_PKG_VERSION"))));
-        });
-    });
-    ui.add_space(4.0);
-    ui.label(w().rights);
-    ui.add(Label::new(dim(w().licence)).wrap());
 }
 
 #[cfg(test)]

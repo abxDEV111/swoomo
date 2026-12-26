@@ -176,6 +176,8 @@ pub struct Bar<'a> {
     pub open: Option<Panel>,
     /// The shortcut that starts and stops, if it works here.
     pub keys: Option<&'a str>,
+    /// U9. The settings have something new to say.
+    pub news: bool,
 }
 
 /// The body with its edge and shadow.
@@ -445,6 +447,10 @@ pub fn bar(ui: &mut Ui, whole: Rect, b: &Bar) -> Out {
     row.small(Icon::OpenVideo, w().open_video, Some(is_open(Panel::Videos)), Press::Open(Panel::Videos));
     row.small(Icon::Cards, words::projects().title, None, Press::Projects);
     row.small(Icon::Gear, w().settings, Some(is_open(Panel::Settings)), Press::Open(Panel::Settings));
+    if b.news {
+        let at = pos2(row.x - 12.0, whole.center().y - 9.0);
+        row.ui.painter().circle(at, 4.0, colors().accent, Stroke::new(1.5, colors().panel));
+    }
     row.x += 6.0;
 
     let r = row.next(whole.right() - 8.0 - row.x);

@@ -75,6 +75,8 @@ else
 fi
 # A made-up camera. Never the real one.
 export SWOOMO_FAKE_CAMERA=1
+# U9. And nobody here asks GitHub for new versions.
+export SWOOMO_UPDATE_FROM=
 export HOME=/root/home XDG_RUNTIME_DIR=/run/user/0 DISPLAY=:9 PULSE_SERVER=unix:/run/user/0/pulse.sock
 mkdir -p $HOME $XDG_RUNTIME_DIR; chmod 700 $XDG_RUNTIME_DIR; mkdir -p /tmp/.X11-unix
 Xvfb :9 -screen 0 1920x1080x24 >/dev/null 2>&1 &

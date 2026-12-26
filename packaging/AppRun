@@ -8,7 +8,12 @@ for f in /usr/lib/x86_64-linux-gnu/libxcb.so.1 /usr/lib64/libxcb.so.1 /usr/lib/l
   grep -q xcb_send_request_with_fds64 "$f" || export LD_LIBRARY_PATH="$here/old${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   break
 done
+# Links to this file have the names of both programs.
+name=${ARGV0:-$0}; name=${name##*/}
+[ "$name" != swoomo-app ] || exec "$here/swoomo-app" "$@"
+# In a terminal, `swoomo` alone says what it can do. From a file manager it opens.
+[ "$name$#" != swoomo0 ] || [ ! -t 1 ] || exec "$here/swoomo"
 case "${1:-}" in
-  "" | --record | --done | --edit) exec "$here/swoomo-app" "$@" ;;
+  "" | --record | --done | --edit | --projects) exec "$here/swoomo-app" "$@" ;;
   *) exec "$here/swoomo" "$@" ;;
 esac

@@ -14,7 +14,8 @@ path = "src/main.rs"
 anyhow.workspace = true
 lexopt = "0.3"
 rustix = { workspace = true, features = ["process"] }
-serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
 signal-hook = "0.3"
 swoomo-audio = { path = "../audio" }
 swoomo-camera = { path = "../camera" }
@@ -24,6 +25,14 @@ swoomo-cursors = { path = "../cursors" }
 swoomo-export = { path = "../export" }
 swoomo-project = { path = "../project" }
 swoomo-recorder = { path = "../recorder" }
+
+# U9. Only `update.rs` speaks with the network. `ring` for the certificates, the
+# signature and the sums: the other choices do not fit our licence or old systems.
+# The list of trusted certificates is the one of the system.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
 
 [dev-dependencies]
 tempfile = "3"

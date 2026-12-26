@@ -38,6 +38,7 @@ use crate::manage::{self, Naming, why_not};
 use crate::settings::{self, NewLook, Settings};
 use crate::settings_window::{self, Page, SettingsWindow};
 use crate::shelf::Shelf;
+use crate::update::Updates;
 use crate::theme::{self, button, colors, dim, icon_button, pulled, sheet, steers, title};
 use crate::words::{self, editor as w, why};
 use background::Background;
@@ -177,6 +178,8 @@ pub struct Editor {
     /// The settings of the app, and their window while it is open.
     settings: Shared<Settings>,
     settings_window: Option<SettingsWindow>,
+    /// U9. Only for the settings: nothing disturbs in the editor.
+    updates: Updates,
     /// What the preview shows.
     look: Arc<Edit>,
     preview: Preview,
@@ -349,6 +352,7 @@ impl Editor {
             help: false,
             settings,
             settings_window: None,
+            updates: Updates::start(&cc.egui_ctx, None, None),
             project,
             edit,
             preview,
@@ -459,7 +463,7 @@ impl Editor {
     }
 
     fn open_settings(&mut self) {
-        self.settings_window = Some(SettingsWindow::new(Page::General));
+        self.settings_window = Some(SettingsWindow::new(Page::General, self.updates.clone()));
     }
 
     fn play_or_pause(&mut self) {
@@ -1109,7 +1113,7 @@ impl Editor {
             Ask::CutAtMarkers => self.cut_at_markers(),
             Ask::Draw(on) => self.draw(on),
             Ask::HideKey(i, hidden) => self.hide_key(i, hidden),
-            Ask::Settings(page) => self.settings_window = Some(SettingsWindow::new(page)),
+            Ask::Settings(page) => self.settings_window = Some(SettingsWindow::new(page, self.updates.clone())),
             Ask::Zoom(i, new) => self.change_zoom(i, new),
             Ask::Click => play::once(click_alone(self.edit.click.sound, self.edit.click.volume)),
             Ask::Speak(again) => self.open_speak(again, ctx),

@@ -1,3 +1,4 @@
+use crate::versions::{own_command, running_file};
 use anyhow::Context;
 use std::path::{Path, PathBuf};
 
@@ -71,7 +72,7 @@ fn own_folder(variable: &str, usual: &str) -> anyhow::Result<PathBuf> {
 /// The `swoomo` command as the desktop should run it, also after this program
 /// ends. An AppImage's own folder disappears then, but the file itself stays.
 pub fn lasting_command() -> PathBuf {
-    std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()).map_or_else(|| program("swoomo"), PathBuf::from)
+    own_command("swoomo").or_else(running_file).unwrap_or_else(|| program("swoomo"))
 }
 
 /// Another of Swoomo's programs: beside this one, or installed.

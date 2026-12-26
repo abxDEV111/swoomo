@@ -323,6 +323,11 @@ fn parts(t: SystemTime) -> libc::tm {
     }
 }
 
+/// "Today, 14:02", for a time in seconds since 1970.
+pub fn when_was(seconds: u64) -> String {
+    when(UNIX_EPOCH + Duration::from_secs(seconds), SystemTime::now())
+}
+
 fn when(t: SystemTime, now: SystemTime) -> String {
     let (then, today) = (parts(t), parts(now));
     let yesterday = parts(now - Duration::from_secs(86400));

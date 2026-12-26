@@ -967,6 +967,29 @@ Checks of 0.22.0 (26 December 2026), all on invisible desktops and with a made-u
 - **Found with the tests, and corrected in them:** the test spoke for only one second, and with other work beside it a single click took 1.3 to 1.5 s. It speaks for three seconds now. The language test expected a project file that Swoomo used to write when it muted a silent microphone by itself. The test of the old systems counted the left and the right channel together, and so got 3 LUFS too much.
 - Not tried: a real microphone, and a voice longer than a few seconds in the real window.
 
+## Phase 5, step 1 of 4: install and update
+
+One file for all systems, which updates itself after asking (U9). The owner approved six pictures of it first.
+
+**Decisions (owner, 26 December 2026):** only the AppImage, from GitHub Releases. Swoomo asks before it updates. GitHub will build, and the owner signs with a key that is only on their computer.
+
+- **It asks a file and not GitHub's API.** The API allows 60 requests an hour from one address. The link `releases/latest/download/` answered 75 requests in 42 s, all of them, in 0.36 s on average, and names no limit.
+- **The certificates of the system, not our own list.** The list for Rust has a licence that `deny.toml` does not allow. Those of CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10 work with GitHub, also after its two redirections. On a very small system the package `ca-certificates` may be missing, and then Swoomo says that it cannot reach the server.
+- **A file, and not unpacked each time.** The AppImage starts in 0.05 s as it is. Where FUSE is missing, `install` unpacks it once. `--appimage-extract-and-run` would leave 74 MB in `/tmp` at every start.
+- **Adding to the menu copies the file into the home folder.** An entry that leads to the folder of downloads would break when somebody tidies up there.
+- **The AppImage has 30 MB, before 29.** That is the part that speaks with the network.
+
+Checks of 0.23.0 (26 December 2026), all on invisible desktops or in containers, with a made-up release on this computer:
+
+- `scripts/test-update.sh`: 150 checks on this laptop, with the windows on both X11 desktops, and in CentOS 7 and Ubuntu 18.04. Install, update during a recording, go back, a file that has moved to another address, and remove. Refused are a changed file, a changed answer, the key of somebody else, an older version, half a download, a folder without permission and a full disk. Without a network, `swoomo update` says so and ends.
+- `scripts/check.sh x11`: 401 tests, licences, lints and the X11 tests. The first run found one line for the lints, and a file name that a test took for a text without translation. Both are repaired, and the lints and the tests of the two crates ran again.
+- `scripts/test-bar.sh`: 272 checks. `scripts/test-projects.sh`: 148. `scripts/test-editor.sh`: 1286 in 46 parts.
+- `scripts/test-languages.py`: two new parts for the messages of new versions, with 12 states each. All 12 parts are clean in six languages, two of them only in a second run: with four parts at once, a click came before the page was there.
+- `scripts/old-systems.sh`: both packages pass on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10.
+
+- **Found on the way, and repaired:** the button that adds the shortcuts to GNOME never worked, since 0.1.0. `gsettings` refuses a text that begins with a quote, and the path of the program did. It matters where the desktop itself gives no shortcuts, as GNOME 42 on Wayland. A test now writes them, reads them and removes them, in settings of its own.
+- Not tried: a real release on GitHub, which comes in step 2. The button in GNOME 42 on Wayland, with the real desktop. A computer behind a proxy.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

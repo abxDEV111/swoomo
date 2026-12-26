@@ -10,6 +10,24 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.23.0 (26 December 2026)
+
+### New
+
+- Swoomo installs with one line, without a password: into your home folder and into the menu, with its icon. The same line with `--remove` takes it away again, and your recordings stay.
+- A file that you have downloaded by hand offers to add itself to the menu at the first start.
+- Swoomo says when there is a new version and what is new in it, and updates with one click. You can go on recording meanwhile.
+- "Later" asks again the next day, and "Skip this version" waits for the one after it. In the settings, under About, you can look at any time, or switch the daily look off.
+- If a new version is worse for you, one click goes back to the one before.
+
+### Changed
+
+- Once a day at most, Swoomo asks GitHub for the number of the newest version. It sends nothing about you, and the first page says so before it happens.
+
+### Fixed
+
+- On older GNOME desktops with Wayland, adding the shortcuts to GNOME did not work.
+
 ## 0.22.0 (26 December 2026)
 
 ### New

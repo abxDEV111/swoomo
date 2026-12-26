@@ -138,6 +138,16 @@ mod tests {
         "{} has no pictures",
         // A picture of a project that cannot be read is made again.
         "not a cover",
+        // U9. Only for `swoomo update` and `swoomo install` in a terminal.
+        "it does not answer",
+        "it does not start",
+        "it is not Swoomo",
+        "no answer",
+        "only the AppImage of Swoomo can be added to the menu",
+        "Swoomo is not installed here",
+        "there is no version to go back to",
+        "this Swoomo is not an AppImage, so it cannot go back",
+        "this Swoomo is not an AppImage, so it cannot update itself. The newest one is here",
         "too large",
     ];
 

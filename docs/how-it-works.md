@@ -13,6 +13,7 @@ For people who read or change the code. This file says what Swoomo does and why.
 - [Export](#export)
 - [What Linux does not allow, and what Swoomo does instead](#what-linux-does-not-allow-and-what-swoomo-does-instead)
 - [Permission and privacy](#permission-and-privacy)
+- [Installing and updating](#installing-and-updating)
 - [Old systems](#old-systems)
 - [Feature IDs](#feature-ids)
 
@@ -45,7 +46,7 @@ screen and pointer     microphone, sound, camera     click helper (Wayland only)
 | `crates/input-helper` | The small program that reads clicks on Wayland |
 | `crates/keys` | Decides which keys may be saved at all, and the small program that reads them on Wayland |
 | `crates/recorder` | One clock for everything, pauses, and writing that survives a crash |
-| `crates/control` | The private sockets, and the folders of the user |
+| `crates/control` | The private sockets, the folders of the user, and what is known about new versions |
 | `crates/project` | The project folder and its files |
 | `crates/motion` | Automatic zooms, and the paths of camera and pointer |
 | `crates/cursors` | Knows the shape of a recorded pointer, and draws our own |
@@ -53,7 +54,7 @@ screen and pointer     microphone, sound, camera     click helper (Wayland only)
 | `crates/render` | Draws one picture, on the graphics card or on the processor |
 | `crates/media` | Matroska, JPEG, OpenH264, and FFmpeg with x264 |
 | `crates/export` | Works out what stands where at each moment. Export, preview, sound, small copy, import |
-| `crates/cli` | The command `swoomo` |
+| `crates/cli` | The command `swoomo`, with installing and updating |
 
 `motion` holds only numbers, with no files and no pictures. So it can be tested without a screen. `spikes/` has test tools that are not part of the app.
 
@@ -247,15 +248,42 @@ Which desktops were tested is in [`decisions.md`](decisions.md#cursor-source-by-
 - **On Wayland, reading the keyboard needs `sudo swoomo allow-keys`.** It copies `swoomo-keys` to `/usr/local/lib/swoomo`, where only the administrator can change it, and gives it the group that may read keyboards. The user does not get into that group. Other programs can start the helper too, and then learn shortcuts, but never a letter. `sudo swoomo allow-keys --undo` takes it back, and so does removing the `.deb`.
 - The click helper is a program of its own without network, and runs only while recording. It prints the time and the button, and nothing else.
 - The rule for it (`packaging/70-swoomo-clicks.rules`) opens mice and touchpads to the user who is logged in. The `.deb` brings it switched off. Never tell people to join the group `input`: that opens every device to every program.
-- Nothing is sent anywhere.
+- **Nothing is sent anywhere, with one exception:** once a day at most, Swoomo asks GitHub for the number of the newest version (U9). The question says nothing but `swoomo`. GitHub sees the address of the computer, as with every page. The first page names this before it happens, and it can be switched off there and in the settings. A test reads the question and refuses every other word in it.
 - For passwords there is the mask Cover, which leaves nothing. Blurred or coarse letters can sometimes be guessed.
+
+## Installing and updating
+
+Swoomo is one file, an AppImage, for all systems. `packaging/install.sh` puts it into the home folder, without a password. For a file that somebody has downloaded by hand, the first page offers the same (`swoomo install`):
+
+| Place | What |
+| --- | --- |
+| `~/.local/lib/swoomo/Swoomo.AppImage` | The program, and with `.previous` behind it the version before |
+| `~/.local/lib/swoomo/unpacked` | Only where the file cannot start as it is, because FUSE is missing |
+| `~/.local/lib/swoomo/swoomo`, `swoomo-app` | Links to what starts. The menu and the shortcuts use them |
+| `~/.local/bin` | The same commands for the terminal. Another program with that name stays |
+| `~/.local/share` | The entry in the menu, and its icon |
+| `~/.config/swoomo/versions.json` | What the last look found, "Later" and "Skip", and the version before |
+
+**Looking.** Only `swoomo update` speaks with the network (`crates/cli/src/update.rs`). It asks for `latest.json`, which lies beside every release. That file has the newest number, what is new in six languages, and the address, size and SHA-256 of the AppImage. It is signed with an Ed25519 key that only the owner has. The signature is for the exact letters of `latest` in there, so nothing has to be written in one certain way.
+
+**Updating.** The new file is loaded beside the old one, its sum is checked, and it has to start and say its number. Only then it takes the place of the old one, in one move. So nobody ever has half a Swoomo, and what runs goes on with the old file. "Start again now" starts the new one in the same process, and closes the old file. `swoomo update --back` returns to the version before, and then stays quiet about the newer one.
+
+**What it refuses:** a file or an answer that somebody has changed, the key of somebody else, a lower number, and a download that stops early.
+
+**Removing.** `install.sh --remove` or `swoomo install --undo` takes away the shortcuts that Swoomo has added to GNOME, and everything in the table except its last line. Recordings, looks and settings stay.
+
+- The first installation trusts GitHub and HTTPS. The signature protects every update after that.
+- The AppImage may lie anywhere, because only its address in the signed file counts. So the files can move to another server without anybody installing again.
+- The certificates are those of the system. Those of CentOS 7 still work with GitHub.
+- The window never asks by itself: it starts `swoomo update`, and reads what that writes down. So all windows know the same. The card shows only above an idle bar, never while something is recorded, saved or opened, and it leaves the keyboard where it is. The editor shows nothing, except in Settings › About.
+- For tests, `SWOOMO_UPDATE_FROM` and `SWOOMO_UPDATE_KEY` name another place and its key. An empty place means that nobody is asked. Who can set these for a user could replace the programs of that user anyway.
 
 ## Old systems
 
 - The programs need only glibc 2.17, as in CentOS 7. libpipewire and libinput are loaded while Swoomo runs. If one is missing, one feature is missing, and a message says so.
 - The window uses `wgpu`, and plain OpenGL if that fails. Without a usable graphics card, the processor draws the video.
 - Without the portal, Swoomo records through X11.
-- `scripts/old-systems.sh` tests both packages on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10.
+- `scripts/old-systems.sh` tests both packages on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10, and `scripts/test-update.sh` the updates.
 
 ## Feature IDs
 
@@ -353,3 +381,4 @@ Code, tests and commits name features by these IDs. Some numbers are missing: th
 | U6 | Logo | Four wings of a wasp |
 | U7 | Versions | One number for the whole app |
 | U8 | All projects | A window with cards or a list: search, sort, rename, delete with undo, show in folder |
+| U9 | Install and update | One file for all systems, without a password. Swoomo says when there is a new version, updates with one click, and can go back |

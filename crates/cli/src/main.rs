@@ -1,5 +1,7 @@
 mod allow;
+mod install;
 mod record;
+mod update;
 
 use anyhow::{Context, bail, ensure};
 use lexopt::prelude::*;
@@ -52,6 +54,10 @@ Swoomo, a screen recorder with smooth zooms
   swoomo info PROJECT            show what a project contains
   sudo swoomo allow-keys [--undo]
                                  let Swoomo see shortcuts on Wayland
+  swoomo update                  get the newest version (only the AppImage)
+      --look                     only say whether there is one
+      --back                     return to the version before
+  swoomo install [--undo]        put the AppImage into your home folder and the menu
 
 Swoomo is free software under the GNU AGPL, version 3 or later. It comes with
 no warranty.
@@ -90,6 +96,8 @@ fn run() -> anyhow::Result<()> {
             return record::record(record_args(args)?);
         }
         "allow-keys" => return allow::allow_keys(args),
+        "update" => return update::update(args),
+        "install" => return install::install(args),
         "export" => return export(args),
         "import" => return import(args),
         "zooms" => return zooms(&path(args)?.context("which project?")?),

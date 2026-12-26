@@ -11,9 +11,11 @@ use crate::manage::{self, Naming, why_not};
 use crate::settings::{self, Order, Settings};
 use crate::settings_window::{amount, place_name, waiting};
 use crate::theme::{self, button, choice, colors, cut_off, dim, focus_ring, icon_button, medium, named, primary_with, sheet, strong, title};
+use crate::update::{self, Step, Updates};
 use crate::videos::{Found, Search};
-use crate::words::{self, bar, editor, projects as w, reason, why};
+use crate::words::{self, bar, editor, projects as w, reason, settings as texts, why};
 use eframe::egui::{self, Align, Color32, FocusDirection, FontId, Key, Label, Layout, Margin, Modifiers, Popup, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, ViewportCommand, ViewportId, pos2, vec2};
+pub use list::when_was;
 use list::{List, One, sorted};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -75,6 +77,9 @@ pub struct Projects {
     /// Asks before this one is deleted for good.
     sure: Option<PathBuf>,
     message: Option<Message>,
+    /// U9. And whether "What is new" is open.
+    updates: Updates,
+    news: bool,
     search: Search,
     import: Option<Work<Opened>>,
     /// Nothing may end this program now.
@@ -204,6 +209,7 @@ impl Projects {
         });
         let busy = Arc::new(AtomicBool::new(false));
         serve(server, cc.egui_ctx.clone(), busy.clone());
+        let updates = Updates::start(&cc.egui_ctx, Some(&["--projects"]), Some(settings.clone()));
         Self {
             settings,
             list: List::start(&cc.egui_ctx),
@@ -218,6 +224,8 @@ impl Projects {
             gone: vec![],
             sure: None,
             message: None,
+            updates,
+            news: false,
             search: Search::No,
             import: None,
             busy,
@@ -279,7 +287,7 @@ impl Projects {
 
     /// Something else has the keyboard, or lies in front.
     fn covered(&self, ctx: &egui::Context) -> bool {
-        self.sure.is_some() || self.import.is_some() || matches!(self.search, Search::Here(_)) || self.naming.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
+        self.sure.is_some() || self.news || self.import.is_some() || matches!(self.search, Search::Here(_)) || self.naming.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
@@ -415,6 +423,7 @@ impl Projects {
             None => {}
         }
         self.busy.store(self.import.is_some() || self.naming.is_some(), Relaxed);
+        self.updates.may_restart(self.import.is_none());
         let Some(i) = &self.import else { return };
         let r = match i.result.try_recv() {
             Err(TryRecvError::Empty) => return ctx.request_repaint_after(Duration::from_millis(80)),
@@ -648,6 +657,53 @@ impl Projects {
         }
     }
 
+    /// U9. A new version, where the messages show, and what is new in it.
+    fn say_news(&mut self, ctx: &egui::Context, area: Rect) {
+        if self.news {
+            let step = self.updates.step();
+            let m = egui::Modal::new(egui::Id::unique("news")).frame(sheet(ctx)).show(ctx, |ui| {
+                ui.set_width(440.0_f32.min(ctx.content_rect().width() - 64.0));
+                self.updates.card(ui, &step)
+            });
+            self.news = !(m.inner || m.should_close() || step == Step::Newest);
+            return;
+        }
+        if self.message.is_some() || self.import.is_some() {
+            return;
+        }
+        let step = match self.updates.to_say() {
+            Some(Step::Failed(_)) if !self.covered(ctx) => return self.news = true,
+            Some(step @ (Step::Found(_) | Step::Ready(_))) => step,
+            _ => return,
+        };
+        let c = colors();
+        let at = pos2(area.center().x, area.bottom() - 16.0);
+        egui::Area::new(egui::Id::unique("new version")).order(egui::Order::Foreground).pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(at).show(ctx, |ui| {
+            egui::Frame::new().fill(c.panel).stroke(Stroke::new(1.0, c.line)).corner_radius(12.0).shadow(ctx.global_style().visuals.popup_shadow).inner_margin(Margin { left: 16, right: 7, top: 7, bottom: 7 }).show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = 32.0;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(update::headline(&step)).size(12.5));
+                    ui.add_space(4.0);
+                    let found = matches!(step, Step::Found(_));
+                    if found && update::quiet(ui, texts().what_is_new).clicked() {
+                        self.news = true;
+                    }
+                    if theme::primary(ui, if found { texts().update } else { texts().start_again }).clicked() {
+                        if found {
+                            self.updates.update();
+                            self.news = true;
+                        } else {
+                            self.updates.start_again();
+                        }
+                    }
+                    if icon_button(ui, Icon::Close, editor().close_message).clicked() {
+                        self.updates.later();
+                    }
+                });
+            });
+        });
+    }
+
     /// Above the row at the bottom.
     fn say(&mut self, ctx: &egui::Context, area: Rect) {
         let Some(m) = &mut self.message else { return };
@@ -722,6 +778,7 @@ impl eframe::App for Projects {
         self.ask(&ctx);
         self.video(&ctx);
         self.say(&ctx, area);
+        self.say_news(&ctx, area);
         if let Some(s) = &mut self.stats {
             s.count(begun.elapsed());
         }

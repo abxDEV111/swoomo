@@ -9,6 +9,7 @@ use crate::settings::Source;
 use crate::settings_window::{self, SettingsWindow, line, waiting};
 use crate::theme::{choice, colors, dim, icon_button, primary, segments, strong, title};
 use crate::tray::clock;
+use crate::update::Step;
 use crate::words::{bar as w, numbers};
 use eframe::egui::{self, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, ViewportCommand, ViewportId, WindowLevel, pos2, vec2};
 use std::time::{Duration, Instant};
@@ -29,6 +30,8 @@ pub struct Pop {
     used: bool,
     lost: Option<Instant>,
     asked: bool,
+    /// It shows something that came by itself.
+    uncalled: bool,
     /// A window of the desktop is open on top of it.
     busy: bool,
 }
@@ -39,11 +42,21 @@ impl App {
     pub fn above(&mut self, ctx: &egui::Context, v: &View, bar: Rect) -> Option<Rect> {
         let ready = matches!(v.stage, Stage::Ready | Stage::Done(_));
         let card = matches!(v.stage, Stage::Done(_)) || (ready && !v.unfinished.is_empty());
-        if !(self.panel.is_some() && ready || v.error.is_some() || card) || self.in_hand() {
+        // U9. It waits until nothing else is going on.
+        let quiet = matches!(v.stage, Stage::Ready) && !card && self.panel.is_none() && v.error.is_none() && !self.away && lock(&self.me.settings).setup_seen;
+        let update = if quiet { self.updates.to_say() } else { None };
+        if !(self.panel.is_some() && ready || v.error.is_some() || card || update.is_some()) || self.in_hand() {
             self.pop = None;
             return None;
         }
         let mut pop = self.pop.take().unwrap_or_default();
+        // Nobody has asked for that card, so it leaves the keyboard where it is.
+        // What somebody opens in its place takes it.
+        if update.is_some() {
+            (pop.asked, pop.uncalled) = (true, true);
+        } else if std::mem::take(&mut pop.uncalled) {
+            pop.asked = false;
+        }
         let margin = if self.composited { MARGIN } else { 0.0 };
         let id = ViewportId::from_hash_of("above");
         let size = pop.size.unwrap_or(vec2(460.0, 200.0));
@@ -84,11 +97,11 @@ impl App {
         // The bar's own window has room for it, or it gets a window.
         let inside = place.filter(|_| self.cover(ctx).is_some());
         let (used, here, escape, closed) = if let Some(p) = inside {
-            let used = self.card(ctx, p + Vec2::splat(margin), v, room, pop.size.is_some());
+            let used = self.card(ctx, p + Vec2::splat(margin), v, update.as_ref(), room, pop.size.is_some());
             ctx.input(|i| (used, i.viewport().focused == Some(true), i.key_pressed(Key::Escape), false))
         } else {
             ctx.show_viewport_immediate(id, b, |ui, _| {
-                let used = self.card(ui.ctx(), pos2(margin, margin), v, room, true);
+                let used = self.card(ui.ctx(), pos2(margin, margin), v, update.as_ref(), room, true);
                 ui.input(|i| (used, i.viewport().focused == Some(true), i.key_pressed(Key::Escape), i.viewport().close_requested()))
             })
         };
@@ -111,7 +124,12 @@ impl App {
         }
         let first = !lock(&self.me.settings).setup_seen;
         if escape || closed {
-            if self.panel.is_some() { self.close() } else { lock(&self.me.view).error = None }
+            match update {
+                Some(Step::Loading(..)) => {}
+                Some(_) => self.updates.later(),
+                None if self.panel.is_some() => self.close(),
+                None => lock(&self.me.view).error = None,
+            }
         }
         // A click anywhere else closes a panel, but not a message, and nothing
         // that waits for another window.
@@ -136,7 +154,7 @@ impl App {
     }
 
     /// The panel itself, at most as large as `room`. Returns its size.
-    fn card(&mut self, ctx: &egui::Context, at: Pos2, v: &View, room: Vec2, seen: bool) -> Vec2 {
+    fn card(&mut self, ctx: &egui::Context, at: Pos2, v: &View, update: Option<&Step>, room: Vec2, seen: bool) -> Vec2 {
         let area = egui::Area::new(egui::Id::unique("above")).fixed_pos(at).constrain(false);
         let shown = area.show(ctx, |ui| {
             if !seen {
@@ -147,12 +165,12 @@ impl App {
             let frame = egui::Frame::new().fill(colors().panel).stroke(Stroke::new(1.0, colors().line)).corner_radius(round).shadow(shadow);
             // The area itself offers only what the last picture needed.
             let all = UiBuilder::new().max_rect(Rect::from_min_size(at, room));
-            ui.scope_builder(all, |ui| frame.show(ui, |ui| self.contents(ui, v, room - Vec2::splat(2.0), round)).response.rect.size()).inner
+            ui.scope_builder(all, |ui| frame.show(ui, |ui| self.contents(ui, v, update, room - Vec2::splat(2.0), round)).response.rect.size()).inner
         });
         shown.inner
     }
 
-    fn contents(&mut self, ui: &mut Ui, v: &View, mut room: Vec2, round: u8) {
+    fn contents(&mut self, ui: &mut Ui, v: &View, update: Option<&Step>, mut room: Vec2, round: u8) {
         let panel = self.panel.filter(|_| matches!(v.stage, Stage::Ready | Stage::Done(_)));
         let welcome = !lock(&self.me.settings).setup_seen;
         if let (Some(Panel::Settings), false, Some(s)) = (panel, welcome, &mut self.settings) {
@@ -187,7 +205,10 @@ impl App {
                     line(ui);
                 }
             }
-            self.panel(ui, panel, v, room.y);
+            match update {
+                Some(step) => drop(self.updates.card(ui, step)),
+                None => self.panel(ui, panel, v, room.y),
+            }
         };
         // What fades out at the ends is square, so it stays inside the round
         // corners.

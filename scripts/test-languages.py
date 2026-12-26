@@ -19,8 +19,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import latest
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "target/languages"
@@ -37,6 +41,8 @@ PARTS = [
     "bar-1920x1080-light",
     "bar-1920x1080-dark",
     "bar-720x480-dark",
+    "news-1920x1080-dark",
+    "news-720x480-light",
 ]
 # A word that each language has on the screen, to know that it speaks.
 LANGUAGES = ["english", "german", "french", "italian", "russian", "chinese"]
@@ -49,6 +55,16 @@ PROJECTS = ["Projects", "Projekte", "Projets", "Progetti", "Проекты", "�
 AGAIN = ["Start again", "Neu beginnen", "Recommencer", "Ricomincia", "Начать заново", "重新开始"]
 KEEP = ["Keep", "Behalten", "Garder", "Conserva", "Оставить", "保留"]
 SAVE_KEYS = "Save the shortcuts that I press"
+LATER = ["Later", "Später", "Plus tard", "Più tardi", "Позже", "以后再说"]
+# U9. As long as they may be. What is new comes with a version, in every language.
+NEWS = {
+    "en": ["Texts and shapes can be copied from one project to another, together with their colours, borders and movement."],
+    "de": ["Texte und Formen lassen sich mitsamt ihren Farben, Rändern und Bewegungen aus einem Projekt in ein anderes kopieren."],
+    "fr": ["Les textes et les formes se copient d’un projet à l’autre, avec leurs couleurs, leurs bordures et leurs mouvements."],
+    "it": ["Testi e forme si possono copiare da un progetto all’altro, insieme ai loro colori, ai bordi e ai movimenti."],
+    "ru": ["Тексты и фигуры можно копировать из одного проекта в другой вместе с их цветами, рамками и движением."],
+    "zh": ["文字和形状现在可以连同颜色、边框和动画一起，从一个项目复制到另一个项目中。"],
+}
 PAGES = ["General", "Recording", "Editor", "Shortcuts", "Storage", "About"]
 # Names are the same everywhere, and so is what a person has written.
 SAME = r"Swoomo|Recording \d|English|Deutsch|Français|Italiano|Ctrl|Shift|Alt(\+|$)|Tab$|Esc$|Inter|/|x264|FFmpeg|egui|wgpu|MIT|BSD|GPL|OFL|OpenH264|cosmic-text|libjpeg|Made-up camera|Your (text|title)|(Twitter|YouTube|Instagram)$|^GIF$"
@@ -525,7 +541,7 @@ class Editor(Walk):
         self.until(lambda: self.count("Play the video"), 120)
         self.show("exported")
         self.press("Back to editing")
-        self.press("Export")
+        self.press("Export", 1.5)
         self.press("Format: ")
         self.press("GIF", 1.5)
         self.show("export-gif")
@@ -736,6 +752,111 @@ class Bar(Walk):
         subprocess.run([ROOT / "target/release/test-portal", "folder", self.home / name])
 
 
+class News(Bar):
+    """U9. A new version, from a made-up release, and the first page of a file that
+    somebody has downloaded."""
+
+    def serve(self):
+        """Says what it should, and gives half of the file, very slowly."""
+        key = self.home / "key.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", key], stderr=subprocess.DEVNULL, check=True)
+        (self.home / "new").write_bytes(bytes(35_000_000))
+        self.gives = True
+
+        class Answer(BaseHTTPRequestHandler):
+            def do_GET(it):
+                if it.path.endswith(".json"):
+                    content = self.answer
+                    it.send_response(200)
+                    it.end_headers()
+                    return it.wfile.write(content)
+                if not self.gives:
+                    return it.send_error(404)
+                it.send_response(200)
+                it.send_header("Content-Length", "35000000")
+                it.end_headers()
+                try:
+                    it.wfile.write(bytes(18_000_000))
+                    while True:
+                        time.sleep(5)
+                        it.wfile.write(b"0")
+                except OSError:
+                    pass
+
+            def log_message(*_):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        at = f"http://127.0.0.1:{server.server_address[1]}"
+        lines = {k: v * 3 for k, v in NEWS.items()}
+        self.answer = latest.signed(latest.latest(self.home / "new", "0.24.0", f"{at}/new", "https://example.org", lines), key).encode()
+        os.environ.update(SWOOMO_UPDATE_FROM=f"{at}/latest.json", SWOOMO_UPDATE_KEY=latest.public(key))
+
+    def know(self, **values):
+        """What the last look has found out."""
+        file = self.home / ".config/swoomo/versions.json"
+        new = file.with_suffix(".new")
+        new.write_text(json.dumps((json.loads(file.read_text()) if file.exists() else {}) | values))
+        new.rename(file)
+        time.sleep(0.3)
+
+    def walk(self):
+        self.serve()
+        # Our programs lie in a folder. This makes them those of an AppImage.
+        file = self.home / "Swoomo.AppImage"
+        file.write_text("#!/bin/sh\necho swoomo 0.0.1\n")
+        file.chmod(0o755)
+        os.environ.update(APPDIR=str(ROOT / "target/release"), APPIMAGE=str(file))
+        self.start()
+        # Not on a button, or its hint covers the next one.
+        self.x("mousemove", 10, 10)
+        self.show("first")
+        self.stop()
+        self.set(setup_seen=True, look_for_versions=False)
+        self.start()
+        self.press("Settings")
+        self.press("About")
+        self.show("about-not-looked")
+        address, os.environ["SWOOMO_UPDATE_FROM"] = os.environ["SWOOMO_UPDATE_FROM"], ""
+        self.stop()
+        self.start()
+        self.press("Settings")
+        self.press("About")
+        self.press("Look now", 1)
+        self.show("about-offline")
+        self.stop()
+        os.environ["SWOOMO_UPDATE_FROM"] = address
+        file.with_name(file.name + ".previous").write_text("")
+        self.know(previous={"version": "0.0.0", "file": f"{file}.previous"})
+        self.start()
+        self.press("Settings")
+        self.press("About")
+        self.press("Look now", 1)
+        self.show("about-found")
+        self.press("Update", 1.5)
+        self.show("about-loading")
+        self.key("Escape")
+        self.show("loading")
+        self.gives = False
+        self.press("Cancel", 1)
+        self.show("found", LATER)
+        self.press("Update", 1)
+        self.show("failed")
+        self.press("Settings")
+        self.press("About")
+        self.show("about-failed")
+        self.key("Escape")
+        self.press("Close")
+        self.know(ready={"version": "0.24.0", "file": str(file)}, later=0)
+        self.show("ready", LATER)
+        self.press("Settings")
+        self.press("About")
+        self.show("about-ready")
+        self.know(ready=None, newest={"version": "0.0.1"})
+        self.show("about-newest")
+
+
 class Projects(Editor):
     """U8. The window with all projects."""
 
@@ -790,11 +911,18 @@ class Projects(Editor):
         self.press("Search")
         self.x("type", "--delay", 20, "999")
         self.show("nothing-found")
+        # U9.
+        file = self.home / ".config/swoomo/versions.json"
+        file.write_text(json.dumps({"newest": {"version": "99.0.0", "size": 35_000_000, "news": {k: v * 3 for k, v in NEWS.items()}}}))
+        self.until(lambda: self.count("What is new"))
+        self.show("new-version")
+        self.press("What is new")
+        self.show("what-is-new")
 
 
 def walk(part):
     """One part, inside of its box."""
-    one = {"editor": Editor, "projects": Projects, "bar": Bar}[part.split("-")[0]](part)
+    one = {"editor": Editor, "projects": Projects, "bar": Bar, "news": News}[part.split("-")[0]](part)
     try:
         one.walk()
         print(f"finished, {one.shown} states in {len(LANGUAGES)} languages")
@@ -811,7 +939,7 @@ def start_all(parts):
         what, size, _ = part.split("-")
         width, height = map(int, size.split("x"))
         # The editor has room around it. The bar gets a screen of this size.
-        screen = f"{max(width, 1920)}x{max(height, 1080) + 60}" if what != "bar" else size
+        screen = f"{max(width, 1920)}x{max(height, 1080) + 60}" if what not in ("bar", "news") else size
         log = open(OUT / f"{part}.log", "w")
         jobs.append((part, subprocess.Popen(["scripts/x11-box.sh", __file__, part], cwd=ROOT, env=os.environ | {"SCREEN": screen}, stdout=log, stderr=log)))
     failed = False

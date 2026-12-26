@@ -5,7 +5,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- We are in Phase 4, which began on 25 December 2026: its steps are in `plan.md`. Stop after each step. When something in `plan.md` is done and checked, change its `[ ]` to `[x]`, and never before. Keep the file short: explanations go into `docs/how-it-works.md`, measurements into `docs/decisions.md`. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
+- We are in Phase 5, which began on 26 December 2026: its steps are in `plan.md`. Stop after each step. When something in `plan.md` is done and checked, change its `[ ]` to `[x]`, and never before. Keep the file short: explanations go into `docs/how-it-works.md`, measurements into `docs/decisions.md`. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - The approved look of the editor is in `docs/design/`: pictures, colours, sizes and the logo. It is only on the owner's computer, and never in git.
 - Colours only from `theme.rs`, texts only from `words/`. Every control needs a name (`named`), for screen readers and for the tests.
 - A new text needs all six languages (U5), in the same commit. Without one of them, nothing builds. The rules of each language are at the top of its file in `words/`. What the crates report in English is translated in `words/reasons.rs`, and a test finds what is missing. After a change to Chinese texts, run `scripts/chinese-font.py`.
@@ -44,6 +44,7 @@ scripts/package.sh         # AppImage and .deb in target/package/
 scripts/old-systems.sh     # installs and tests both in old distributions (docker)
 ```
 
+- `scripts/test-update.sh` installs the AppImage as a new user would, updates it to a made-up version, goes back and removes it, here and in old distributions, and with the windows on both X11 desktops. Run `scripts/package.sh` before it, and both after every change to `crates/cli/src/update.rs`, `install.rs`, `packaging/install.sh`, `packaging/AppRun` or `apps/desktop/src/update.rs`. `scripts/test-update.sh gnome` runs one part. Pictures are in `target/update/`.
 - `scripts/x11-box.sh <command>` runs a program on an invisible 1080p X11 screen, so nothing shows on the desktop. It has its own silent sound server. `SCREENS=2` gives two screens.
 - `scripts/wayland-box.sh <command>` does the same on Wayland with GNOME's window manager. It cannot record: use `swoomo-app --fake`.
 - `scripts/gnome-box.sh <command>` is the closest to a real GNOME desktop on X11: its window manager, drawn by the real graphics card.
@@ -74,6 +75,8 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 - Speaking afterwards (A8): the top of `crates/project/src/take.rs` explains how a new voice (a take) belongs to its picture, and `crates/export/src/takes.rs` saves and deletes the files. `scripts/voice-sync.sh [x11|gnome]` measures it against the picture. Tests never open the real microphone: the boxes set `SWOOMO_FAKE_VOICE`.
 - Music (A3) is in `crates/export/src/music.rs`, sounds of clicks (C9) in `clicks.rs` beside it, and both reach the ear only through `sound.rs`. `Quieter` says when somebody speaks. The music files for tests in `crates/export/tests/music` are plain tones that `make.sh` made: never put real music into the repository.
 - In the boxes, the made-up microphone reads aloud what `SWOOMO_FAKE_VOICE` names. `SWOOMO_FAKE_VOICE=` in front is a microphone in which nobody speaks. Never put another voice into the repository without a licence for it: ours, `crates/audio/tests/voice.wav`, is CC0.
+- New versions (U9): only `crates/cli/src/update.rs` speaks with the network, and it says nothing about the user. The windows start it and read `versions.json`. The number of this program comes from `mine()`, never from `CARGO_PKG_VERSION`, or the tests cannot change it. In the boxes `SWOOMO_UPDATE_FROM` is empty, so no test asks GitHub: keep it so.
+- The key that signs releases is only on the owner's computer, with a password. Never ask for it, copy it, or put it into the repository or GitHub. Tests make a key of their own in `scripts/made-up-release.py`.
 - GIFs (X2) are made in `crates/export/src/gif.rs` by `gifski`.
 - Wallpapers are drawn in `crates/export/src/wall.rs`. Never change or remove one: old projects would look different. The example `papers` of `swoomo-export` draws a sheet of all.
 - Videos of other programs (R17): `swoomo import VIDEO` makes a project from one, and the top of `crates/export/src/import.rs` explains how. The video stays as it is, FFmpeg reads it (`crates/media/src/foreign.rs`), and a list of its pictures lies beside it. Ask `Movie::is_import` for what such a project does not have: a pointer, clicks, a camera and automatic zooms.

@@ -117,6 +117,11 @@ pub fn number() -> usize {
     NOW.load(Relaxed)
 }
 
+/// The code of the language that speaks now, such as "de".
+pub fn code() -> &'static str {
+    now().code
+}
+
 fn now() -> &'static Words {
     &ALL[number()]
 }

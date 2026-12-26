@@ -19,6 +19,7 @@ mod shelf;
 mod shortcuts;
 mod theme;
 mod tray;
+mod update;
 mod videos;
 mod wayland;
 mod words;
@@ -68,6 +69,16 @@ fn args() -> Result<Args, String> {
             Some("--projects") => a.projects = true,
             Some("--version") => {
                 println!("swoomo-app {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            // U9. `swoomo install --undo` takes away what leads to a program
+            // that is no longer there.
+            Some("--forget") => {
+                if shortcuts::gnome::added()
+                    && let Err(e) = shortcuts::gnome::remove()
+                {
+                    eprintln!("the shortcuts of the desktop are still there: {e:#}");
+                }
                 std::process::exit(0);
             }
             _ => return Err(HELP.into()),

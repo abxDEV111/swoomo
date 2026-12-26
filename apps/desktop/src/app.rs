@@ -10,6 +10,7 @@ use crate::picker::{Answer, Picker, Place, Pointed, Pointing};
 use crate::settings::{Settings, Source};
 use crate::settings_window::{Page, SettingsWindow};
 use crate::theme::{self, colors};
+use crate::update::{self, Updates};
 use crate::videos::{Found, Search};
 use crate::wayland::Region;
 use crate::words::{self, bar as w, numbers, why};
@@ -60,6 +61,8 @@ pub struct App {
     /// U3. While they are open, and the page that they had last.
     pub settings: Option<SettingsWindow>,
     page: Page,
+    /// U9.
+    pub updates: Updates,
     pub pop: Option<Pop>,
     /// The bar's screen has no room for names on its buttons.
     narrow: bool,
@@ -109,7 +112,7 @@ pub struct App {
     /// How many warnings there are, and when that changed.
     warned: (usize, Instant),
     /// Nobody uses the bar, so it does not film or listen.
-    away: bool,
+    pub away: bool,
     /// It has made room for the editor.
     made_room: bool,
     /// Where the user put the bar: its bottom middle, in screen pixels. Every new
@@ -355,6 +358,7 @@ impl App {
         theme::shadows(&cc.egui_ctx, composited && !draws_slowly(cc));
         let me = engine::start(&cc.egui_ctx, server, start);
         let first = !lock(&me.settings).setup_seen;
+        let updates = Updates::start(&cc.egui_ctx, Some(&[]), Some(me.settings.clone()));
         let x11 = on_x11();
         let mut app = Self {
             me,
@@ -364,6 +368,7 @@ impl App {
             panel_x: None,
             settings: None,
             page: Page::default(),
+            updates,
             pop: None,
             narrow: false,
             monitors: x11::monitors().unwrap_or_default(),
@@ -437,7 +442,7 @@ impl App {
                     ctx.request_repaint();
                 });
             }
-            Panel::Settings => self.settings = Some(SettingsWindow::new(self.page)),
+            Panel::Settings => self.settings = Some(SettingsWindow::new(self.page, self.updates.clone())),
         }
     }
 
@@ -447,6 +452,10 @@ impl App {
             // The welcome page came first. Whatever closes it, it was seen.
             if !lock(&self.me.settings).setup_seen {
                 self.change(|s| s.setup_seen = true);
+                if self.settings.as_ref().is_some_and(SettingsWindow::wants_menu) {
+                    let me = self.me.clone();
+                    std::thread::spawn(move || update::add_to_menu().map_err(|e| me.fail(&words::reason(&e))));
+                }
             }
         }
         if let Some(s) = self.settings.take() {
@@ -505,6 +514,7 @@ impl eframe::App for App {
         if std::mem::replace(&mut self.made_room, v.away.is_some()) && v.away.is_none() {
             self.bar_at = None;
         }
+        self.updates.may_restart(matches!(v.stage, Stage::Ready));
         self.away = v.away.is_some() || ctx.input(|i| i.viewport().minimized == Some(true));
         // The meters go on until the recorder listens itself. When nobody does,
         // some speakers return to long blocks, and up to 2 s would be missing.
@@ -769,6 +779,7 @@ impl App {
             countdown: s.countdown,
             open: self.panel,
             keys: keys.as_deref(),
+            news: self.updates.waits(),
         };
         bar::bar(ui, r, &b)
     }

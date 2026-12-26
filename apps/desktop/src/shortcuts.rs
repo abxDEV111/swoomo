@@ -279,7 +279,11 @@ pub mod gnome {
     const BASE: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings";
 
     fn gsettings(args: &[&str]) -> anyhow::Result<String> {
-        let o = Command::new("gsettings").args(args).output().context(w().no_gsettings)?;
+        let mut command = Command::new("gsettings");
+        // Never the real ones of whoever runs the tests.
+        #[cfg(test)]
+        command.env("GSETTINGS_BACKEND", "keyfile").env("XDG_CONFIG_HOME", super::tests::made_up_settings());
+        let o = command.args(args).output().context(w().no_gsettings)?;
         ensure!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr).trim());
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_owned())
     }
@@ -291,6 +295,12 @@ pub mod gnome {
     /// `['/a/', '/b/']` or `@as []`.
     pub(super) fn parse(list: &str) -> Vec<String> {
         list.split('\'').skip(1).step_by(2).map(str::to_owned).collect()
+    }
+
+    /// A text for `gsettings`. Without the quotes around it, a text that begins
+    /// with a quote is refused.
+    pub(super) fn text(s: &str) -> String {
+        format!("'{}'", s.replace('\\', r"\\").replace('\'', r"\'"))
     }
 
     pub(super) fn write(list: &[String]) -> String {
@@ -314,9 +324,9 @@ pub mod gnome {
         let commands = [(w().gnome_toggle, "record toggle", toggle), (w().gnome_pause, "toggle", pause)];
         for (path, (name, command, keys)) in paths().iter().zip(commands) {
             let at = format!("{SCHEMA}.custom-keybinding:{path}");
-            gsettings(&["set", &at, "name", name])?;
-            gsettings(&["set", &at, "command", &format!("\"{swoomo}\" {command}")])?;
-            gsettings(&["set", &at, "binding", &Keys::parse(keys)?.gnome()])?;
+            gsettings(&["set", &at, "name", &text(name)])?;
+            gsettings(&["set", &at, "command", &text(&format!("\"{swoomo}\" {command}"))])?;
+            gsettings(&["set", &at, "binding", &text(&Keys::parse(keys)?.gnome())])?;
         }
         let mut list = parse(&gsettings(&["get", SCHEMA, LIST])?);
         for p in paths() {
@@ -325,6 +335,13 @@ pub mod gnome {
             }
         }
         gsettings(&["set", SCHEMA, LIST, &write(&list)]).map(drop)
+    }
+
+    /// What GNOME has now: its list, or something about one of our two.
+    #[cfg(test)]
+    pub(super) fn shown(key: &str, which: Option<usize>) -> Vec<String> {
+        let at = which.map_or(SCHEMA.into(), |i| format!("{SCHEMA}.custom-keybinding:{}", paths()[i]));
+        parse(&gsettings(&["get", &at, key]).unwrap())
     }
 
     pub fn remove() -> anyhow::Result<()> {
@@ -367,5 +384,34 @@ mod tests {
         assert_eq!(list, ["/a/custom0/", "/a/custom1/"]);
         assert_eq!(gnome::write(&list), "['/a/custom0/', '/a/custom1/']");
         assert_eq!(gnome::write(&[]), "[]");
+    }
+
+    /// The shortcuts of GNOME go into a file there, and not to the desktop.
+    pub(super) fn made_up_settings() -> &'static std::path::Path {
+        static FOLDER: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+        FOLDER.path()
+    }
+
+    #[test]
+    fn r13_gnome_takes_the_shortcuts_and_gives_them_back() {
+        // Before the first shortcut, there is no list. Without GNOME, no test.
+        if gnome::remove().is_err() {
+            return eprintln!("not tried: GNOME's settings are not on this computer");
+        }
+        let list = || gnome::shown("custom-keybindings", None);
+        assert!(list().is_empty());
+        gnome::add("Ctrl+Alt+R", "Ctrl+Alt+P").unwrap();
+        // A second time changes them, and adds none.
+        gnome::add("Ctrl+Alt+R", "Super+Shift+F9").unwrap();
+        assert_eq!(list().len(), 2);
+        let command = gnome::shown("command", Some(0)).concat();
+        assert!(command.starts_with('"') && command.ends_with("\" record toggle"), "{command}");
+        assert_eq!(gnome::shown("binding", Some(0)), ["<Control><Alt>r"]);
+        assert_eq!(gnome::shown("binding", Some(1)), [Keys::parse("Super+Shift+F9").unwrap().gnome()]);
+        assert_eq!(gnome::shown("name", Some(0)), [w().gnome_toggle]);
+        gnome::remove().unwrap();
+        assert!(list().is_empty());
+        assert_eq!(gnome::shown("command", Some(0)), [""]);
+        assert_eq!(gnome::text(r"it's \ here"), r"'it\'s \\ here'");
     }
 }

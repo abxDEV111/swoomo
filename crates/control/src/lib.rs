@@ -2,6 +2,7 @@
 //! in, one line of JSON out. Only the same user can reach them.
 
 mod folders;
+pub mod versions;
 
 pub use folders::{cache_folder, can_be_used, config_folder, default_folder, lasting_command, missing_folder, program, recordings_folder, recordings_folders};
 
