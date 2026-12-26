@@ -20,6 +20,7 @@ mod events;
 mod item;
 mod keys;
 mod look;
+mod music;
 mod note;
 mod recording;
 mod rows;
@@ -34,6 +35,7 @@ pub use events::{Event, EventReader, EventWriter, Track};
 pub use item::{Comes, Form, Item, Kind};
 pub use keys::{KeyLook, KeyPart, KeyPlace, KeyStyle, Pressed};
 pub use look::{Look, Wall};
+pub use music::{ClickSound, Music};
 pub use note::{Motion, Note, NoteKind, TextStyle};
 pub use recording::*;
 pub use rows::{Row, Rows};
@@ -111,6 +113,11 @@ impl Project {
     /// E19. Where the user's own pictures lie. `Note::file` is a name in it.
     pub fn pictures(&self) -> PathBuf {
         self.dir.join("pictures")
+    }
+
+    /// A3. Where the user's own music lies. `Music::file` is a name in it.
+    pub fn music(&self) -> PathBuf {
+        self.dir.join("music")
     }
 
     /// Shapes of the cursor images, as far as they are known.

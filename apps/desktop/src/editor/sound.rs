@@ -1,9 +1,9 @@
-//! A1, A2. The group for sounds: how loud they are, and what happens to the
-//! microphone. `hearing.rs` does the work.
+//! A1, A2, A3. The group for sounds: how loud they are, what happens to the
+//! microphone, and the music. `hearing.rs` and `music.rs` do the work.
 
 use super::buttons::progress;
-use super::hearing::Hearing;
-use super::panel::notices;
+use super::music;
+use super::panel::{Ask, Video, notices};
 use super::timeline::Lane;
 use crate::theme::{PERCENT, Unit, colors, dim, heading, segments_called, slider_called};
 use crate::words::editor as w;
@@ -15,8 +15,8 @@ pub(super) fn volume(ui: &mut Ui, name: &str, value: &mut f32, mixed: Option<&st
     slider_called(ui, w().volume, name, value, VOLUMES, Unit { zero: Some(w().off), ..PERCENT }, mixed);
 }
 
-/// `lanes` are the rows of the timeline.
-pub(super) fn settings(ui: &mut Ui, edit: &mut Edit, hearing: &Hearing, lanes: &[Lane]) {
+pub(super) fn settings(ui: &mut Ui, edit: &mut Edit, video: &Video) -> Option<Ask> {
+    let (hearing, lanes) = (video.hearing, video.lanes);
     if let Some(lane) = [Lane::Microphone, Lane::Own].into_iter().find(|l| lanes.contains(l)) {
         // The only sound of a video needs no name.
         let own = lane == Lane::Own;
@@ -53,4 +53,5 @@ pub(super) fn settings(ui: &mut Ui, edit: &mut Edit, hearing: &Hearing, lanes: &
         let locked = notices(ui, Lane::Sound, &mut edit.rows);
         ui.add_enabled_ui(!locked, |ui| volume(ui, &(w().for_row)(w().volume, Lane::Sound.name()), &mut edit.sound.system, None));
     }
+    music::settings(ui, edit, video.songs, video.cuts, lanes, video.reading)
 }

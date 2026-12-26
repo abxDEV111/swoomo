@@ -1,13 +1,13 @@
-//! A1, A2. How a video sounds: volumes, and a real voice without its noise. Where
-//! the voice comes from is in `crates/voice/tests/README.md`.
+//! A1, A2, A3, C9. How a video sounds: volumes, a real voice without its noise,
+//! music, and clicks. Where the voice comes from is in `crates/voice/tests/README.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use swoomo_audio::{RATE, WavReader, WavWriter};
-use swoomo_export::{Mixer, Movie, Quality, Settings, Sounds, Spoken, Wave};
+use swoomo_export::{Mixer, Movie, Quality, Quieter, Settings, Sounds, Spoken, Wave, add_music, click_alone};
 use swoomo_media::{Codec, Image, JpegEncoder, MkvWriter, Packet};
-use swoomo_project::{Backend, Clip, Cuts, Edit, Project, Recording, Row, Rows, Section, Sound, Source, SourceKind, State, Track, Voice};
+use swoomo_project::{Backend, ClickEffect, ClickSound, ClickSource, Clip, Cuts, Edit, Event, Music, Project, Recording, Row, Rows, Section, Sound, Source, SourceKind, State, Title, Track, Voice};
 use swoomo_voice::loudness;
 
 const S: i64 = 1_000_000_000;
@@ -122,7 +122,7 @@ fn a1_tracks_and_segments_have_their_own_loudness() {
         let clips = clips.iter().map(|c| Clip { volume: c.3, ..Clip::new(c.0 * S, c.1 * S, c.2) }).collect();
         let edit = Edit { clips, rows, ..sounding(sound) };
         let cuts = movie.cuts(&edit);
-        hear(&movie, &cuts, &Sounds::new(&edit, &cuts, None), 0)
+        hear(&movie, &cuts, &Sounds::new(&movie, &edit, &cuts, None, None), 0)
     };
     let plain = Sound::plain();
     let at = |v: &[i16], s: f64| v[(s * HZ as f64) as usize];
@@ -151,7 +151,7 @@ fn a1_volumes_change_while_it_plays() {
     let movie = Movie::open(&p).unwrap();
     let mut edit = sounding(Sound::plain());
     let mut cuts = movie.cuts(&edit);
-    let sounds = Sounds::new(&edit, &cuts, None);
+    let sounds = Sounds::new(&movie, &edit, &cuts, None, None);
     let mut m = Mixer::open(&movie, &cuts, &sounds, 0).unwrap().unwrap();
     let mut out = vec![];
     let mut read = |m: &mut Mixer| {
@@ -161,10 +161,10 @@ fn a1_volumes_change_while_it_plays() {
     };
     read(&mut m);
     edit.sound.microphone = 0.25;
-    assert!(sounds.follow(&Sounds::new(&edit, &cuts, None)));
+    assert!(sounds.follow(&Sounds::new(&movie, &edit, &cuts, None, None)));
     read(&mut m);
     cuts.set_volume(0, 0.0);
-    assert!(sounds.follow(&Sounds::new(&edit, &cuts, None)));
+    assert!(sounds.follow(&Sounds::new(&movie, &edit, &cuts, None, None)));
     read(&mut m);
     // Half a second each, and what was already on its way still comes.
     assert_eq!([HZ / 2 - 1, HZ - 1, HZ * 3 / 2 - 1].map(|i| out[i]), [5000, 2000, 0]);
@@ -179,7 +179,7 @@ fn a1_a2_it_goes_over_to_other_sounds_while_it_plays() {
     let movie = Movie::open(&p).unwrap();
     let mut edit = sounding(Sound::plain());
     let cuts = movie.cuts(&edit);
-    let mut sounds = Sounds::new(&edit, &cuts, None);
+    let mut sounds = Sounds::new(&movie, &edit, &cuts, None, None);
     let mut m = Mixer::open(&movie, &cuts, &sounds, 0).unwrap().unwrap();
     let (switch, mut out) = (m.switch(), vec![]);
     let mut read = |m: &mut Mixer| {
@@ -190,7 +190,7 @@ fn a1_a2_it_goes_over_to_other_sounds_while_it_plays() {
     // A second of both, one without the microphone, one of nothing, and both again.
     for (mic, system) in [(false, false), (true, false), (true, true), (false, false)] {
         (edit.rows.microphone.hidden, edit.rows.system.hidden) = (mic, system);
-        let new = Sounds::new(&edit, &cuts, None);
+        let new = Sounds::new(&movie, &edit, &cuts, None, None);
         if !sounds.follow(&new) {
             switch.to(&movie, &new).unwrap();
             sounds = new;
@@ -217,7 +217,7 @@ fn a1_two_loud_sounds_together_do_not_crackle() {
     let movie = Movie::open(&p).unwrap();
     let edit = sounding(Sound::plain());
     let cuts = movie.cuts(&edit);
-    let v = hear(&movie, &cuts, &Sounds::new(&edit, &cuts, None), 0);
+    let v = hear(&movie, &cuts, &Sounds::new(&movie, &edit, &cuts, None, None), 0);
     let most = v.iter().map(|v| v.unsigned_abs()).max().unwrap();
     assert!((32_000..=32_767).contains(&most), "{most}");
     // Cut off at full scale, a tone stands still at its top.
@@ -241,7 +241,7 @@ fn a2_the_voice_is_cleaned_in_the_editor_and_in_the_video() {
         let edit = sounding(Sound { voice, ..Sound::default() });
         let cuts = movie.cuts(&edit);
         assert!(spoken.listen(voice, &|| true).unwrap() && spoken.is_ready(voice));
-        hear(&movie, &cuts, &Sounds::new(&edit, &cuts, Some(spoken.clone())), from)
+        hear(&movie, &cuts, &Sounds::new(&movie, &edit, &cuts, Some(spoken.clone()), None), from)
     };
     assert_eq!(apart(&said(Voice::Off, 0), &as_it_was), 0);
     // Nobody speaks here.
@@ -355,7 +355,7 @@ fn a1_what_is_no_voice_stays_as_it_was_recorded() {
     let cuts = movie.cuts(&edit);
     spoken.listen(Voice::Clean, &|| true).unwrap();
     assert_eq!(edit.sound.voice, Voice::Clean);
-    assert_eq!(apart(&hear(&movie, &cuts, &Sounds::new(&edit, &cuts, Some(spoken)), 0), &rain), 0);
+    assert_eq!(apart(&hear(&movie, &cuts, &Sounds::new(&movie, &edit, &cuts, Some(spoken), None), 0), &rain), 0);
 
     // But nobody wants to hear it in a new video, unless someone says so.
     picture(&p, 0, 5 * S);
@@ -366,5 +366,212 @@ fn a1_what_is_no_voice_stays_as_it_was_recorded() {
         swoomo_export::export(&p, &edit, &small, &out, |_| true).unwrap();
         let sound = ffmpeg().args(["-i"]).arg(&out).args(["-map", "0:a", "-f", "null", "-"]).output().unwrap();
         assert_eq!(sound.status.success(), heard, "{}", String::from_utf8_lossy(&sound.stderr));
+    }
+}
+
+/// Puts these samples into the project as music, the same on both sides.
+fn music(p: &Project, samples: &[i16]) -> Music {
+    std::fs::create_dir_all(p.music()).unwrap();
+    write(&p.music().join("1.wav"), 2, &samples.iter().flat_map(|s| [*s; 2]).collect::<Vec<_>>());
+    Music { file: "1.wav".into(), name: "Song.mp3".into(), volume: 0.5, quieter: false, fades: false, ..Music::default() }
+}
+
+#[test]
+fn a3_music_plays_under_the_whole_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project(dir.path(), &[(Some(&vec![1000; 10 * HZ]), None), (Some(&vec![1000; 10 * HZ]), None)]);
+    let song = music(&p, &vec![8000; 3 * HZ]);
+    let movie = Movie::open(&p).unwrap();
+    let title = Title { length: 2 * S, ..Title::default() };
+    // A card, something usual, something silent, something fast, and a card.
+    let clips = vec![title.clone().into(), Clip::new(0, 4 * S, 1.0), Clip { volume: 0.0, ..Clip::new(4 * S, 6 * S, 1.0) }, Clip::new(6 * S, 14 * S, 8.0), title.into()];
+    let edit = |song: Music, rows: Rows| Edit { clips: clips.clone(), music: Some(song), rows, ..sounding(Sound::plain()) };
+    let said = |e: &Edit| {
+        let cuts = movie.cuts(e);
+        hear(&movie, &cuts, &Sounds::new(&movie, e, &cuts, None, None), 0)
+    };
+    let near = |v: &[i16], s: f64, want: i32| {
+        let got = i32::from(v[(s * HZ as f64) as usize]);
+        assert!((got - want).abs() <= 2, "{got} and not {want} at {s} s");
+    };
+    let all = said(&edit(song.clone(), Rows::default()));
+    assert_eq!(all.len(), 11 * HZ);
+    for (at, want) in [(0.5, 4000), (1.9, 4000), (2.5, 5000), (5.9, 5000), (6.5, 4000), (8.5, 4000), (10.9, 4000)] {
+        near(&all, at, want);
+    }
+    // It begins again without a hole and without a crackle. Two equal ends are a
+    // little louder together, because they are the same.
+    assert!(all.iter().all(|v| *v >= 3990 || *v == 0) || all[..11 * HZ - HZ / 50].iter().all(|v| *v >= 3990));
+    assert!(step(&all) < 60, "{}", step(&all));
+
+    // Only one part of it, which fades out.
+    let part = Music { start: Some(S), end: Some(4 * S), fades: true, volume: 1.0, ..song.clone() };
+    let v = said(&edit(part, Rows::default()));
+    for (at, want) in [(1.0, 0), (2.9, 1000), (3.1, 9000), (4.4, 9000), (5.25, 3000), (5.99, 1000), (6.5, 0)] {
+        near(&v, at, want);
+    }
+    // Muted, and with a file that has gone.
+    let muted = Rows { music: Row { hidden: true, locked: false }, ..Rows::default() };
+    let without = said(&Edit { music: None, ..edit(song.clone(), Rows::default()) });
+    assert_eq!(said(&edit(song.clone(), muted)), without);
+    assert_eq!(said(&edit(Music { file: "7.wav".into(), ..song.clone() }, Rows::default())), without);
+
+    // It is heard without any other sound too, from anywhere.
+    let alone = Edit { rows: Rows { microphone: Row { hidden: true, locked: false }, ..Rows::default() }, ..edit(song, Rows::default()) };
+    let cuts = movie.cuts(&alone);
+    let v = hear(&movie, &cuts, &Sounds::new(&movie, &alone, &cuts, None, None), 7 * S);
+    assert_eq!((v.len(), v[HZ]), (4 * HZ, 4000));
+}
+
+#[test]
+fn a3_music_gets_quieter_under_speech_and_comes_back_softly() {
+    let dir = tempfile::tempdir().unwrap();
+    // Three seconds of nothing, eight of a voice, and five of nothing.
+    let mic = [vec![0; 3 * HZ], voice(), vec![0; 5 * HZ]].concat();
+    let p = project(dir.path(), &[(Some(&mic), None)]);
+    let song = Music { quieter: true, volume: 1.0, ..music(&p, &vec![6000; 20 * HZ]) };
+    let movie = Movie::open(&p).unwrap();
+    let spoken = Arc::new(Spoken::make(&movie, dir.path(), 0, 4, &mut |_| true).unwrap().unwrap());
+    let mut edit = Edit { music: Some(song), ..sounding(Sound::plain()) };
+    // How loud the music alone is, at every moment.
+    let alone = |edit: &Edit| {
+        let cuts = movie.cuts(edit);
+        let quieter = Quieter::is_wanted(edit).then(|| Arc::new(Quieter::new(&movie, &cuts, &spoken)));
+        let with = hear(&movie, &cuts, &Sounds::new(&movie, edit, &cuts, Some(spoken.clone()), quieter), 0);
+        let without = hear(&movie, &cuts, &Sounds::new(&movie, &Edit { music: None, ..edit.clone() }, &cuts, Some(spoken.clone()), None), 0);
+        // Without its very end, which is soft.
+        with[..with.len() - HZ / 50].iter().zip(without).map(|(a, b)| i32::from(*a) - i32::from(b)).collect::<Vec<_>>()
+    };
+    let at = |v: &[i32], s: f64| v[(s * HZ as f64) as usize];
+    let v = alone(&edit);
+    println!("{:?}", (0..32).map(|i| at(&v, f64::from(i) * 0.5)).collect::<Vec<_>>());
+    assert!((at(&v, 1.0) - 6000).abs() <= 2 && (at(&v, 15.5) - 6000).abs() <= 2);
+    // A quarter is 12 dB less.
+    let low = v[4 * HZ..10 * HZ].iter().filter(|v| **v < 1600).count() as f64 / (6 * HZ) as f64;
+    assert!(low > 0.8, "{low}");
+    // It takes about a second to come back, and never jumps.
+    let most = v.windows(480).enumerate().map(|(i, w)| ((w[479] - w[0]).abs(), i)).max().unwrap();
+    assert!(most.0 < 520, "{most:?}");
+    // A muted voice, or the switch: always equally loud.
+    edit.rows.microphone.hidden = true;
+    assert!(alone(&edit).iter().all(|v| (v - 6000).abs() <= 2));
+    edit.rows.microphone.hidden = false;
+    edit.music.as_mut().unwrap().quieter = false;
+    assert!(alone(&edit).iter().all(|v| (v - 6000).abs() <= 2));
+    // Nobody hears a voice where the video is silent.
+    edit.music.as_mut().unwrap().quieter = true;
+    edit.clips = vec![Clip::new(0, 6 * S, 1.0), Clip { volume: 0.0, ..Clip::new(6 * S, 16 * S, 1.0) }];
+    let v = alone(&edit);
+    assert!(at(&v, 5.5) < 1600 && at(&v, 9.0) > 5990);
+
+    // The video of a program sounds the same as the editor, with the voice as it
+    // was recorded.
+    picture(&p, 0, 16 * S);
+    let out = dir.path().join("a.mp4");
+    edit.clips.clear();
+    swoomo_export::export(&p, &edit, &Settings { lines: None, fps: 5, quality: Quality::Small }, &out, |_| true).unwrap();
+    let wav = dir.path().join("a.wav");
+    assert!(ffmpeg().arg("-i").arg(&out).args(["-map", "0:a", "-ac", "1", "-map_metadata", "-1", "-bitexact"]).arg(&wav).status().unwrap().success());
+    let mut file = WavReader::open(&wav).unwrap();
+    let mut heard = vec![0; file.samples as usize];
+    file.read(&mut heard).unwrap();
+    // Before, and long after the voice, there is only the music.
+    let mean = |a: f64, b: f64| heard[(a * HZ as f64) as usize..(b * HZ as f64) as usize].iter().map(|v| f64::from(*v)).sum::<f64>() / ((b - a) * HZ as f64);
+    println!("before {:.0}, under {:.0}, after {:.0}", mean(1.0, 2.0), mean(5.0, 8.0), mean(14.5, 15.5));
+    assert!((mean(14.5, 15.5) - mean(1.0, 2.0)).abs() < 60.0);
+    let less = mean(5.0, 8.0) / mean(1.0, 2.0);
+    assert!((0.2..0.35).contains(&less), "{less}");
+}
+
+#[test]
+fn a3_c9_music_and_clicks_change_while_it_plays() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project(dir.path(), &[(Some(&vec![0; 12 * HZ]), None)]);
+    let song = music(&p, &vec![8000; 5 * HZ]);
+    let movie = Movie::open(&p).unwrap();
+    let mut edit = Edit { music: Some(song), ..sounding(Sound::plain()) };
+    let cuts = movie.cuts(&edit);
+    let of = |e: &Edit| Sounds::new(&movie, e, &cuts, None, None);
+    let mut sounds = of(&edit);
+    let mut m = Mixer::open(&movie, &cuts, &sounds, 0).unwrap().unwrap();
+    let (switch, mut out) = (m.switch(), vec![]);
+    type Change = (fn(&mut Edit), bool, i16);
+    let changes: [Change; 5] = [
+        (|_| {}, true, 4000),
+        (|e| e.music.as_mut().unwrap().volume = 1.0, true, 8000),
+        (|e| e.rows.music.hidden = true, false, 0),
+        (|e| e.rows.music.hidden = false, false, 8000),
+        (|e| e.music = None, false, 0),
+    ];
+    for (change, live, want) in changes {
+        change(&mut edit);
+        let new = of(&edit);
+        assert_eq!(sounds.follow(&new), live);
+        if !live {
+            switch.to(&movie, &new).unwrap();
+            sounds = new;
+        }
+        let mut v = vec![0; HZ * 2];
+        assert_eq!(m.read(&mut v).unwrap(), HZ * 2);
+        assert!((v[HZ * 2 - 1] - want).abs() <= 1, "{} and not {want}", v[HZ * 2 - 1]);
+        out.extend(v.iter().step_by(2));
+    }
+    assert!(step(&out) < 20, "{}", step(&out));
+}
+
+#[test]
+fn c9_every_click_is_heard_on_its_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project(dir.path(), &[(Some(&vec![0; 10 * HZ]), None)]);
+    let mut rec = p.load().unwrap();
+    rec.clicks = ClickSource::X11;
+    p.save(&rec).unwrap();
+    let mut events = p.event_writer().unwrap();
+    // The last one lies in a part that has been cut out, and one in a part that is
+    // too fast to be heard.
+    for t in [1000, 1050, 4000, 6000, 9500] {
+        events.write(&Event::Click { t: t * 1_000_000, button: 1 }).unwrap();
+        events.write(&Event::Click { t: (t + 60) * 1_000_000, button: 0 }).unwrap();
+    }
+    events.sync().unwrap();
+    let movie = Movie::open(&p).unwrap();
+    let title = Title { length: S, ..Title::default() };
+    let clips = vec![title.into(), Clip::new(0, 3 * S, 1.0), Clip::new(3 * S, 5 * S, 2.0), Clip::new(5 * S, 9 * S, 8.0)];
+    for (what, volume) in [(ClickSound::Soft, 1.0), (ClickSound::Mouse, 0.5), (ClickSound::Drop, 0.25)] {
+        let edit = Edit { clips: clips.clone(), click: ClickEffect { sound: what, volume, ..Edit::plain().click }, ..sounding(Sound::plain()) };
+        let cuts = movie.cuts(&edit);
+        let v = hear(&movie, &cuts, &Sounds::new(&movie, &edit, &cuts, None, None), 0);
+        let one: Vec<i32> = click_alone(what, volume).iter().step_by(2).map(|v| i32::from(*v)).collect();
+        let mut want = vec![0; v.len()];
+        for at in [2.0, 2.05, 4.5] {
+            for (w, o) in want[(at * HZ as f64).round() as usize..].iter_mut().zip(&one) {
+                *w += o;
+            }
+        }
+        let wrong = v.iter().zip(&want).map(|(a, b)| (i32::from(*a) - b).abs()).max().unwrap();
+        assert!(wrong <= 2, "{what:?} {wrong}");
+        // Also from the middle of a click.
+        let from = hear(&movie, &cuts, &Sounds::new(&movie, &edit, &cuts, None, None), 2_010_000_000);
+        assert!(apart(&from, &v[(2.01 * HZ as f64).round() as usize..]) <= 2);
+    }
+}
+
+#[test]
+fn a3_every_kind_of_music_file_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project(dir.path(), &[(Some(&vec![0; 3 * HZ]), None)]);
+    let tone: Vec<i16> = (0..3 * HZ).flat_map(|n| [((n as f64 * 440.0 * std::f64::consts::TAU / HZ as f64).sin() * 10_000.0) as i16; 2]).collect();
+    let songs: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests/music"].iter().collect();
+    write(&dir.path().join("a.wav"), 2, &tone);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(songs).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_none_or(|e| e != "sh")).collect();
+    assert_eq!(files.len(), 8, "{files:?}");
+    files.push(dir.path().join("a.wav"));
+    for from in files {
+        let new = add_music(&from, &p.music(), &mut || true).unwrap();
+        let (wave, round) = Wave::of_music(&p.music().join(&new.file), || true).unwrap().unwrap();
+        // Some of them add a little silence at both ends.
+        assert!((2_800_000_000..3_200_000_000).contains(&round), "{from:?} {round}");
+        let loud = wave.loudest(S, 2 * S);
+        assert!((0.25..0.36).contains(&loud), "{from:?} {loud}");
     }
 }

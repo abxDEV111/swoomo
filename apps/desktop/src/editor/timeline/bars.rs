@@ -4,7 +4,8 @@ use super::super::camera;
 use super::super::chosen::Thing;
 use super::super::item;
 use super::super::note;
-use super::{Act, BAR, GAP, Lane, Now, Timeline, Track, clock, grips, id, spans, times};
+use super::super::music::Tune;
+use super::{Act, BAR, GAP, Lane, Now, Song, Timeline, Track, clock, grips, id, spans, times};
 use crate::icons::{Icon, icon};
 use crate::theme::{colors, medium, mix, named, pulled_along, taken};
 use crate::words::editor as w;
@@ -117,14 +118,99 @@ pub fn sound(ui: &Ui, lane: Lane, row: Rect, n: &Now) {
         }
     }
     if off {
-        let at = pos2(n.s.line.left().max(ui.clip_rect().left()) + 8.0, row.center().y);
-        let text = p.layout_no_wrap(w().muted.into(), medium(11.0), c.dim);
-        p.rect_filled(Rect::from_min_size(at - vec2(0.0, text.size().y / 2.0), text.size()).expand2(vec2(6.0, 1.0)), 4.0, c.row);
-        p.galley(at - vec2(0.0, text.size().y / 2.0), text, c.dim);
+        muted(ui, row, n);
+    }
+}
+
+/// So nobody takes its silence for a mistake.
+fn muted(ui: &Ui, row: Rect, n: &Now) {
+    let (c, p) = (colors(), ui.painter());
+    let at = pos2(n.s.line.left().max(ui.clip_rect().left()) + 8.0, row.center().y);
+    let text = p.layout_no_wrap(w().muted.into(), medium(11.0), c.dim);
+    p.rect_filled(Rect::from_min_size(at - vec2(0.0, text.size().y / 2.0), text.size()).expand2(vec2(6.0, 1.0)), 4.0, c.row);
+    p.galley(at - vec2(0.0, text.size().y / 2.0), text, c.dim);
+}
+
+/// A3. How loud the music is, from when to when it plays, and where it begins
+/// again. `row` is that of the timeline.
+fn wave(ui: &Ui, b: Rect, n: &Now, song: &Song, off: bool) {
+    let (c, p) = (colors(), ui.painter());
+    let Tune::There(wave, round) = &song.tune else { return };
+    let (from, round) = (song.course.place.start, *round);
+    let color = if off { c.track } else { mix(c.panel, c.music, 0.88) };
+    let (first, seen) = (b.left() + 4.0, b.shrink2(vec2(4.0, 0.0)).intersect(ui.clip_rect()));
+    let number = |x: f32| ((x - first) / EACH).floor().max(0.0) as u32;
+    let mut all = Mesh::default();
+    for i in number(seen.left())..number(seen.right()) {
+        let x = first + i as f32 * EACH;
+        let (a, z) = (n.s.t(x), n.s.t(x + EACH));
+        let on = (a - from).max(0) % round;
+        let loud = wave.loudest(on, on + (z - a).min(round)) * song.volume * song.course.loud((a + z) / 2);
+        let high = height(loud.min(1.0)) * (b.height() - 6.0);
+        all.add_colored_rect(Rect::from_center_size(pos2(x + 1.0, b.center().y), vec2(2.0, high.max(2.0))), color);
+    }
+    p.add(all);
+    // So close to each other, they would say nothing.
+    if n.s.x(round) - n.s.x(0) > 14.0 {
+        let line = Stroke::new(1.5, if off { c.dim } else { c.music });
+        for k in (1..).map(|k| from + k * round).skip_while(|t| n.s.x(*t) < seen.left()).take_while(|t| *t < song.course.place.end && n.s.x(*t) <= seen.right()) {
+            let x = n.s.x(k);
+            p.extend(egui::Shape::dashed_line(&[pos2(x, b.top()), pos2(x, b.bottom())], line, 3.0, 3.0));
+        }
     }
 }
 
 impl Timeline {
+    /// A3. The music. Its ends can be pulled, and a click on it is one on any
+    /// sound.
+    pub(super) fn song(&mut self, ui: &Ui, row: Rect, n: &Now, song: &Song) -> Option<Act> {
+        const LEAST: i64 = 500_000_000;
+        let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
+        let (place, whole) = (&song.course.place, g.cuts.length());
+        let (locked, off) = (g.locked(Lane::Music), g.rows.music.hidden);
+        let b = Rect::from_x_y_ranges(s.x(place.start) + 0.5..=s.x(place.end) - 0.5, row.y_range());
+        if place.is_empty() || !b.intersects(ui.clip_rect()) {
+            return None;
+        }
+        let silent = off || song.volume == 0.0;
+        p.rect(b, CORNERS, mix(c.panel, c.music, if silent { 0.05 } else { 0.12 }), Stroke::new(1.0, mix(c.panel, c.music, if silent { 0.3 } else { 0.7 })), StrokeKind::Inside);
+        wave(ui, b, n, song, silent);
+        let (mut act, mut busy) = (None, false);
+        let lit = !locked && ui.rect_contains_pointer(b);
+        let mut pulled = false;
+        let width = 9.0f32.min(b.width() / 4.0);
+        for start in [true, false].into_iter().filter(|_| !locked) {
+            let x = if start { b.left() + width / 2.0 } else { b.right() - width / 2.0 };
+            let grip = Rect::from_center_size(pos2(x, b.center().y), vec2(width, b.height()));
+            if !grip.intersects(ui.clip_rect()) {
+                continue;
+            }
+            let r = ui.interact(grip, id(("music end", start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, if start { w().music_start } else { w().music_end }));
+            pulled |= r.hovered() || r.dragged() || r.has_focus();
+            if taken(&r) {
+                self.held_item = Some((Lane::Music, place.clone()));
+            }
+            busy |= r.dragged();
+            if let (Some(at), Some((_, was))) = (pulled_along(&r, s.x(if start { place.start } else { place.end })), &self.held_item) {
+                let t = s.t(at).clamp(0, whole);
+                let t = n.near(t, [g.now, whole].into_iter()).unwrap_or(t);
+                let least = LEAST.min(was.end - was.start);
+                act = Some(Act::Music(if start { t.clamp(0, was.end - least)..was.end } else { was.start..t.clamp(was.start + least, whole) }));
+            }
+        }
+        if !busy && self.held_item.as_ref().is_some_and(|h| h.0 == Lane::Music) {
+            self.held_item = None;
+        }
+        if lit || pulled {
+            grips(p, b, 14.0, c.ink);
+        }
+        if off {
+            muted(ui, row, n);
+        }
+        act
+    }
+
     /// Z3. The zooms, and a free place for a new one under the mouse.
     pub(super) fn zooms(&mut self, ui: &Ui, row: Rect, n: &Now) -> Option<Act> {
         let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());

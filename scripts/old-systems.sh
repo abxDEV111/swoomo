@@ -13,7 +13,7 @@ if [ "${1:-}" != --inside ]; then
   jobs=()
   for image in "$@"; do
     docker run --rm --cpus 3 -m 3g --shm-size 512m -v "$PWD/target/package:/package:ro" -v "$PWD/scripts/old-systems.sh:/run.sh:ro" -v "$PWD/crates/voice/tests/voice.wav:/voice.wav:ro" \
-      -v "$PWD/crates/export/tests/videos:/videos:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" "$image" bash /run.sh --inside & jobs+=($!)
+      -v "$PWD/crates/export/tests/videos:/videos:ro" -v "$PWD/crates/export/tests/music:/music:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" "$image" bash /run.sh --inside & jobs+=($!)
   done
   failed=0
   for j in "${jobs[@]}"; do wait "$j" || failed=1; done
@@ -30,9 +30,12 @@ if [ "${1:-}" != --inside ]; then
     # R17. Its pictures have their numbers as 16 bars. This one is at 1.5 s.
     number=$(.deps/sw/bin/ffmpeg -v error -ss 1.5 -i "${f%.mp4}-film.mp4" -frames:v 1 -vf scale=16:2:flags=neighbor -pix_fmt gray -f rawvideo - |
       python3 -c "import sys; print(sum((v > 128) << n for n, v in enumerate(sys.stdin.buffer.read()[:16])))")
+    # A3. Only the music is heard in this one, a steady tone.
+    music=$(ffmpeg -hide_banner -i "${f%.mp4}-music.mp4" -af volumedetect -vn -f null - 2>&1 | sed -n 's/.*mean_volume: \(.*\) dB/\1/p')
     result=PASS
+    awk -v m="${music:--99}" 'BEGIN { exit !(m > -40) }' || result=FAIL failed=1
     awk -v l="${loud:-0}" 'BEGIN { exit !(l > -17.5 && l < -14.5) }' && [[ $gif =~ ^gif,854,480,(49|50|51)$ ]] && [ "$number" = 45 ] || result=FAIL failed=1
-    echo "$result  $name: $streams sound $volume, voice $loud LUFS, $gif, picture $number of a film"
+    echo "$result  $name: $streams sound $volume, voice $loud LUFS, music $music dB, $gif, picture $number of a film"
   done
   exit $failed
 fi
@@ -92,6 +95,15 @@ echo "texts: a missing font and missing letters are named" | say
 { SWOOMO_FAKE_VOICE=/voice.wav swoomo record --fake --mic --name voice --seconds 5 \
   && swoomo export "$HOME/Videos/Swoomo/voice.swoomo" "/out/$name-voice.mp4" --size 720 --fps 30 --force \
   && swoomo export "$HOME/Videos/Swoomo/voice.swoomo" "/out/$name.gif" --size 480 --fps 10 --force; } >/tmp/v.log 2>&1 || fail "a clean voice and a GIF" /tmp/v.log
+# A3, C9. Every kind of music can be read here, as the editor does it, and comes into the video.
+music=$HOME/Videos/Swoomo/voice.swoomo/music; mkdir -p "$music"
+for f in /music/*.*; do
+  [ "${f##*.}" != sh ] || continue
+  "$(dirname "$helper")/swoomo-ffmpeg" -v error -nostdin -y -i "$f" -map 0:a:0 -map_metadata -1 -af aresample=48000 -c:a pcm_s16le -bitexact -f wav "$music/1.wav" >>/tmp/m.log 2>&1 && [ -s "$music/1.wav" ] || fail "reading $f" /tmp/m.log
+done
+echo '{"schema_version":16,"music":{"file":"1.wav","volume":1.0},"click":{"sound":"soft"},"rows":{"microphone":{"hidden":true}}}' >"$music/../project.json"
+swoomo export "$music/.." "/out/$name-music.mp4" --size 720 --fps 30 --force >>/tmp/m.log 2>&1 || fail "a video with music" /tmp/m.log
+grep -i "music is not heard" /tmp/m.log | say || true
 # R17. Videos of other programs: VP8, VP9, AV1, HEVC and MPEG-4.
 for f in /videos/*.webm /videos/*.mp4; do swoomo import "$f" >>/tmp/f.log 2>&1 || fail "opening $f" /tmp/f.log; done
 swoomo export "$HOME/Videos/Swoomo/av1-opus.swoomo" "/out/$name-film.mp4" --plain --force >>/tmp/f.log 2>&1 || fail "a film" /tmp/f.log

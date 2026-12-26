@@ -435,6 +435,9 @@ pub fn say_missing(movie: &crate::Movie, edit: &Edit) {
             Missing::Picture(file) => eprintln!("the picture {file} is missing in the project"),
         }
     }
+    if let Some(m) = edit.music.as_ref().filter(|m| !edit.rows.music.hidden && !movie.project.music().join(&m.file).is_file()) {
+        eprintln!("the music \"{}\" is missing in the project", m.name);
+    }
 }
 
 #[cfg(test)]

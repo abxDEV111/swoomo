@@ -60,7 +60,7 @@ mod tests {
     use super::*;
     use crate::editor::chosen::{Chosen, Thing};
     use crate::editor::zoom::Zooms;
-    use swoomo_project::{Crop, Cuts, Effect, Item, Kind, Marker, Note, NoteKind, Title, ZoomPart};
+    use swoomo_project::{ClickSound, Crop, Cuts, Effect, Item, Kind, Marker, Music, Note, NoteKind, Title, ZoomPart};
 
     #[test]
     fn a1_what_was_always_so_is_no_step() {
@@ -102,7 +102,7 @@ mod tests {
             // The first change to a zoom takes over the automatic ones.
             let auto = || (0..9).map(|i| ZoomPart { start: i * 9_000_000_000, end: i * 9_000_000_000 + 4_000_000_000, exact: false, auto: true, ..ZoomPart::default() }).collect();
             let zooms = Zooms::new(edit.zooms.clone().unwrap_or_else(auto), edit.auto_zoom, &c);
-            match random(36) {
+            match random(39) {
                 0 | 1 => drop(c.cut(random(c.length()))),
                 2 => drop(c.remove(i)),
                 3 => c.set_speed(i, [0.5, 1.0, 2.0, 8.0][random(4) as usize]),
@@ -111,6 +111,14 @@ mod tests {
                 6 | 21 | 22 => edit.markers.push(Marker { t: random(LENGTH), name: format!("{}", random(99)) }),
                 7 => drop(edit.markers.pop()),
                 8 => edit.crop = (random(3) > 0).then(|| Crop { x: random(50) as f32 / 100.0, y: 0.1, width: 0.5, height: 0.4 }),
+                36 => (edit.click.sound, edit.click.volume) = ([ClickSound::Soft, ClickSound::Drop][random(2) as usize], random(20) as f32 / 10.0),
+                37 => edit.music = (random(4) > 0).then(|| Music { file: format!("{}.wav", random(9)), ..Music::default() }),
+                38 => {
+                    if let Some(m) = &mut edit.music {
+                        let start = random(c.length() / 2);
+                        m.put(&(start..start + random(c.length() / 2)), &c);
+                    }
+                }
                 9 => edit.click.kind = [Effect::None, Effect::Circle, Effect::Ripple, Effect::Rings][random(4) as usize],
                 12 => {
                     if let Some(place) = zooms.free(c.wait(c.run(random(c.length()))), 0, &c) {

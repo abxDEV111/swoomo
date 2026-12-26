@@ -190,7 +190,9 @@ class Walk:
                 self.picture(f"{state}-{language}")
         for language in () if names else ("russian", "chinese"):
             for text in sorted(texts.get(language, set()) & texts.get("english", set())):
-                if re.search("[A-Za-z]{3}", text) and not re.search(SAME, text):
+                # A folder in the list of files keeps its own name.
+                folder = state == "choose-music" and text == "Videos"
+                if re.search("[A-Za-z]{3}", text) and not re.search(SAME, text) and not folder:
                     self.wrong(f"{state} in {language}: “{text}” is English")
         # Without this, a click that did nothing would look like a good result.
         now = self.lines(".screen")
@@ -219,6 +221,10 @@ class Editor(Walk):
     def edit(self, name, *make):
         """Opens what a command of Swoomo makes."""
         subprocess.run([ROOT / "target/release/swoomo", *make, "--folder", self.home], check=True, stdout=subprocess.DEVNULL)
+        self.again(name)
+
+    def again(self, name):
+        """Opens a recording that is there already."""
         self.id = None
         self.start("--edit", self.home / f"{name}.swoomo")
         self.until(lambda: self.count("Segment 1 of"), 20)
@@ -307,6 +313,8 @@ class Editor(Walk):
             self.press(f"{group}: settings")
             if group == "Clicks":
                 self.press("Ripple")
+                # C9.
+                self.press("Sound: Soft")
             self.show(group.lower())
         # C10. The names of the keys are the same everywhere, as on the keys.
         self.press("Pressed keys: settings")
@@ -520,6 +528,36 @@ class Editor(Walk):
         self.show("no-voice")
         self.press("Pressed keys: settings")
         self.show("no-saved-keys")
+        self.stop()
+        # A3. As if someone had chosen it: there is no window for files here.
+        project = self.home / "Recording 2.swoomo"
+        (project / "music").mkdir()
+        file = project / "music/1.wav"
+        make = [ROOT / ".deps/sw/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-filter_complex", "sine=440:d=3,aresample=48000[a]", "-map", "[a]", "-map_metadata", "-1", "-c:a", "pcm_s16le", "-bitexact", file]
+        subprocess.run(make, check=True)
+        settings = project / "project.json"
+        now = json.loads(settings.read_text())
+        settings.write_text(json.dumps(now | {"music": {"file": "1.wav", "name": "Swoomo.mp3"}}))
+        self.again("Recording 2")
+        self.press("Sound: settings")
+        self.until(lambda: self.count("Remove the music"))
+        self.press("Fades out at the end")
+        self.until(lambda: any("repeats" in t for t in self.lines(".texts")))
+        self.show("music")
+        self.change("Mute", "Music")
+        self.show("muted-music")
+        self.undo(2)
+        self.press("Choose other music")
+        self.show("choose-music")
+        self.key("Escape")
+        self.stop()
+        file.unlink()
+        self.again("Recording 2")
+        self.press("Sound: settings")
+        self.press("Fades out at the end")
+        self.show("music-has-gone")
+        self.press("Export")
+        self.show("export-without-its-music")
         self.stop()
         # R17. A video of another program: nobody knows about any pointer, and its
         # sound is not a microphone.

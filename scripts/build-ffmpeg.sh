@@ -50,7 +50,7 @@ build_dav1d() {
 run openh264 make -C openh264 -j4 PREFIX=/opt/h264 BUILDTYPE=Release install-static & a=$!; run x264 build_x264 & b=$!; run dav1d build_dav1d & c=$!
 wait $a; wait $b; wait $c
 
-# R17. What videos of other programs can have inside. FFmpeg itself reads all of
+# R17, A3. What videos and music can have inside. FFmpeg itself reads all of
 # them, except AV1.
 FILMS=h264,hevc,vp8,vp9,libdav1d,mpeg4,mpeg1video,mpeg2video,h263,vc1,theora,prores,dnxhd,cfhd,dvvideo,mjpeg,svq1,svq3,msmpeg4v2,msmpeg4v3,qtrle,png,rawvideo,ffv1,utvideo,huffyuv,ffvhuff
 SOUNDS=aac,mp3,mp2,opus,vorbis,flac,alac,ac3,eac3,dca,truehd,amrnb,amrwb,adpcm_ima_qt,adpcm_ima_wav,adpcm_ms,pcm_u8,pcm_s8,pcm_alaw,pcm_mulaw,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_bluray
@@ -66,7 +66,7 @@ ffmpeg() { # variant, extra pkg-config path, extra options...
     --enable-decoder=$FILMS,$SOUNDS \
     --enable-parser=h264,hevc,vp8,vp9,av1,mpeg4video,mpegvideo,vc1,dnxhd,mjpeg,png,aac,mpegaudio,opus,vorbis,flac,ac3,dca,mlp \
     --enable-muxer=matroska,mp4,mov,null,rawvideo,wav,image2,framecrc \
-    --enable-demuxer=matroska,mov,rawvideo,flac,wav,image2 \
+    --enable-demuxer=matroska,mov,rawvideo,flac,wav,image2,mp3,ogg,aac,aiff \
     --enable-bsf=extract_extradata,h264_mp4toannexb,hevc_mp4toannexb,h264_metadata,dump_extradata,aac_adtstoasc \
     --enable-protocol=file,pipe,fd \
     --enable-filter=scale,format,null,anull,loop,fps,trim,setpts,color,testsrc2,sine,aresample,aformat,amix,atrim,asetpts,psnr,ssim,crop,transpose,hflip,vflip,rotate,bwdif,setparams \

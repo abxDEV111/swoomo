@@ -910,6 +910,31 @@ Checks of 0.20.0 (26 December 2026), all on invisible desktops:
 - **Found with the tests, and corrected:** the names of hidden shortcuts lay under the bars beside them on the timeline, and one that had no room left could not be clicked any more. The box with the command was too high, and cut the command off.
 - Not tried: the helper on Wayland with a real keyboard and the real permission, and shortcuts in a recording of the owner's screen.
 
+## Phase 4, step 4 of 5: music and click sounds
+
+Own music under the video (A3), and a sound with each click (C9). The owner approved three pictures of it first.
+
+- **Swoomo brings no music itself.** Nobody then has to ask whether a video with it may be published.
+- **The project keeps plain sound, and not the file as it was.** The preview only has to read samples, and FFmpeg is needed only once. It costs about 11.5 MB a minute, and an hour is the most.
+- **The voice makes the music 12 dB quieter.** It goes down in the 0.3 s before the first word, because everything is known ahead. A short pause between two sentences does not bring it back, and that would sound restless.
+- **Where it begins again, its end and its start sound together for 30 ms.** Both parts follow a sine and a cosine. A square root made a small step there.
+- **The sounds of clicks are worked out, not recorded,** so there is no licence to keep. They belong to the look, and go along to the next video. Music does not.
+- **Parts faster than 4× have no click sounds.** They would come as a rattle.
+
+Checks of 0.21.0 (26 December 2026), all on invisible desktops:
+
+- `scripts/check.sh x11`: licences, lints, build and the X11 tests pass. Of 389 tests one failed, because the test read its own file wrongly. It is repaired, and all 12 tests of the sound pass.
+- Quieter under speech: steady music of 6000 falls to 1506 in the editor, which is 12.0 dB, and is back at 6000 about 1.6 s after the last word. In the finished video it is 6002 before the voice, 1813 as a mean over three seconds of it, and 6000 long after it.
+- Click sounds begin on the sample of their click in the mixed sound.
+- MP3, Ogg, Opus, FLAC, M4A, AAC, AIFF and WAV can be added.
+- `scripts/test-editor.sh`: 1228 checks in 42 parts, with a new part for music and click sounds. `scripts/test-bar.sh`: 272 checks. `scripts/test-projects.sh`: 148 checks.
+- `scripts/test-languages.py`: the editor with 93 to 97 states in five sizes and colours, the bar with 26 in three, the projects with 11 in two, in six languages.
+- `scripts/editor-sync.sh x11`: the editor adds −15.4 to 19.6 ms, with title cards −14.0 to 21.4, with a film −14.8 to 15.2 (limit 40).
+- `scripts/package.sh`: .deb 23 MB, AppImage 31 MB, source 75 MB. `scripts/old-systems.sh`: both packages pass on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10. New there: all eight kinds of music files are read, and an export has the music in it.
+
+- **Found with the tests, and corrected:** files with one channel were 3 dB too quiet, and choosing a second click sound right after the first one played nothing.
+- Not tried: real music on real speakers. Nobody has listened to the three click sounds yet.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

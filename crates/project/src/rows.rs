@@ -27,6 +27,8 @@ pub struct Rows {
     pub camera: Row,
     pub microphone: Row,
     pub system: Row,
+    /// A3.
+    pub music: Row,
 }
 
 impl Rows {

@@ -3,8 +3,10 @@
 use crate::Movie;
 use crate::sound::Source;
 use crate::voice::Spoken;
+use anyhow::Context;
 use std::fs;
 use std::path::Path;
+use swoomo_audio::WavReader;
 use swoomo_project::{Track, Voice};
 
 /// One value for this much time.
@@ -42,6 +44,26 @@ impl Wave {
     /// A2. The microphone as this mode makes it. The mode must be ready.
     pub fn of_voice(movie: &Movie, spoken: &Spoken, voice: Voice, go_on: impl Fn() -> bool) -> anyhow::Result<Option<Self>> {
         Ok(Self::read(movie, Track::Microphone, Some((spoken, voice)), go_on)?.map(Self::new))
+    }
+
+    /// A3. A file of music as it is, in its own time. And how long it takes from one
+    /// of its starts to the next.
+    pub fn of_music(path: &Path, go_on: impl Fn() -> bool) -> anyhow::Result<Option<(Self, i64)>> {
+        let round = crate::music::round_of(path).context("the music is damaged")?;
+        let mut file = WavReader::open(path)?;
+        let each = (i64::from(file.rate) * STEP / 1_000_000_000) as usize * usize::from(file.channels);
+        let (mut all, mut block) = (vec![], vec![0; each * 1000]);
+        loop {
+            let n = file.read(&mut block)?;
+            if n == 0 {
+                break;
+            }
+            if !go_on() {
+                return Ok(None);
+            }
+            all.extend(block[..n].chunks(each).map(|c| (c.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) >> 7).min(255) as u8));
+        }
+        Ok(Some((Self::new(all), round)))
     }
 
     fn count(movie: &Movie) -> usize {

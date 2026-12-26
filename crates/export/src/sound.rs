@@ -1,16 +1,19 @@
 //! Places both sound tracks on the timeline, corrects their drift against the
-//! recording clock, and mixes them. The preview and the export both listen here,
+//! recording clock, and mixes them. A3, C9: the music and the sounds of clicks
+//! come on top, in video time. The preview and the export both listen here,
 //! so they sound the same.
 
-use crate::Movie;
+use crate::clicks::click_sound;
 use crate::limit::Limiter;
+use crate::music::{Course, Quieter, Tune};
+use crate::Movie;
 use crate::stretch::Stretcher;
 use crate::voice::Spoken;
 use anyhow::Context;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use swoomo_audio::{RATE, WavReader, WavWriter};
-use swoomo_project::{Cuts, Edit, Event, Rows, Track, Voice};
+use swoomo_project::{ClickSound, Clip, Cuts, Edit, Event, Rows, Track, Voice};
 use swoomo_voice::Shaper;
 
 /// Samples handled at once.
@@ -104,6 +107,37 @@ pub(crate) struct Source {
     shaper: Option<Shaper>,
 }
 
+/// When which sample of a sound was recorded, in seconds of its section.
+fn readings(movie: &Movie, index: usize, track: Track) -> Vec<(f64, f64)> {
+    let start = movie.spans[index].section.start_ns;
+    let of = |e: &Event| match *e {
+        Event::Clock { t, track: k, section, sample } if k == track && section as usize == index => Some(((t - start) as f64 / 1e9, sample as f64)),
+        _ => None,
+    };
+    movie.events.iter().filter_map(of).collect()
+}
+
+/// A3. Whether someone speaks, for each 10 ms of the recording.
+pub(crate) fn talking(movie: &Movie, spoken: &Spoken) -> Vec<bool> {
+    const STEP: i64 = 10_000_000;
+    let mut all = vec![false; (movie.length() / STEP + 1) as usize];
+    for (i, span) in movie.spans.iter().enumerate() {
+        let Some(talk) = spoken.talk(i) else { continue };
+        // Something short is a click or a cough.
+        let mut said: Vec<bool> = talk.iter().map(|t| *t >= swoomo_voice::TALK).collect();
+        said.chunk_by_mut(|a, b| a == b).filter(|r| r.len() < 10).for_each(|r| r.fill(false));
+        let lines = fit(&readings(movie, i, Track::Microphone));
+        let (from, to) = (span.start / STEP, (span.start + span.length) / STEP);
+        for (n, v) in all[from as usize..=(to as usize)].iter_mut().enumerate() {
+            let t = (n as f64 + 0.5) * STEP as f64 / 1e9;
+            let line = lines[lines.iter().rposition(|l| l.from <= t).unwrap_or(0)];
+            let step = line.at(t) / (f64::from(RATE) * STEP as f64 / 1e9);
+            *v = step >= 0.0 && said.get(step as usize).copied().unwrap_or(false);
+        }
+    }
+    all
+}
+
 /// Finer than any audible error in timing.
 const PHASES: usize = 512;
 
@@ -128,16 +162,7 @@ impl Source {
     pub fn of(movie: &Movie, index: usize, track: Track, voice: Option<(&Spoken, Voice)>) -> anyhow::Result<Option<Self>> {
         let s = &movie.spans[index].section;
         let Some(name) = (if track == Track::Microphone { &s.microphone } else { &s.system }) else { return Ok(None) };
-        let readings: Vec<(f64, f64)> = movie
-            .events
-            .iter()
-            .filter_map(|e| match *e {
-                Event::Clock { t, track: k, section, sample } if k == track && section as usize == index => {
-                    Some(((t - s.start_ns) as f64 / 1e9, sample as f64))
-                }
-                _ => None,
-            })
-            .collect();
+        let readings = readings(movie, index, track);
         let Some((spoken, voice)) = voice.filter(|_| track == Track::Microphone) else {
             return Self::open(&movie.project.media(name)?, &readings).map(Some);
         };
@@ -234,10 +259,69 @@ impl Source {
 }
 
 /// A1. How loud the microphone and the computer's sound are, and each segment.
+/// A3, C9. And the music and the clicks.
 #[derive(Clone)]
 struct Loud {
     tracks: [f32; 2],
     clips: Vec<f32>,
+    more: [f32; 2],
+}
+
+/// A3, C9. What nobody recorded.
+#[derive(Clone)]
+struct More {
+    music: Option<(PathBuf, Course)>,
+    click: ClickSound,
+    /// The samples of the video at which someone clicked.
+    clicks: Vec<u64>,
+}
+
+impl More {
+    fn is_same(&self, other: &Self) -> bool {
+        let music = |m: &Self| m.music.as_ref().map(|(p, c)| (p.clone(), c.place.clone(), c.fades, c.quieter.as_ref().map(Arc::as_ptr)));
+        self.click == other.click && self.clicks == other.clicks && music(self) == music(other)
+    }
+
+    fn open(&self) -> Extra {
+        // A video without its music is better than none.
+        let tune = self.music.as_ref().and_then(|(path, course)| {
+            Tune::open(path, course.clone(), sample(course.place.start)).inspect_err(|e| eprintln!("the music is not heard: {e:#}")).ok()
+        });
+        Extra { tune, click: click_sound(self.click), clicks: self.clicks.clone() }
+    }
+}
+
+/// The same, while it is being read.
+struct Extra {
+    tune: Option<Tune>,
+    click: &'static [f32],
+    clicks: Vec<u64>,
+}
+
+impl Extra {
+    fn is_empty(&self) -> bool {
+        self.tune.is_none() && self.clicks.is_empty()
+    }
+
+    /// Adds everything from sample `at` of the video on. It is as loud as in `was`
+    /// at first, and as in `loud` at the end.
+    fn add(&mut self, at: u64, out: &mut [[f32; 2]], was: [f32; 2], loud: [f32; 2]) -> anyhow::Result<()> {
+        let more = [0, 1].map(|n| (loud[n] - was[n]) / out.len() as f32);
+        if let Some(t) = &mut self.tune {
+            t.add(at, out, (was[0], more[0]))?;
+        }
+        let end = at + out.len() as u64;
+        // Also those that began before and still sound.
+        let first = self.clicks.partition_point(|c| c + self.click.len() as u64 <= at);
+        for c in self.clicks[first..].iter().take_while(|c| **c < end) {
+            let (from, skip) = (c.saturating_sub(at) as usize, at.saturating_sub(*c) as usize);
+            for (i, (o, v)) in out[from..].iter_mut().zip(&self.click[skip..]).enumerate() {
+                let v = v * (was[1] + more[1] * (from + i) as f32);
+                *o = o.map(|o| o + v);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A1, A2. What decides how a video sounds, besides its cuts.
@@ -245,6 +329,7 @@ struct Loud {
 pub struct Sounds {
     rows: Rows,
     voice: Option<(Arc<Spoken>, Voice)>,
+    more: More,
     loud: Arc<Mutex<Loud>>,
 }
 
@@ -252,11 +337,14 @@ const TRACKS: [Track; 2] = [Track::Microphone, Track::System];
 
 impl Sounds {
     /// `spoken` is the cleaned microphone. Without it, it sounds as it was
-    /// recorded.
-    pub fn new(edit: &Edit, cuts: &Cuts, spoken: Option<Arc<Spoken>>) -> Self {
+    /// recorded. A3: `quieter` is for the music, if `Quieter::is_wanted`.
+    pub fn new(movie: &Movie, edit: &Edit, cuts: &Cuts, spoken: Option<Arc<Spoken>>, quieter: Option<Arc<Quieter>>) -> Self {
         let voice = spoken.filter(|s| edit.sound.voice != Voice::Off && s.speaks()).map(|s| (s, edit.sound.voice));
-        let loud = Loud { tracks: [edit.sound.microphone, edit.sound.system], clips: cuts.clips().iter().map(|c| c.volume).collect() };
-        Self { rows: edit.rows, voice, loud: Arc::new(Mutex::new(loud)) }
+        let loud = Loud { tracks: [edit.sound.microphone, edit.sound.system], clips: cuts.clips().iter().map(|c| c.volume).collect(), more: [edit.music.as_ref().map_or(0.0, |m| m.volume), edit.click.volume] };
+        let music = edit.music.as_ref().filter(|_| !edit.rows.music.hidden).map(|m| (movie.project.music().join(&m.file), Course::of(m, cuts, quieter)));
+        let clicks = if edit.click.sound == ClickSound::None { vec![] } else { clicks(movie, cuts) };
+        let more = More { music: music.filter(|m| !m.1.place.is_empty()), click: edit.click.sound, clicks };
+        Self { rows: edit.rows, voice, more, loud: Arc::new(Mutex::new(loud)) }
     }
 
     /// Takes over how loud everything is in `new`, also while it plays. The segments
@@ -265,7 +353,7 @@ impl Sounds {
     pub fn follow(&self, new: &Self) -> bool {
         let voices = |s: &Self| s.voice.as_ref().map(|(s, v)| (Arc::as_ptr(s), *v));
         let hidden = |s: &Self| TRACKS.map(|t| s.rows.sound(t).hidden);
-        if (voices(self), hidden(self)) != (voices(new), hidden(new)) {
+        if (voices(self), hidden(self)) != (voices(new), hidden(new)) || !self.more.is_same(&new.more) {
             return false;
         }
         if !Arc::ptr_eq(&self.loud, &new.loud) {
@@ -280,9 +368,22 @@ impl Sounds {
     }
 
     /// Whether there is anything to hear.
-    pub(crate) fn any(movie: &Movie, rows: &Rows) -> bool {
-        TRACKS.into_iter().any(|t| !rows.sound(t).hidden && movie.has_sound(t))
+    pub(crate) fn any(movie: &Movie, edit: &Edit) -> bool {
+        let own = edit.music.is_some() && !edit.rows.music.hidden || edit.click.sound != ClickSound::None && !movie.clicks().is_empty();
+        own || TRACKS.into_iter().any(|t| !edit.rows.sound(t).hidden && movie.has_sound(t))
     }
+}
+
+/// What is faster could not be understood, and a title card is silent.
+pub(crate) fn is_heard(c: &Clip) -> bool {
+    !c.is_card() && c.speed <= FASTEST
+}
+
+/// C9. The samples of the video at which someone clicked.
+fn clicks(movie: &Movie, cuts: &Cuts) -> Vec<u64> {
+    let mut all: Vec<u64> = movie.clicks().iter().filter_map(|t| cuts.video(*t)).filter(|t| is_heard(&cuts.clips()[cuts.at(*t)])).map(sample).collect();
+    all.sort_unstable();
+    all
 }
 
 /// The mixed sound of all sections, in recording time.
@@ -364,18 +465,18 @@ impl Tape {
 
 /// A1, A2. Lets a mixer go over to other sounds, while something else reads it.
 #[derive(Clone, Default)]
-pub struct Switch(Arc<Mutex<Option<(Tape, Sounds)>>>);
+pub struct Switch(Arc<Mutex<Option<(Tape, Extra, Sounds)>>>);
 
 impl Switch {
     /// What is muted, and what happens to the voice, counts from the next samples
     /// on. It goes over within a tenth of a second.
     pub fn to(&self, movie: &Movie, sounds: &Sounds) -> anyhow::Result<()> {
-        let new = (Tape::open(movie, sounds)?, sounds.clone());
+        let new = (Tape::open(movie, sounds)?, sounds.more.open(), sounds.clone());
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(new);
         Ok(())
     }
 
-    fn take(&self) -> Option<(Tape, Sounds)> {
+    fn take(&self) -> Option<(Tape, Extra, Sounds)> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
@@ -392,6 +493,9 @@ const SLOWLY: f32 = 1.0 / 480.0;
 /// The sound of the video, from any moment on.
 pub struct Mixer {
     tape: Tape,
+    extra: Extra,
+    /// How loud the music and the clicks were at the last sample.
+    more: Option<[f32; 2]>,
     clips: Vec<Piece>,
     /// The next sample, counted from the start of the video.
     at: u64,
@@ -420,7 +524,8 @@ impl Mixer {
     /// None when nothing was recorded but pictures, or all of it is muted.
     pub fn open(movie: &Movie, cuts: &Cuts, sounds: &Sounds, from: i64) -> anyhow::Result<Option<Self>> {
         let tape = Tape::open(movie, sounds)?;
-        if tape.is_empty() {
+        let extra = sounds.more.open();
+        if tape.is_empty() && extra.is_empty() {
             return Ok(None);
         }
         let clips = cuts.clips().iter().enumerate().map(|(i, c)| {
@@ -436,7 +541,7 @@ impl Mixer {
                 soft_end: i + 1 < cuts.clips().len() && !cuts.is_smooth(i + 1),
             }
         });
-        Ok(Some(Self { tape, clips: clips.collect(), at: sample(from), stretcher: None, block: vec![], sounds: sounds.clone(), switch: Switch::default(), loud: None, limiter: Limiter::default() }))
+        Ok(Some(Self { tape, extra, more: None, clips: clips.collect(), at: sample(from), stretcher: None, block: vec![], sounds: sounds.clone(), switch: Switch::default(), loud: None, limiter: Limiter::default() }))
     }
 
     /// For changes while it is being read.
@@ -467,15 +572,17 @@ impl Mixer {
     /// Puts what comes next into `block`. False at the end.
     fn next(&mut self) -> anyhow::Result<bool> {
         let Some(i) = self.clips.iter().position(|p| self.at < p.to) else { return Ok(false) };
-        if let Some((tape, sounds)) = self.switch.take() {
+        let mut old = None;
+        if let Some((tape, extra, sounds)) = self.switch.take() {
             self.tape.before = Some(std::mem::replace(&mut self.tape.parts, tape.parts));
+            old = Some(std::mem::replace(&mut self.extra, extra));
             self.sounds = sounds;
         }
         let p = &self.clips[i];
         let n = BLOCK.min((p.to - self.at) as usize);
-        let (tracks, loud) = {
+        let (tracks, loud, more) = {
             let l = self.sounds.loud();
-            (l.tracks, l.clips.get(i).copied().unwrap_or(1.0))
+            (l.tracks, l.clips.get(i).copied().unwrap_or(1.0), l.more)
         };
         self.block.clear();
         self.block.resize(n, [0.0; 2]);
@@ -509,6 +616,20 @@ impl Mixer {
             if near < SOFT {
                 let part = near as f32 / SOFT as f32;
                 *v = v.map(|v| v * part);
+            }
+        }
+        // A3, C9. No cut and no title card stops these.
+        let was = self.more.replace(more).unwrap_or(more);
+        match old {
+            None => self.extra.add(self.at, &mut self.block, was, more)?,
+            Some(mut old) => {
+                let (mut a, mut b) = (vec![[0.0; 2]; n], vec![[0.0; 2]; n]);
+                old.add(self.at, &mut a, was, was)?;
+                self.extra.add(self.at, &mut b, more, more)?;
+                for (i, v) in self.block.iter_mut().enumerate() {
+                    let part = (i as f32 + 0.5) / n as f32;
+                    *v = [0, 1].map(|c| v[c] + a[i][c] + (b[i][c] - a[i][c]) * part);
+                }
             }
         }
         self.at += n as u64;

@@ -1,7 +1,8 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, Clip, Item, KeyLook, Note, Pressed, Project, Rows, Sound, Title, Wall, ZoomPart, write_atomic};
+use crate::{CameraLook, ClickSound, Clip, Item, KeyLook, Music, Note, Pressed, Project, Rows, Sound, Title, Wall, ZoomPart, write_atomic};
+use crate::sound::volume;
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
@@ -25,7 +26,9 @@ use swoomo_motion::{Smoothing, Style};
 /// `fill` says something else. Before, it was the other way round.
 /// 14: magnifying glasses in `items`. Version 13 is the same without them.
 /// 15: `keys`, `pressed` and `rows.keys`. Version 14 is the same without them.
-pub const EDIT_SCHEMA: u32 = 15;
+/// 16: `music`, `rows.music`, `click.sound` and `click.volume`. Version 15 is the
+/// same without them.
+pub const EDIT_SCHEMA: u32 = 16;
 
 const EDIT: &str = "project.json";
 
@@ -88,6 +91,8 @@ pub struct Edit {
     pub rows: Rows,
     /// A1, A2.
     pub sound: Sound,
+    /// A3.
+    pub music: Option<Music>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -97,6 +102,9 @@ pub struct ClickEffect {
     pub color: Color,
     /// 1.0 is the usual size.
     pub size: f32,
+    /// C9. It does not need `kind`.
+    pub sound: ClickSound,
+    pub volume: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,13 +183,14 @@ impl Default for Edit {
             pressed: Pressed::default(),
             rows: Rows::default(),
             sound: Sound::default(),
+            music: None,
         }
     }
 }
 
 impl Default for ClickEffect {
     fn default() -> Self {
-        Self { kind: Effect::Ripple, color: [255, 122, 69], size: 1.0 }
+        Self { kind: Effect::Ripple, color: [255, 122, 69], size: 1.0, sound: ClickSound::None, volume: 0.5 }
     }
 }
 
@@ -254,6 +263,7 @@ impl Edit {
         self.cursor_size = if self.cursor_size.is_finite() { self.cursor_size.clamp(0.5, 5.0) } else { 2.0 };
         within(&mut self.cursor_blur, 1.0);
         self.click.size = if self.click.size.is_finite() { self.click.size.clamp(0.3, 4.0) } else { 1.0 };
+        self.click.volume = volume(self.click.volume);
         self.hide_idle = self.hide_idle.filter(|s| s.is_finite()).map(|s| s.clamp(0.5, 60.0));
         self.crop = self.crop.and_then(Crop::repaired);
         self.shape = self.shape.filter(|(w, h)| *w > 0 && *h > 0 && Self::SHAPES.contains(&(*w as f32 / *h as f32)));
@@ -262,6 +272,7 @@ impl Edit {
         self.camera.repair();
         self.rows.video.hidden = false;
         self.sound.repair();
+        self.music = self.music.take().and_then(Music::repaired);
         if let Some(z) = &mut self.zooms {
             z.retain_mut(ZoomPart::repair);
             z.sort_by_key(|z| z.start);
@@ -399,6 +410,18 @@ mod tests {
         let e = p.load_edit().unwrap();
         assert_eq!(e.keys, KeyLook { style: crate::KeyStyle::Label, dark: true, size: 2.0, place: crate::KeyPlace::TopLeft, ..KeyLook::default() });
         assert_eq!((e.pressed.parts[0].t, e.look().keys, e.look().pressed), (3, e.keys, Pressed::default()));
+        // A3, C9. The sounds of clicks go to another video, and music does not.
+        write(r#"{"schema_version": 15, "click": {"kind": "circle", "size": 2}}"#);
+        let old = p.load_edit().unwrap();
+        assert_eq!((old.music, old.click), (None, ClickEffect { kind: Effect::Circle, size: 2.0, ..ClickEffect::default() }));
+        write(r#"{"schema_version": 16, "click": {"sound": "drop", "volume": 1e99}, "music": {"file": "1.wav", "name": "A\nb.mp3", "volume": -4, "fades": false, "end": 7}}"#);
+        let e = p.load_edit().unwrap();
+        assert_eq!((e.click.sound, e.click.volume, e.look().click, e.look().music), (ClickSound::Drop, 1.0, e.click, None));
+        assert_eq!(e.music, Some(Music { file: "1.wav".into(), name: "Ab.mp3".into(), volume: 0.0, fades: false, end: Some(7), ..Music::default() }));
+        for bad in ["../1.wav", "", ".a", "/etc/passwd"] {
+            write(&format!(r#"{{"schema_version": 16, "music": {{"file": "{bad}"}}}}"#));
+            assert_eq!(p.load_edit().unwrap().music, None, "{bad}");
+        }
         // Z5. A glass may stand at the very edge, because its place is its middle.
         write(r#"{"schema_version": 14, "items": [{"end": 9, "kind": "magnify", "x": 1.0, "y": -3, "level": 99, "size": 0, "line": 1e99, "shadow": -1, "follow": true}]}"#);
         let i = p.load_edit().unwrap().items[0];

@@ -1,5 +1,5 @@
-//! E19, L1, L13. Finding a file: a picture of one's own, which is copied into the
-//! recording, or a look that someone has sent.
+//! E19, L1, L13, A3. Finding a file: a picture or music of one's own, which is
+//! copied into the recording, or a look that someone has sent.
 
 use crate::desktop;
 use crate::icons::Icon;
@@ -10,8 +10,9 @@ use crate::words::{editor as w, why};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use swoomo_export::{Added, Movie};
+use swoomo_export::{Added, AddedMusic, Movie, add_music};
 use swoomo_project::Look;
 
 /// What the file is for.
@@ -23,21 +24,34 @@ pub enum Purpose {
     Behind,
     /// L13.
     Look,
+    /// A3.
+    Music,
 }
+
+/// What the files are called that people have their music in.
+const MUSIC: [&str; 11] = ["mp3", "wav", "flac", "ogg", "oga", "opus", "m4a", "aac", "aif", "aiff", "mka"];
 
 impl Purpose {
     fn kinds(self) -> &'static [&'static str] {
-        if self == Self::Look { &[Look::EXTENSION] } else { &["png", "jpg", "jpeg", "webp"] }
+        match self {
+            Self::Look => &[Look::EXTENSION],
+            Self::Music => &MUSIC,
+            Self::Note | Self::Behind => &["png", "jpg", "jpeg", "webp"],
+        }
     }
 
     /// The title of the window, its button, and what the files are.
     fn texts(self) -> [&'static str; 3] {
-        if self == Self::Look { [w().choose_look, w().open_look, w().looks] } else { [w().choose_picture, w().use_picture, w().picture] }
+        match self {
+            Self::Look => [w().choose_look, w().open_look, w().looks],
+            Self::Music => [w().choose_music, w().use_music, w().row_music],
+            Self::Note | Self::Behind => [w().choose_picture, w().use_picture, w().picture],
+        }
     }
 
     /// Of a file that was dropped on the window.
     pub fn of(path: &Path) -> Option<Self> {
-        path.extension().is_some_and(|e| e.eq_ignore_ascii_case(Look::EXTENSION)).then_some(Self::Look)
+        [Self::Look, Self::Music].into_iter().find(|p| path.extension().is_some_and(|e| p.kinds().iter().any(|k| e.eq_ignore_ascii_case(k))))
     }
 }
 
@@ -46,6 +60,7 @@ pub enum Got {
     Picture(Purpose, Added),
     /// The name of the look.
     Look(String),
+    Music(AddedMusic),
 }
 
 enum Answer {
@@ -57,8 +72,9 @@ enum Answer {
 }
 
 enum Stage {
-    /// The desktop's own window is open, or the picture is copied.
-    Waiting(Receiver<Answer>),
+    /// The desktop's own window is open, or the file is being read. Then the flag
+    /// is set.
+    Waiting(Receiver<Answer>, Arc<AtomicBool>),
     /// In a list here.
     Here(Folders),
 }
@@ -70,11 +86,15 @@ pub struct Own(Option<(Purpose, Stage)>);
 /// A new thread, because large pictures take a moment.
 fn ask(what: Purpose, movie: &Arc<Movie>, ctx: &egui::Context, path: Option<PathBuf>) -> (Purpose, Stage) {
     let (tx, rx) = channel();
-    let (movie, ctx) = (movie.clone(), ctx.clone());
+    let reading = Arc::new(AtomicBool::new(path.is_some()));
+    let (movie, ctx, begins) = (movie.clone(), ctx.clone(), reading.clone());
     std::thread::spawn(move || {
         let [title, accept, files] = what.texts();
         let chosen = path.map_or_else(|| desktop::choose_file(title, accept, (files, what.kinds())), |p| Some(Some(p)));
+        begins.store(true, Relaxed);
+        ctx.request_repaint();
         let take = |p: &Path| match what {
+            Purpose::Music => add_music(p, &movie.music(), &mut || true).map(Got::Music),
             Purpose::Look => Shelf::open().receive(p).map(Got::Look),
             _ => movie.notes().add_picture(p).map(|a| Got::Picture(what, a)),
         };
@@ -85,12 +105,17 @@ fn ask(what: Purpose, movie: &Arc<Movie>, ctx: &egui::Context, path: Option<Path
         });
         ctx.request_repaint();
     });
-    (what, Stage::Waiting(rx))
+    (what, Stage::Waiting(rx, reading))
 }
 
 impl Own {
     pub fn is_open(&self) -> bool {
         matches!(self.0, Some((_, Stage::Here(_))))
+    }
+
+    /// A file for this is on its way into the recording.
+    pub fn reads(&self, what: Purpose) -> bool {
+        matches!(&self.0, Some((w, Stage::Waiting(_, reading))) if *w == what && reading.load(Relaxed))
     }
 
     /// Opens the desktop's own window for files, if none is open yet.
@@ -102,7 +127,7 @@ impl Own {
 
     /// One that was dropped on the window.
     pub fn take(&mut self, what: Purpose, movie: &Arc<Movie>, ctx: &egui::Context, path: PathBuf) {
-        if !matches!(self.0, Some((_, Stage::Waiting(_)))) {
+        if !matches!(self.0, Some((_, Stage::Waiting(..)))) {
             self.0 = Some(ask(what, movie, ctx, Some(path)));
         }
     }
@@ -112,7 +137,7 @@ impl Own {
     pub fn follow(&mut self, movie: &Arc<Movie>, ctx: &egui::Context) -> Option<Result<Got, (Purpose, String)>> {
         let what = self.0.as_ref()?.0;
         match &self.0.as_ref()?.1 {
-            Stage::Waiting(answer) => {
+            Stage::Waiting(answer, _) => {
                 let answer = match answer.try_recv() {
                     Err(TryRecvError::Empty) => return None,
                     Err(TryRecvError::Disconnected) => Answer::Cancelled,
@@ -135,7 +160,11 @@ impl Own {
                     ui.set_width(380.0);
                     title(ui, what.texts()[0]);
                     let high = (ui.ctx().content_rect().height() - 260.0).clamp(120.0, 340.0);
-                    let (i, nothing) = if what == Purpose::Look { (Icon::Palette, w().no_looks_there) } else { (Icon::Picture, w().nothing_there) };
+                    let (i, nothing) = match what {
+                        Purpose::Look => (Icon::Palette, w().no_looks_there),
+                        Purpose::Music => (Icon::Music, w().no_music_there),
+                        Purpose::Note | Purpose::Behind => (Icon::Picture, w().nothing_there),
+                    };
                     found = here.files(ui, i, nothing, high);
                     button(ui, w().cancel).clicked()
                 });

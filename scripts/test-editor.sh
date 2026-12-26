@@ -14,7 +14,7 @@ if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms items glass keys notes shapes titles several design settings looks sound fast film keyboard; do jobs+=(x11-$part gnome-$part); done
+    for part in tools camera zooms items glass keys notes shapes titles several design settings looks sound music fast film keyboard; do jobs+=(x11-$part gnome-$part); done
     jobs+=(x11-screen x11-small x11-notebook x11-middle x11-tall x11-large)
   fi
   for j in "${jobs[@]}"; do
@@ -123,6 +123,8 @@ when = lambda n: (round(N[n]["start"] / 1e9, 1), round(N[n]["end"] / 1e9, 1))
 T = [i["title"] for i in e["clips"] if i.get("title")]
 F = e.get("frame") or {}
 S = e.get("sound", {})
+M, C = e.get("music") or {}, e.get("click", {})
+ends = [None if M.get(k) is None else round(M[k] / 1e9, 1) for k in ("start", "end")]
 K, P = e.get("keys", {}), e.get("pressed", {})
 long = [round(i["length"] / 1e9, 1) for i in T]
 try:
@@ -133,6 +135,13 @@ P
 }
 # The same from the settings of the app.
 setting() { sleep .35; python3 -c "import json; print(json.load(open('$settings')).get('$1'))"; }
+# How loud the made-up speakers are for two thirds of a second, after one.
+loud() {
+  timeout 4 parec -d silent.monitor --rate=48000 --channels=1 --format=s16le --latency-msec=50 2>/dev/null | python3 -c '
+import array, math, sys
+a = array.array("h", sys.stdin.buffer.read(90000))[-30000:]
+print(round(math.sqrt(sum(v * v for v in a) / max(1, len(a)))))' || true
+}
 # Where the white line is, in seconds.
 now() { places area '0:' >/dev/null; python3 - "$home/places" <<'P'
 import re, sys
@@ -144,7 +153,7 @@ for l in open(sys.argv[1]):
 P
 }
 
-if [[ $part = camera || $part = small || $part = notebook || $part = middle || $part = tall || $part = large ]]; then what=(--camera --mic --keys --seconds 8); elif [ $part = sound ]; then what=(--mic --seconds 12); elif [ $part = keys ]; then what=(--keys --seconds 12); else what=(--seconds 12); fi
+if [[ $part = camera || $part = small || $part = notebook || $part = middle || $part = tall || $part = large ]]; then what=(--camera --mic --keys --seconds 8); elif [ $part = sound ] || [ $part = music ]; then what=(--mic --seconds 12); elif [ $part = keys ]; then what=(--keys --seconds 12); else what=(--seconds 12); fi
 p=$home/demo.swoomo film=$home/films/demo.mp4
 if [ $part = film ]; then
   # R17. From another program: white, and black after 6 s. Only its first picture
@@ -175,7 +184,7 @@ tint() {
     od -An -tu1 -N1 | awk '{ print ($1 < 60 ? "dark" : $1 > 190 ? "light" : $1) }'
 }
 other=$([ $theme = dark ] && echo light || echo dark)
-if [ $part = settings ] || [ $part = looks ]; then
+if [ $part = settings ] || [ $part = looks ] || [ $part = music ]; then
   # The program of the desktop that knows its theme and chooses folders.
   portal() { target/release/test-portal "$@"; }
   mkdir -p "$home/My videos" "$home/Videos/Swoomo"
@@ -997,12 +1006,6 @@ key Escape; often 9 ctrl+z; saved "all of it can be undone" 'len(c), S["micropho
 
 # What one hears. In here, the computer's sound rises and falls again every
 # 30000 samples, so that many are always equally loud.
-loud() {
-  timeout 4 parec -d silent.monitor --rate=48000 --channels=1 --format=s16le --latency-msec=50 2>/dev/null | python3 -c '
-import array, math, sys
-a = array.array("h", sys.stdin.buffer.read(90000))[-30000:]
-print(round(math.sqrt(sum(v * v for v in a) / max(1, len(a)))))' || true
-}
 change Mute Microphone; press "Sound: settings"; by "Volume: Computer sound" -8 0; first=$(get 'S["system"]')
 key Home space; sleep .3; a=$(loud); by "Volume: Computer sound" -35 0; second=$(get 'S["system"]'); b=$(loud)
 is "a volume can be heard while it plays ($a at $first, $b at $second)" "$(python3 -c "print($a > 3000 and abs($b / $a - $second / $first) < .04)")" True
@@ -1041,6 +1044,78 @@ change Unmute Microphone; saved "who wants to hear it can bring it back" 'row("m
 kill $app; wait $app 2>/dev/null || true; open; sleep 2
 saved "and then it stays" 'row("microphone")["hidden"]' False
 kill -0 $app && is "it still runs with sounds" yes yes
+
+elif [ $part = music ]; then
+# A3. Music of one's own: a tone of five seconds, and another one.
+song() { ffmpeg -v error -y -f lavfi -i "sine=$2:d=$3" -af volume=4 -ac 2 "$home/$1"; }
+song "Morning walk.mp3" 440 5; song other.flac 660 20; echo nonsense >"$home/bad.mp3"
+says() { grep -c "$1" "$home/places.texts" || true; }
+folder=$p/music
+press "Sound: settings"; sleep .3; shot 150-none
+is "there is no music at first" "$(count 'Add music$'), $(count 'Start of the music'), $(ls "$folder" 2>/dev/null | wc -l)" "1, 0, 0"
+press "Add music"; sleep 1.4; saved "nothing was chosen" 'M' "{}"
+portal folder "$home/bad.mp3"; press "Add music"; sleep 1.8
+is "what is no music does no harm" "$(count 'This music cannot be used: there is no music in this file that can be read'), $(ls "$folder" | wc -l)" "1, 0"; press "Close this message"
+portal folder "$home/Morning walk.mp3"; press "Add music"; sleep 1.8
+saved "music of one's own" 'M["file"], M["name"], round(M["volume"], 2), M["quieter"], M["fades"], ends' "('1.wav', 'Morning walk.mp3', 0.4, True, True, [None, None])"
+sleep .4; shot 151-music
+is "it has a row, its name and its length" "$(count 'Start of the music'), $(count 'Morning walk.mp3$'), $(says '0:05, repeats')" "1, 1, 1"
+by "Volume: Music" 10 0; saved "it can be louder" '0.42 < M["volume"] < 1.5' True
+key ctrl+z; saved "one pull is one step" 'round(M["volume"], 2)' 0.4
+press "Fades out at the end"; saved "it can stop at once" 'M["fades"]' False
+press "Quieter while someone speaks"; saved "or stay equally loud" 'M["quieter"]' False; key ctrl+z ctrl+z
+
+# Only in one part.
+second=$(($(s 1 12.02) - $(s 0 12.02))) row=$(high "$video")
+by "End of the music" $((-4 * second)) 0; saved "its end can be pulled" 'ends[0], 7.8 < ends[1] < 8.3' "(None, True)"
+by "Start of the music" $((2 * second)) 0; saved "and its start" '1.8 < ends[0] < 2.2, 7.8 < ends[1] < 8.3' "(True, True)"; shot 152-part
+key Escape; click "$(s 1 12.02)" $row; key c; click "$(s .5 12.02)" $row; key x; shot 156-cut; saved "a cut leaves it at its moment" 'len(c), 1.8 < ends[0] < 2.2' "(1, True)"
+key ctrl+z ctrl+z; saved "undo" 'len(c)' 0
+press "Sound: settings"; by "End of the music" $((6 * second)) 0; by "Start of the music" $((-3 * second)) 0; saved "back at the ends, it goes with the whole video" 'ends' "[None, None]"
+click "$(s 5 12.02)" $row; key Escape; press "Cursor: settings"; click "$(s 5 12.02)" $(($(high "Start of the music") - 6)); is "a click on it shows its settings" "$(count 'Remove the music')" 1
+change Lock Music; is "the lock holds it" "$(count 'Start of the music'), $(places state 'Remove the music' | cut -d' ' -f2)" "0, grey"; change Unlock Music
+
+# What one hears.
+change Mute "Computer sound"; change Mute Microphone; press "Sound: settings"
+key Home space; sleep .3; a=$(loud); by "Volume: Music" 25 0; v=$(get 'M["volume"]'); b=$(loud)
+is "one hears it, and its volume while it plays ($a, $b at $v)" "$(python3 -c "print($a > 1500 and abs($b / $a - $v / .4) < .1)")" True
+key Home; change Mute Music; sleep .3; is "it can be muted" "$(loud)" 0; key space
+press Export; sleep .6; is "the export says so" "$(count '.*uted.*Music')" 1; key Escape
+change Unmute Music; change Unmute Microphone; key ctrl+z ctrl+z; often 2 ctrl+shift+z
+# The voice begins at once. Muted by its volume, one would hear nobody, and the
+# music stays as loud as it is.
+press "Sound: settings"; press "Voice: Off"; key End Home space; sleep .2; c=$(loud); by "Volume: Microphone" -200 0; key Home; sleep .5; d=$(loud); key space
+is "a voice nobody hears changes nothing ($c, $d)" "$(python3 -c "print($d > 1500)")" True
+by "Volume: Microphone" 90 0
+
+# Another file, and none.
+portal folder "$home/other.flac"; press "Choose other music"; sleep 1.8
+saved "another file keeps the settings" 'M["file"], M["name"], round(M["volume"], 3) == round('"$v"', 3)' "('2.wav', 'other.flac', True)"
+is "and does not have to repeat" "$(says '0:20$')" 1; shot 153-other
+press "Remove the music"; saved "the bin takes it away" 'e["music"]' None; is "with its row" "$(count 'Start of the music')" 0
+key ctrl+z; saved "undo brings it back" 'M["file"]' 2.wav; is "with its row" "$(count 'Start of the music')" 1
+
+# C9. The sounds of clicks.
+key Escape; press "Clicks: settings"; sleep .2; is "there is none at first" "$(places state 'Sound: Off' | cut -d' ' -f1)" on
+for one in Soft Mouse Drop; do
+  timeout 5 parec -d silent.monitor --rate=48000 --channels=1 --format=s16le --latency-msec=20 2>/dev/null | python3 -c "
+import array, sys
+while d := sys.stdin.buffer.read(4096):
+    if max(map(abs, array.array('h', d))) > 3000:
+        print('heard')
+        break" >"$home/heard" & sleep .7; press "Sound: $one"; wait $! || true
+  is "one hears it when choosing: $one" "$(cat "$home/heard")" heard
+done
+saved "and it is in the project" 'C["sound"], C["volume"]' "('drop', 0.5)"; by "Volume: Clicks" 10 0; saved "it can be louder" '0.55 < C["volume"] < 1.6' True; shot 154-clicks
+key Home space; sleep 3; key space; kill -0 $app && is "it still runs with all of them" yes yes
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
+is "and it can be exported" "$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$home/out.mp4" | sort | tr '\n' ' ')" "audio video "
+
+# Nobody has to look for a file that has gone, and what nobody uses goes.
+kill $app; wait $app 2>/dev/null || true; rm "$folder/2.wav"; touch -d '5 minutes ago' "$folder/1.wav"; open; press "Sound: settings"; at $(spot "Volume: Music"); sleep .4; shot 155-gone
+is "a missing file is said, and the old one is gone" "$(says 'This file is missing in the recording'), $(ls "$folder" | wc -l)" "1, 0"
+press Export; sleep .4; is "the export says it too" "$(says 'The music is missing in the recording’s folder')" 1; key Escape
+kill -0 $app && is "it still runs without it" yes yes
 
 elif [ $part = fast ]; then
 # L3. In a small window, the progress of the copy stands before this button.

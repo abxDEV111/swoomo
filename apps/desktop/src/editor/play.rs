@@ -3,6 +3,7 @@
 //! can change how it sounds, and it goes on without a break.
 
 use crate::engine::lock;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -96,6 +97,36 @@ impl Transport {
         }
         *c = Clock { number: c.number + 1, playing: false, at, since: None };
     }
+}
+
+/// C9. Plays something short beside everything else, instead of the one before.
+pub fn once(samples: Vec<i16>) {
+    static NEWEST: AtomicU32 = AtomicU32::new(0);
+    let mine = NEWEST.fetch_add(1, Relaxed) + 1;
+    std::thread::spawn(move || {
+        let play = || -> anyhow::Result<()> {
+            let audio = Audio::connect()?;
+            let (long, mut at) = (samples.len() as i64 / 2, 0);
+            let playing = audio.play(move |out| {
+                let n = out.len().min(samples.len() - at);
+                out[..n].copy_from_slice(&samples[at..at + n]);
+                at += n;
+                n
+            })?;
+            // Until the last sample has been heard. Speakers that sleep need time.
+            let mut end = now_ns() + WAIT;
+            while now_ns() < end && NEWEST.load(Relaxed) == mine {
+                if let Some(r) = playing.clock()? {
+                    end = end.min(r.t + (long - r.sample as i64).max(0) * 1_000_000_000 / i64::from(RATE) + 50_000_000);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(())
+        };
+        if let Err(e) = play() {
+            eprintln!("a click cannot be heard: {e:#}");
+        }
+    });
 }
 
 /// What is being played.

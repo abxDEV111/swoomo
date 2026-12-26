@@ -127,6 +127,13 @@ impl Spoken {
         Ok(true)
     }
 
+    /// A3. How likely each 10 ms of the microphone's file of a section are a voice.
+    pub(crate) fn talk(&self, section: usize) -> Option<&[u8]> {
+        let first = self.files.get(section)?.as_ref()?.1;
+        let end = self.files[section + 1..].iter().flatten().next().map_or(self.talk.len(), |f| f.1);
+        Some(&self.talk[first..end])
+    }
+
     /// The file for a section, and what has to happen to its samples.
     pub(crate) fn part(&self, section: usize, voice: Voice) -> Option<(&Path, Shaper)> {
         let ((path, first), (n, sound)) = (self.files.get(section)?.as_ref()?, mode(voice)?);

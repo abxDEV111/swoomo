@@ -5,6 +5,7 @@ use super::behind::Behind;
 use super::camera;
 use super::hearing::Hearing;
 use super::looks::Looks;
+use super::music::Songs;
 use super::press;
 use super::rail::Group;
 use super::sound;
@@ -13,7 +14,7 @@ use crate::icons::{Icon, icon};
 use crate::settings::NewLook;
 use crate::settings_window::Page;
 use crate::shelf::Shelf;
-use crate::theme::{PERCENT, PIXELS, SECONDS, TIMES, Unit, button, colors, cut_off, dim, fitted, gradient, heading, named, segments, slider, small_button, strong, switch, toggle};
+use crate::theme::{PERCENT, PIXELS, SECONDS, TIMES, Unit, button, colors, cut_off, dim, fitted, gradient, heading, named, segments, segments_called, slider, small_button, strong, switch, toggle};
 use crate::words::editor as w;
 use eframe::egui::{self, Align, Color32, ColorImage, FontId, Layout, Margin, Popup, PopupCloseBehavior, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, color_picker, pos2, vec2};
 use std::fmt::Debug;
@@ -22,7 +23,7 @@ use std::path::PathBuf;
 use swoomo_cursors::{Shape, Style as CursorStyle, draw};
 use swoomo_export::Movie;
 use swoomo_motion::{Smoothing, Style};
-use swoomo_project::{Color, Cuts, Edit, Effect, Frame, Rows, ZoomPart};
+use swoomo_project::{ClickSound, Color, Cuts, Edit, Effect, Frame, Rows, ZoomPart};
 
 pub(super) type Pair = (Color, Color);
 
@@ -70,6 +71,10 @@ pub enum Ask {
     Zoom(usize, ZoomPart),
     /// L1. Choose a picture for behind the recording.
     ChooseBehind,
+    /// A3. Choose music, also instead of what is there.
+    ChooseMusic,
+    /// C9. Let this one be heard once.
+    Click,
     /// L13. Open a look from a file, save one as a file, or delete one.
     OpenLook,
     SendLook(String),
@@ -93,6 +98,9 @@ pub struct Video<'a> {
     pub new_look: &'a NewLook,
     /// A2. What has become of the microphone.
     pub hearing: &'a Hearing,
+    /// A3. What is known about the music, and whether a new file is being read.
+    pub songs: &'a Songs,
+    pub reading: bool,
     /// The rows that there is something for.
     pub lanes: &'a [Lane],
 }
@@ -265,10 +273,10 @@ impl Panel {
             Group::Background => ask = self.background(ui, edit),
             Group::Looks => ask = self.looks.show(ui, edit, &mut self.behind, video.own, video.new_look),
             Group::Cursor => self.cursor(ui, edit),
-            Group::Clicks => clicks(ui, edit),
+            Group::Clicks => ask = clicks(ui, edit),
             Group::Keys => ask = press::settings(ui, edit, video.movie, video.cuts),
             Group::Zoom => self.zoom(ui, edit),
-            Group::Sound => sound::settings(ui, edit, video.hearing, video.lanes),
+            Group::Sound => ask = sound::settings(ui, edit, video),
             Group::Camera => {
                 let locked = notices(ui, Lane::Camera, &mut edit.rows);
                 let look = &mut edit.camera;
@@ -449,11 +457,22 @@ pub(super) fn swatches(ui: &mut Ui, color: &mut Color, all: &[Color; 7], name: f
     });
 }
 
-fn clicks(ui: &mut Ui, edit: &mut Edit) {
+fn clicks(ui: &mut Ui, edit: &mut Edit) -> Option<Ask> {
     segments(ui, &mut edit.click.kind, &[(Effect::None, w().off), (Effect::Circle, w().circle), (Effect::Ripple, w().ripple), (Effect::Rings, w().rings)]);
     if edit.click.kind != Effect::None {
         swatches(ui, &mut edit.click.color, &COLORS, w().click_colour);
         slider(ui, w().size, &mut edit.click.size, 0.5..=2.5, TIMES, None);
     }
     ui.add_enabled_ui(edit.cursor_style != CursorStyle::Recorded, |ui| switch(ui, &mut edit.click_dip, w().click_dip));
+    // C9.
+    ui.add_space(4.0);
+    heading(ui, w().sound);
+    let (was, click) = (edit.click.sound, &mut edit.click);
+    let all = [(ClickSound::None, w().off), (ClickSound::Soft, w().click_soft), (ClickSound::Mouse, w().click_mouse), (ClickSound::Drop, w().click_drop)];
+    segments_called(ui, &mut click.sound, &all, |v| (w().for_row)(w().sound, v));
+    if click.sound != ClickSound::None {
+        sound::volume(ui, &(w().for_row)(w().volume, w().clicks), &mut click.volume, None);
+    }
+    ui.label(dim(w().click_sound_hint));
+    (click.sound != was && click.sound != ClickSound::None).then_some(Ask::Click)
 }

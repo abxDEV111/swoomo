@@ -11,6 +11,7 @@ mod video;
 use super::chosen::{Chosen, Thing};
 use super::item::Items;
 use super::little::Little;
+use super::music::Tune;
 use super::zoom::Zooms;
 use crate::icons::Icon;
 use crate::theme::{colors, keys_held, snaps};
@@ -20,7 +21,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
-use swoomo_export::{Press, Shortcut, Wave};
+use swoomo_export::{Course, Press, Shortcut, Wave};
 use swoomo_project::{CameraPart, Cuts, Item, Marker, Note, Row, Rows, Sound, ZoomPart};
 
 const RULER: f32 = 26.0;
@@ -58,6 +59,8 @@ pub enum Lane {
     /// that of a microphone would, so it can do all the same.
     Own,
     Sound,
+    /// A3.
+    Music,
 }
 
 impl Lane {
@@ -72,6 +75,7 @@ impl Lane {
             Self::Microphone => w().row_microphone,
             Self::Own => w().sound,
             Self::Sound => w().row_sound,
+            Self::Music => w().row_music,
         }
     }
 
@@ -85,6 +89,7 @@ impl Lane {
             Self::Camera => Icon::Camera,
             Self::Microphone => Icon::Microphone,
             Self::Own | Self::Sound => Icon::Speaker,
+            Self::Music => Icon::Music,
         }
     }
 
@@ -98,11 +103,12 @@ impl Lane {
             Self::Camera => colors().camera,
             Self::Microphone => colors().microphone,
             Self::Own | Self::Sound => colors().sound,
+            Self::Music => colors().music,
         }
     }
 
     pub fn is_sound(self) -> bool {
-        matches!(self, Self::Microphone | Self::Own | Self::Sound)
+        matches!(self, Self::Microphone | Self::Own | Self::Sound | Self::Music)
     }
 
     pub fn of(self, rows: &Rows) -> Row {
@@ -115,6 +121,7 @@ impl Lane {
             Self::Camera => rows.camera,
             Self::Microphone | Self::Own => rows.microphone,
             Self::Sound => rows.system,
+            Self::Music => rows.music,
         }
     }
 
@@ -128,6 +135,7 @@ impl Lane {
             Self::Camera => &mut rows.camera,
             Self::Microphone | Self::Own => &mut rows.microphone,
             Self::Sound => &mut rows.system,
+            Self::Music => &mut rows.music,
         }
     }
 
@@ -138,7 +146,7 @@ impl Lane {
             Self::Zoom | Self::Keys | Self::Camera => BAR,
             Self::Notes => all(lines.0),
             Self::Items => all(lines.1),
-            Self::Microphone | Self::Own | Self::Sound => 30.0,
+            Self::Microphone | Self::Own | Self::Sound | Self::Music => 30.0,
         }
     }
 }
@@ -148,6 +156,7 @@ pub type Lines = (usize, usize);
 
 /// The rows that there is something for. The zooms always have one, because
 /// zooms can be added there. `import` is whether another program made the video.
+/// A3. The music gets its row later, see `Editor::follow_items`.
 pub fn lanes(notes: bool, items: bool, keys: bool, camera: bool, microphone: bool, sound: bool, import: bool) -> Vec<Lane> {
     let voice = if import { Lane::Own } else { Lane::Microphone };
     let all = [(Lane::Video, true), (Lane::Zoom, true), (Lane::Notes, notes), (Lane::Items, items), (Lane::Keys, keys), (Lane::Camera, camera), (voice, microphone), (Lane::Sound, sound)];
@@ -197,6 +206,8 @@ pub enum Act {
     Note(usize, Range<i64>),
     /// C10. The same for a pressed shortcut.
     Key(usize, Range<i64>),
+    /// A3. The music plays from when to when.
+    Music(Range<i64>),
     /// U1. The eye or the lock of a row was clicked.
     Row(Lane, Row),
     /// Z1. All automatic zooms away, or back.
@@ -207,6 +218,13 @@ pub enum Act {
 pub struct Track<'a> {
     pub parts: &'a [CameraPart],
     pub filmed: &'a [Range<i64>],
+}
+
+/// A3. The music, and how loud it is at every moment.
+pub struct Song {
+    pub course: Course,
+    pub volume: f32,
+    pub tune: Tune,
 }
 
 pub struct Given<'a> {
@@ -239,6 +257,7 @@ pub struct Given<'a> {
     pub waves: [Option<Arc<Wave>>; 2],
     /// A1. How loud both are.
     pub sound: Sound,
+    pub song: Option<Song>,
     /// Heads without names, and lower rows.
     pub small: bool,
     /// Only the white line can be moved.
@@ -566,7 +585,7 @@ impl Timeline {
         for (lane, r) in placed.iter().filter(|l| l.0 != Lane::Video) {
             let ground = Rect::from_x_y_ranges(r.left() + 2.0..=line.right() + 4.0, r.y_range());
             body.painter().rect_filled(ground, 7.0, colors().row);
-            if lane.is_sound() {
+            if lane.is_sound() && *lane != Lane::Music {
                 bars::sound(body, *lane, *r, &n);
             }
         }
@@ -621,13 +640,17 @@ impl Timeline {
         if g.lanes.contains(&Lane::Keys) {
             act = self.shortcuts(body, row(Lane::Keys), &n).or(act);
         }
+        if let Some(song) = &g.song {
+            act = self.song(body, row(Lane::Music), &n, song).or(act);
+        }
         if let Some(track) = &g.camera {
             act = self.parts(body, row(Lane::Camera), &n, track).or(act);
         }
-        // E20. Under a title card, everything waits.
+        // E20. Under a title card, everything waits. Only the music goes on.
+        let end = if g.lanes.contains(&Lane::Music) { row(Lane::Music).top() } else { top };
         for i in (0..g.cuts.clips().len()).filter(|i| g.cuts.clips()[*i].is_card()) {
             let place = g.cuts.place(i);
-            let below = Rect::from_x_y_ranges(n.s.x(place.start)..=n.s.x(place.end), row(Lane::Video).bottom() + GAP..=top - GAP);
+            let below = Rect::from_x_y_ranges(n.s.x(place.start)..=n.s.x(place.end), row(Lane::Video).bottom() + GAP..=end - GAP);
             body.painter().rect_filled(below, 0.0, colors().panel.gamma_multiply(0.72));
         }
 

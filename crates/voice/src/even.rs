@@ -59,7 +59,7 @@ const AHEAD: usize = 5;
 /// A voice of less than this many steps is none.
 const LEAST: usize = 50;
 /// So sure must the network be.
-const TALK: u8 = 128;
+pub const TALK: u8 = 128;
 
 /// How many seconds of these steps are a voice.
 pub fn seconds(talk: &[u8]) -> f64 {

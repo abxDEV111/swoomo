@@ -1,5 +1,6 @@
 //! Turns a project into a finished video: an MP4, or a GIF.
 
+mod clicks;
 mod foreign;
 mod gif;
 mod glance;
@@ -9,6 +10,7 @@ mod keys;
 mod limit;
 mod manage;
 mod movie;
+mod music;
 mod note;
 mod picture;
 mod small;
@@ -20,6 +22,7 @@ mod voice;
 mod wall;
 mod wave;
 
+pub use clicks::click_alone;
 pub use gif::{GifQuality, GifSettings, estimate_gif, export_gif};
 pub use glance::{Glance, Little};
 pub use import::{Imported, import};
@@ -27,6 +30,7 @@ pub use item::{COMES, in_video_between, item_in_video};
 pub use keys::{Press, Shortcut, shortcuts};
 pub use manage::{Cover, Hold, No, Trashed, cover, has_trash, hold, in_use, name_of, rename, size_of, throw_away};
 pub use movie::{Ground, Held, Look, Movie, Player, Shot, Within, in_video};
+pub use music::{AddedMusic, Course, Quieter, add_music, clear_music};
 pub use note::{Missing, Notes};
 /// The font of the texts, and of the window.
 pub use swoomo_keys::sign;
@@ -124,8 +128,9 @@ pub fn export(project: &Project, edit: &Edit, settings: &Settings, out: &Path, m
 /// that is quick beside the rest, and it is always right.
 fn sounds(movie: &Movie, edit: &Edit, cuts: &Cuts, dir: &Path, go_on: &mut dyn FnMut() -> bool) -> anyhow::Result<Sounds> {
     let voice = edit.sound.voice;
-    if voice == Voice::Off && edit.sound.heard || edit.rows.microphone.hidden || !movie.has_sound(Track::Microphone) {
-        return Ok(Sounds::new(edit, cuts, None));
+    let quieter = Quieter::is_wanted(edit);
+    if voice == Voice::Off && edit.sound.heard && !quieter || edit.rows.microphone.hidden || !movie.has_sound(Track::Microphone) {
+        return Ok(Sounds::new(movie, edit, cuts, None, None));
     }
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
     let Some(spoken) = Spoken::make(movie, dir, 0, threads, &mut |_| go_on())? else { bail!("cancelled") };
@@ -133,10 +138,11 @@ fn sounds(movie: &Movie, edit: &Edit, cuts: &Cuts, dir: &Path, go_on: &mut dyn F
         // The editor would have muted it, but nobody has opened that yet.
         let mut edit = edit.clone();
         edit.rows.microphone.hidden = true;
-        return Ok(Sounds::new(&edit, cuts, None));
+        return Ok(Sounds::new(movie, &edit, cuts, None, None));
     }
     spoken.listen(voice, &|| true)?;
-    Ok(Sounds::new(edit, cuts, Some(Arc::new(spoken))))
+    let quieter = quieter.then(|| Arc::new(Quieter::new(movie, cuts, &spoken)));
+    Ok(Sounds::new(movie, edit, cuts, Some(Arc::new(spoken)), quieter))
 }
 
 /// Whether this FFmpeg has x264 and it runs on this processor. If not,
@@ -214,7 +220,7 @@ pub fn estimate(movie: &Movie, edit: &Edit, settings: &Settings, go_on: &dyn Fn(
     // A whole picture is much larger than a change, and comes every 2 seconds.
     let whole = (all / f64::from(settings.fps * 2)).ceil();
     let video = keys.0 as f64 / f64::from(keys.1.max(1)) * whole + rest as f64 / f64::from((frames - keys.1).max(1)) * (all - whole).max(0.0);
-    let sound = if Sounds::any(movie, &edit.rows) { length as f64 / 1e9 * 24_000.0 } else { 0.0 };
+    let sound = if Sounds::any(movie, edit) { length as f64 / 1e9 * 24_000.0 } else { 0.0 };
     Ok(Some(Estimate { bytes: (video + sound) as u64, seconds: time * all / f64::from(frames.max(1)) }))
 }
 

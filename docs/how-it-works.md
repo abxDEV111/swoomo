@@ -69,6 +69,7 @@ My recording.swoomo/
   cursors/<id>.png      each picture of the pointer once
   cursors/shapes.json   what they mean, such as "text"
   pictures/             own pictures that the video shows
+  music/                own music, as plain sound
 ```
 
 - **A section** ends with a pause, a new size of the window, a change of the encoder, or shortly before a file reaches 4 GB. `recording.json` lists them all.
@@ -157,6 +158,24 @@ Zooms move 1 to 7. The camera and the last texts stay where they are. While the 
 - Clean and Podcast reach −16 LUFS, and Loud −14. A limiter keeps two loud sounds below full scale.
 - If nobody speaks, the microphone is muted once, with a message.
 - Slower and faster segments keep their pitch. Above 4× they are silent.
+
+**Music (A3)** goes into the project as plain sound, one hour at most and about 11.5 MB a minute. FFmpeg reads the file once, when it is added. The rules and their numbers are in `crates/export/src/music.rs`:
+
+| Rule | Value |
+| --- | --- |
+| It begins again when it is shorter than the video. The end and the start then sound together | 30 ms |
+| It fades out at the end | 3 s |
+| It gets quieter while somebody speaks | 12 dB |
+| It goes down before the voice begins | 0.3 s |
+| It stays down in pauses shorter than this | 0.6 s |
+| It comes back softly | 1 s |
+
+- Whether somebody speaks comes from the microphone's own sound, where the noise is already taken out, whatever the voice mode is.
+- It plays at its own speed in slower and faster segments, and also under title cards.
+- Its row on the timeline appears with it. Without pulled ends, it always reaches from the start of the video to its end.
+- When the editor opens a project, it deletes music that the video no longer uses.
+
+**Sounds of clicks (C9)** are not recorded: `crates/export/src/clicks.rs` makes them of a few waves. They belong to the look of a video, and music does not. Parts faster than 4× have none.
 
 ## Export
 
@@ -269,6 +288,7 @@ Code, tests and commits name features by these IDs. Some numbers are missing: th
 | C4 | Hide when it rests | After a time that can be chosen |
 | C6 | No shaking | Takes out trembling, and shapes that only flicker by |
 | C8 | Click effects | Circle, ripple or rings, with colour and size |
+| C9 | Sounds of clicks | Soft, Mouse or Drop, with a volume. Off at first |
 | C10 | Pressed keys | Shows shortcuts such as Ctrl+S. Off at first. One, or all of a kind, can be hidden |
 
 **Editing**
@@ -307,6 +327,7 @@ Code, tests and commits name features by these IDs. Some numbers are missing: th
 | --- | --- | --- |
 | A1 | Volume | For each sound and each segment, also while it plays |
 | A2 | Voice | Clean, Podcast, Loud or Off |
+| A3 | Music | Only your own. It repeats, fades out, and gets quieter while somebody speaks |
 | X1 | MP4 | 720p, 1080p, 4K or original; 24, 30 or 60 pictures a second; a guess of size and time |
 | X2 | GIF | 480p, 720p or 1080p; two qualities; how often it plays |
 

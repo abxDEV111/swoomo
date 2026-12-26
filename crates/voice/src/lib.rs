@@ -12,7 +12,7 @@ mod filter;
 mod loudness;
 mod noise;
 
-pub use even::{CLEAN, Heard, LOUD, Listener, PODCAST, Shaper, Sound, curve, seconds};
+pub use even::{CLEAN, Heard, LOUD, Listener, PODCAST, Shaper, Sound, TALK, curve, seconds};
 pub use filter::Shape;
 pub use noise::{Cleaned, clean};
 

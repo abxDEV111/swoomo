@@ -10,6 +10,15 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.21.0 (26 December 2026)
+
+### New
+
+- Your own music under the video, from MP3, WAV, FLAC, OGG, M4A and other files. Swoomo brings none itself. The button is in the editor under Sound.
+- Music that is shorter than the video begins again without a gap, and fades out at the end. While you speak, it gets quieter by itself, and comes back softly.
+- Music has a row of its own on the timeline. You can pull its start and its end there, and hear a change of the volume at once.
+- Clicks can have a sound: Soft, Mouse or Drop, with a volume of their own. You find them in the editor under Clicks. They are off at first.
+
 ## 0.20.0 (26 December 2026)
 
 ### New

@@ -124,6 +124,11 @@ impl Movie {
         self.import.is_some()
     }
 
+    /// A3. Where the user's own music lies.
+    pub fn music(&self) -> std::path::PathBuf {
+        self.project.music()
+    }
+
     /// R17. How to read it then.
     pub(crate) fn outside(&self) -> anyhow::Result<Option<Foreign>> {
         self.import.as_ref().map(|i| crate::import::foreign(&self.project, &self.spans[0].section, i)).transpose()

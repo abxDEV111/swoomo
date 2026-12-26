@@ -48,6 +48,7 @@ pub struct Colors {
     pub camera: Color32,
     pub microphone: Color32,
     pub sound: Color32,
+    pub music: Color32,
     /// The line that shows where the video is.
     pub ink: Color32,
     /// How strong the colour of a row is in its bars.
@@ -94,6 +95,7 @@ const DARK: Colors = Colors {
     camera: rgb(0x5fa8f5),
     microphone: rgb(0x5ccf92),
     sound: rgb(0x4fc4c9),
+    music: rgb(0xb9d15a),
     ink: Color32::WHITE,
     bar: 0.32,
     shadow: Color32::from_black_alpha(140),
@@ -126,6 +128,7 @@ const LIGHT: Colors = Colors {
     camera: rgb(0x2f7fe0),
     microphone: rgb(0x1fa262),
     sound: rgb(0x1595a0),
+    music: rgb(0x738f14),
     ink: rgb(0x1b1e25),
     bar: 0.256,
     shadow: Color32::from_black_alpha(50),
@@ -1095,7 +1098,7 @@ mod tests {
             texts.push(("on accent".into(), c.on_accent, c.accent));
             texts.extend([(c.lit, "lit"), (mix(c.ground, c.accent, 0.11), "lit ground")].map(|g| (format!("on {}", g.1), c.on_lit, g.0)));
             texts.push(("text on a clip".into(), c.text, c.clip));
-            for (n, row) in [("zoom", c.zoom), ("notes", c.notes), ("items", c.items), ("keys", c.keys), ("camera", c.camera), ("microphone", c.microphone), ("sound", c.sound)] {
+            for (n, row) in [("zoom", c.zoom), ("notes", c.notes), ("items", c.items), ("keys", c.keys), ("camera", c.camera), ("microphone", c.microphone), ("sound", c.sound), ("music", c.music)] {
                 texts.push((format!("text on {n}"), c.text, c.bar(row).0));
                 // An icon is no text: 3 is enough for it.
                 assert!(contrast(row, c.panel) >= 3.0, "{name}: the icon of {n} has {:.2}", contrast(row, c.panel));

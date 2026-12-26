@@ -80,6 +80,8 @@ pub struct Export {
     changed: Option<Instant>,
     /// E18. What this computer does not have for the texts and pictures.
     missing: Vec<Missing>,
+    /// A3. So is the music.
+    silent: bool,
 }
 
 impl Drop for Export {
@@ -109,6 +111,7 @@ impl Export {
     pub fn open(&mut self, movie: &Movie, edit: &Edit) {
         if matches!(self.stage, Stage::Closed) {
             self.missing = movie.notes().missing(edit);
+            self.silent = edit.music.as_ref().is_some_and(|m| !edit.rows.music.hidden && !movie.music().join(&m.file).is_file());
             self.stage = Stage::Choosing;
             self.changed = Some(Instant::now());
         }
@@ -319,6 +322,9 @@ impl Export {
                 Missing::Picture(_) => w().export_picture.into(),
             };
             ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colors().yellow)).wrap());
+        }
+        if self.silent && !gif {
+            ui.add(egui::Label::new(RichText::new(w().export_music).size(12.0).color(colors().yellow)).wrap());
         }
         if edit.rows.items.hidden && edit.items.iter().any(|i| i.kind.hides()) {
             ui.label(RichText::new(w().uncovered).size(12.0).color(colors().red));

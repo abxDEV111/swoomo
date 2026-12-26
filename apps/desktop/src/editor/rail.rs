@@ -60,7 +60,7 @@ impl Group {
         match self {
             Self::Cursor | Self::Clicks | Self::Keys => !import,
             Self::Camera => lanes.contains(&Lane::Camera),
-            Self::Sound => lanes.iter().any(|l| l.is_sound()),
+            // A3. There can always be music.
             _ => true,
         }
     }

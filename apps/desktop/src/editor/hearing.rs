@@ -11,7 +11,7 @@ use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-use swoomo_export::{FREE, Movie, Spoken, Wave, folder};
+use swoomo_export::{FREE, Movie, Quieter, Spoken, Wave, folder};
 use swoomo_project::{Edit, Track, Voice};
 
 const MODES: [Voice; 3] = [Voice::Clean, Voice::Podcast, Voice::Loud];
@@ -19,7 +19,7 @@ const MODES: [Voice; 3] = [Voice::Clean, Voice::Podcast, Voice::Loud];
 #[derive(Default)]
 struct State {
     /// The mode that is wanted. It is `Off` if someone only has to find out
-    /// whether anybody speaks, and None if there is nothing to do.
+    /// whether anybody speaks, or when, and None if there is nothing to do.
     wish: Mutex<Option<Voice>>,
     bell: Condvar,
     quit: AtomicBool,
@@ -91,7 +91,7 @@ impl Hearing {
     /// What these settings need.
     pub fn tell(&self, edit: &Edit) {
         let sound = edit.sound;
-        let wish = Some(sound.voice).filter(|v| !edit.rows.microphone.hidden && (*v != Voice::Off || !sound.heard));
+        let wish = Some(sound.voice).filter(|v| !edit.rows.microphone.hidden && (*v != Voice::Off || !sound.heard || Quieter::is_wanted(edit)));
         if *lock(&self.0.wish) != wish {
             *lock(&self.0.error) = None;
             self.0.wake(|w| *w = wish);
@@ -218,6 +218,12 @@ mod tests {
         edit.sound = Sound { voice: Voice::Loud, ..edit.sound };
         *lock(&h.0.error) = Some("no room".into());
         assert_eq!((wish(&edit), h.error()), (Some(Voice::Loud), None), "another wish is another try");
+        // A3. The music gets quieter while someone speaks, whatever the mode.
+        edit.sound = Sound { voice: Voice::Off, ..edit.sound };
+        edit.music = Some(swoomo_project::Music { quieter: false, ..Default::default() });
+        assert_eq!(wish(&edit), None);
+        edit.music = Some(swoomo_project::Music::default());
+        assert_eq!(wish(&edit), Some(Voice::Off));
         // Nobody hears a muted microphone.
         edit.rows.microphone = Row { hidden: true, locked: false };
         assert_eq!(wish(&edit), None);
