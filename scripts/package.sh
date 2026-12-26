@@ -60,7 +60,6 @@ install -m644 packaging/70-swoomo-clicks.rules $tree/usr/share/swoomo/
   echo; echo "x264 (Copyright (C) 2003-2025 x264 project):"; tar xOf .deps/src/x264.tar.gz --wildcards 'x264-*/COPYING'
   echo; echo "dav1d 1.5.5, which reads AV1:"; tar xOf .deps/src/dav1d.tar.xz --wildcards 'dav1d-*/COPYING'
   echo; echo "FFmpeg:"; tar xOf .deps/src/ffmpeg.tar.xz --wildcards '*/COPYING.LGPLv2.1'
-  echo; echo "RNNoise 0.2, which takes noise out of the voice:"; cat crates/voice/rnnoise/COPYING
   echo; echo "Inter, the typeface inside swoomo and swoomo-app:"; cat crates/notes/assets/Inter-OFL.txt
   echo; echo "Noto Sans SC, for the Chinese texts of swoomo-app. Only the letters it needs:"; cat apps/desktop/assets/NotoSansSC-OFL.txt
   echo; echo "The Rust packages inside the programs: see rust-packages.txt beside this file."

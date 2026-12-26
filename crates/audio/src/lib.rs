@@ -8,8 +8,10 @@
 //! readings: which sample was heard at which `CLOCK_MONOTONIC` time. Sound
 //! cards drift from that clock, and export uses the readings to correct it.
 
+mod live;
 mod wav;
 
+pub use live::{Fake, Live, fake_voice};
 pub use wav::{WavReader, WavWriter, repair_wav};
 
 use anyhow::{Context, anyhow};

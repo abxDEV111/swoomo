@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use swoomo_media::{Foreign, FrameAt, Head, complaint, look_at};
-use swoomo_project::{Backend, Colors, CursorSource, EXTENSION, Edit, Import, LEAST, Project, Recording, Section, Sound, Source, SourceKind, State};
+use swoomo_project::{Backend, Colors, CursorSource, EXTENSION, Edit, Import, LEAST, Project, Recording, Section, Source, SourceKind, State};
 
 /// Nobody can export more than this, so larger pictures would only be slower.
 const MOST: f64 = 4096.0 * 2304.0;
@@ -80,7 +80,7 @@ pub fn import(file: &Path, folder: &Path, progress: &mut dyn FnMut(f64) -> bool)
     project.event_writer()?.sync()?;
     project.save_shapes(&Default::default())?;
     // No zooms by themselves, and the sound as it is.
-    project.save_edit(&Edit { auto_zoom: false, sound: Sound::plain(), ..Edit::default() })?;
+    project.save_edit(&Edit { auto_zoom: false, ..Edit::default() })?;
 
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     let start_ns = now.tv_sec * 1_000_000_000 + now.tv_nsec;

@@ -46,6 +46,7 @@ PAUSE = ["Pause", "Pause", "Pause", "Pausa", "Пауза", "暂停"]
 CANCEL = ["Cancel", "Abbrechen", "Annuler", "Annulla", "Отмена", "取消"]
 OPEN_VIDEO = ["Open a video", "Video öffnen", "Ouvrir une vidéo", "Apri un video", "Открыть видео", "打开视频"]
 PROJECTS = ["Projects", "Projekte", "Projets", "Progetti", "Проекты", "项目"]
+AGAIN = ["Start again", "Neu beginnen", "Recommencer", "Ricomincia", "Начать заново", "重新开始"]
 KEEP = ["Keep", "Behalten", "Garder", "Conserva", "Оставить", "保留"]
 SAVE_KEYS = "Save the shortcuts that I press"
 PAGES = ["General", "Recording", "Editor", "Shortcuts", "Storage", "About"]
@@ -128,9 +129,10 @@ class Walk:
         return False
 
     def rest(self):
-        """Waits until nothing changes any more."""
-        last = None
-        while (now := [self.lines(e) for e in (".screen", ".cut", ".texts")]) != last:
+        """Waits until nothing changes any more. While somebody speaks, that never
+        happens."""
+        last, end = None, time.monotonic() + 1.0
+        while time.monotonic() < end and (now := [self.lines(e) for e in (".screen", ".cut", ".texts")]) != last:
             last = now
             time.sleep(0.08)
 
@@ -336,12 +338,32 @@ class Editor(Walk):
         self.show("without-pressed-keys")
         self.key(*["ctrl+z"] * 8)
         self.press("Sound: settings")
-        for voice in ("Off", "Podcast", "Loud"):
-            self.press(f"Voice: {voice}")
-            self.show(f"voice-{voice}")
         self.change("Mute", "Microphone")
         self.show("muted")
-        self.undo(4)
+        self.undo()
+        # A8.
+        self.key("Home")
+        self.press("Speak afterwards")
+        self.until(lambda: self.count("Record$"))
+        time.sleep(0.8)
+        self.show("speak")
+        self.press("One part")
+        self.show("speak-one-part")
+        self.press("Microphone: Same as the desktop")
+        self.show("microphones")
+        self.key("Escape")
+        self.press("From the white line")
+        self.press("Record", 0)
+        self.show("countdown", ask=lambda i: self.press(AGAIN[i], 0.1))
+        self.until(lambda: any("are left" in t for t in self.lines(".texts")))
+        self.show("speaking")
+        self.key("space")
+        self.until(lambda: self.count("Speak it again"))
+        self.show("spoken")
+        self.key("Escape")
+        self.press("Sound: settings")
+        self.show("two-voices")
+        self.undo()
         self.press("Background: settings")
         for page in ("Wallpapers", "Own picture"):
             self.press(page)
@@ -520,12 +542,6 @@ class Editor(Walk):
         # A microphone in which nobody speaks.
         os.environ["SWOOMO_FAKE_VOICE"] = ""
         self.open("Recording 2", 4)
-        self.until(lambda: self.count("Nobody speaks"))
-        # It stays in the language that it came in.
-        self.press("Close this message")
-        self.press("Sound: settings")
-        self.press("Unmute")
-        self.show("no-voice")
         self.press("Pressed keys: settings")
         self.show("no-saved-keys")
         self.stop()
@@ -536,7 +552,8 @@ class Editor(Walk):
         make = [ROOT / ".deps/sw/bin/ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-filter_complex", "sine=440:d=3,aresample=48000[a]", "-map", "[a]", "-map_metadata", "-1", "-c:a", "pcm_s16le", "-bitexact", file]
         subprocess.run(make, check=True)
         settings = project / "project.json"
-        now = json.loads(settings.read_text())
+        # Nothing was changed yet, so there is no such file.
+        now = json.loads(settings.read_text()) if settings.exists() else {"schema_version": 17}
         settings.write_text(json.dumps(now | {"music": {"file": "1.wav", "name": "Swoomo.mp3"}}))
         self.again("Recording 2")
         self.press("Sound: settings")
@@ -552,10 +569,17 @@ class Editor(Walk):
         self.key("Escape")
         self.stop()
         file.unlink()
+        # A8. A voice without its file.
+        now = json.loads(settings.read_text())
+        piece = {"start": 0, "end": 2 * 10**9, "from": 0, "to": 2 * 10**9}
+        settings.write_text(json.dumps(now | {"takes": [{"file": "1.wav", "from": 0, "to": 2 * 10**9, "pieces": [piece]}]}))
         self.again("Recording 2")
         self.press("Sound: settings")
         self.press("Fades out at the end")
         self.show("music-has-gone")
+        self.press("New voice 1 from")
+        self.show("a-voice-has-gone")
+        self.key("Escape")
         self.press("Export")
         self.show("export-without-its-music")
         self.stop()
@@ -566,8 +590,17 @@ class Editor(Walk):
         self.show("film")
         self.press("Sound: settings")
         self.show("sound-of-a-film")
-        self.press("Voice: Clean")
-        self.show("clean-sound-of-a-film")
+        self.press("Speak afterwards")
+        self.until(lambda: self.count("Record$"))
+        self.press("Record")
+        self.until(lambda: any("are left" in t for t in self.lines(".texts")))
+        time.sleep(0.8)
+        self.key("space")
+        self.until(lambda: self.count("Speak it again"))
+        self.key("Escape")
+        self.press("Sound: settings")
+        self.show("two-voices-of-a-film")
+        self.undo()
         self.press("Zoom: settings")
         self.show("zooms-of-a-film")
         self.key("z")

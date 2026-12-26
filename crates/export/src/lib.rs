@@ -17,6 +17,7 @@ mod small;
 mod sound;
 mod stage;
 mod stretch;
+mod takes;
 mod title;
 mod voice;
 mod wall;
@@ -38,8 +39,9 @@ pub use swoomo_notes::{Added, INTER, clean as clean_picture, clear as clear_pict
 pub use small::{FREE, LIMIT, Small, clean, copies_size, delete_copies, folder, forget};
 pub use sound::{Mixer, Sounds, Switch};
 pub use stage::SmallBox;
+pub use takes::{clear_takes, save_take, takes_there};
 pub use title::title_whole;
-pub use voice::Spoken;
+pub use voice::{Talk, Talks};
 pub use wall::{PAPERS, look_behind, pack, paper, paper_colors, picture_behind, unpack};
 pub use wave::Wave;
 
@@ -47,10 +49,9 @@ use anyhow::{Context, bail, ensure};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 use swoomo_media::{Codec, H264Encoder, H264Settings, MkvReader, MkvWriter, Packet, X264, X264Settings, Yuv};
-use swoomo_project::{Cuts, Edit, Project, Track, Voice};
+use swoomo_project::{Cuts, Edit, Project, Track};
 use swoomo_render::{Cpu, Format, Renderer};
 
 /// X1. How to save the video.
@@ -105,7 +106,7 @@ pub fn export(project: &Project, edit: &Edit, settings: &Settings, out: &Path, m
     // cancelled export never leaves half a video.
     let work = Work::new(project)?;
     let (video, sound, done) = (work.0.join("video.mkv"), work.0.join("sound.wav"), work.0.join("done.mp4"));
-    let sounds = sounds(&movie, edit, look.cuts(), &work.0, &mut || progress(0.0))?;
+    let sounds = sounds(&movie, edit, look.cuts(), &mut || progress(0.0))?;
     let has_sound = sound::mix(&movie, look.cuts(), &sounds, &sound)?;
     let sound = has_sound.then_some(sound.as_path());
     let film = Film { movie: &movie, look: &look, part: (0, look.cuts().length()), size: movie.size(edit, settings.lines), fps: settings.fps };
@@ -124,25 +125,23 @@ pub fn export(project: &Project, edit: &Edit, settings: &Settings, out: &Path, m
     Ok(())
 }
 
-/// A1, A2. How this video sounds. The microphone is cleaned anew for every export:
-/// that is quick beside the rest, and it is always right.
-fn sounds(movie: &Movie, edit: &Edit, cuts: &Cuts, dir: &Path, go_on: &mut dyn FnMut() -> bool) -> anyhow::Result<Sounds> {
-    let voice = edit.sound.voice;
-    let quieter = Quieter::is_wanted(edit);
-    if voice == Voice::Off && edit.sound.heard && !quieter || edit.rows.microphone.hidden || !movie.has_sound(Track::Microphone) {
-        return Ok(Sounds::new(movie, edit, cuts, None, None));
+/// A1. How this video sounds. A3: for that, somebody has to listen where the music
+/// gets quieter.
+fn sounds(movie: &Movie, edit: &Edit, cuts: &Cuts, go_on: &mut dyn FnMut() -> bool) -> anyhow::Result<Sounds> {
+    if !Quieter::is_wanted(edit) {
+        return Ok(Sounds::new(movie, edit, cuts, None));
     }
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let Some(spoken) = Spoken::make(movie, dir, 0, threads, &mut |_| go_on())? else { bail!("cancelled") };
-    if !edit.sound.heard && !spoken.speaks() {
-        // The editor would have muted it, but nobody has opened that yet.
-        let mut edit = edit.clone();
-        edit.rows.microphone.hidden = true;
-        return Ok(Sounds::new(movie, &edit, cuts, None, None));
+    let mut talks = Talks::default();
+    if edit.sound.recorded && movie.has_sound(Track::Microphone) {
+        talks.recorded = Some(Talk::of_recording(movie, &mut *go_on)?.context("cancelled")?.into());
     }
-    spoken.listen(voice, &|| true)?;
-    let quieter = quieter.then(|| Arc::new(Quieter::new(movie, cuts, &spoken)));
-    Ok(Sounds::new(movie, edit, cuts, Some(Arc::new(spoken)), quieter))
+    for take in takes_there(movie, edit) {
+        if let std::collections::btree_map::Entry::Vacant(place) = talks.takes.entry(take.file) {
+            let talk = Talk::of_take(movie, place.key(), &mut *go_on)?.context("cancelled")?;
+            place.insert(talk.into());
+        }
+    }
+    Ok(Sounds::new(movie, edit, cuts, Some(Quieter::new(movie, edit, cuts, &talks).into())))
 }
 
 /// Whether this FFmpeg has x264 and it runs on this processor. If not,

@@ -111,6 +111,11 @@ impl WavReader {
         Ok(Self { file, channels, rate, samples: (len - HEADER) / (u64::from(channels) * 2), buf: vec![] })
     }
 
+    /// In nanoseconds.
+    pub fn length(&self) -> i64 {
+        (i128::from(self.samples) * 1_000_000_000 / i128::from(self.rate.max(1))) as i64
+    }
+
     /// Goes to a sample, counted per channel. Past the end, nothing is read.
     pub fn seek(&mut self, sample: u64) -> anyhow::Result<()> {
         self.file.seek(SeekFrom::Start(HEADER + sample * u64::from(self.channels) * 2))?;

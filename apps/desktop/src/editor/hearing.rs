@@ -1,67 +1,77 @@
-//! A1, A2. A thread that takes the noise out of the microphone, finds out whether
-//! anybody speaks, and makes the waves of the cleaned voice. What someone waits
-//! for comes first. The rest follows, so that the other modes can be heard at
-//! once. Until then, the microphone sounds as it was recorded.
+//! A3, A8. A thread that listens to the microphone and to voices that were recorded
+//! afterwards. It makes the waves of those voices, and finds out when somebody speaks,
+//! if the music has to get quieter then. It never changes a sound.
 
 use super::background::{Recorder, be_nice};
 use crate::engine::lock;
-use crate::words::why;
-use anyhow::Context;
 use eframe::egui;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-use swoomo_export::{FREE, Movie, Quieter, Spoken, Wave, folder};
-use swoomo_project::{Edit, Track, Voice};
+use swoomo_export::{Movie, Quieter, Talk, Talks, Wave};
+use swoomo_project::{Edit, Track};
 
-const MODES: [Voice; 3] = [Voice::Clean, Voice::Podcast, Voice::Loud];
+/// Which voice it is: the recorded one, or the name of the file of another one.
+type Whose = Option<String>;
+
+/// What is wanted.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Wish {
+    /// When somebody speaks. That is only for the music.
+    talk: bool,
+    recorded: bool,
+    takes: Vec<String>,
+}
+
+/// What is known about one voice.
+#[derive(Default)]
+struct Found {
+    /// A8. `Background` makes that of the microphone.
+    wave: Option<Arc<Wave>>,
+    talk: Option<Arc<Talk>>,
+    /// Its file cannot be read. Perhaps it has been deleted.
+    gone: bool,
+}
 
 #[derive(Default)]
 struct State {
-    /// The mode that is wanted. It is `Off` if someone only has to find out
-    /// whether anybody speaks, or when, and None if there is nothing to do.
-    wish: Mutex<Option<Voice>>,
+    wish: Mutex<Wish>,
     bell: Condvar,
     quit: AtomicBool,
-    /// How much of the noise is out, while that is going on.
-    part: Mutex<Option<f32>>,
-    spoken: Mutex<Option<Arc<Spoken>>>,
-    waves: Mutex<[Option<Arc<Wave>>; 3]>,
-    /// Why it does not work. Another wish is another try.
-    error: Mutex<Option<String>>,
+    /// The recording has a microphone.
+    there: bool,
+    found: Mutex<BTreeMap<Whose, Found>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Job {
-    /// Take out the noise.
-    Clean,
-    /// Find out how loud each moment has to be in this mode.
-    Listen(Voice),
-    Wave(Voice),
+    Wave,
+    Talk,
 }
 
 impl State {
     /// What is missing, the most important first.
-    fn missing(&self, wish: Voice) -> Option<Job> {
-        let Some(spoken) = lock(&self.spoken).clone() else { return Some(Job::Clean) };
-        if !spoken.speaks() {
-            return None;
-        }
-        let waves = lock(&self.waves);
-        MODES.iter().filter(|m| **m == wish).chain(&MODES).find_map(|m| {
-            let wave = &waves[MODES.iter().position(|v| v == m)?];
-            if !spoken.is_ready(*m) { Some(Job::Listen(*m)) } else { wave.is_none().then_some(Job::Wave(*m)) }
+    fn missing(&self, wish: &Wish) -> Option<(Whose, Job)> {
+        let mut found = lock(&self.found);
+        let takes = || wish.takes.iter().cloned().map(|t| (Some(t), Job::Wave));
+        let own = (wish.recorded && self.there).then_some(None);
+        let talks = own.into_iter().chain(wish.takes.iter().cloned().map(Some)).map(|w| (w, Job::Talk)).filter(|_| wish.talk);
+        takes().chain(talks).find(|(whose, job)| {
+            let f = found.entry(whose.clone()).or_default();
+            !f.gone && match job {
+                Job::Wave => f.wave.is_none(),
+                Job::Talk => f.talk.is_none(),
+            }
         })
     }
 
     /// Waits for the next thing to do. None at the end.
-    fn next(&self) -> Option<(Voice, Job)> {
+    fn next(&self) -> Option<(Whose, Job)> {
         let mut wish = lock(&self.wish);
         while !self.quit.load(Relaxed) {
-            if let Some(v) = wish.filter(|_| lock(&self.error).is_none())
-                && let Some(job) = self.missing(v)
-            {
-                return Some((v, job));
+            if let Some(next) = self.missing(&wish) {
+                return Some(next);
             }
             wish = self.bell.wait(wish).unwrap_or_else(|e| e.into_inner());
         }
@@ -69,9 +79,19 @@ impl State {
     }
 
     /// The thread looks again whether there is something to do.
-    fn wake(&self, change: impl FnOnce(&mut Option<Voice>)) {
+    fn wake(&self, change: impl FnOnce(&mut Wish)) {
         change(&mut lock(&self.wish));
         self.bell.notify_all();
+    }
+
+    /// Whether someone still waits for this.
+    fn wants(&self, whose: &Whose, job: Job) -> bool {
+        let now = lock(&self.wish);
+        whose.as_ref().map_or(now.recorded, |file| now.takes.contains(file)) && (job == Job::Wave || now.talk)
+    }
+
+    fn note(&self, whose: &Whose, change: impl FnOnce(&mut Found)) {
+        change(lock(&self.found).entry(whose.clone()).or_default());
     }
 }
 
@@ -80,53 +100,42 @@ pub struct Hearing(Arc<State>);
 impl Hearing {
     /// Nothing happens until `tell` says what is wanted.
     pub fn start(movie: Arc<Movie>, ctx: egui::Context) -> Self {
-        let state = Arc::new(State::default());
-        if movie.has_sound(Track::Microphone) {
-            let s = state.clone();
-            let _ = std::thread::Builder::new().name("voice".into()).spawn(move || work(&movie, &s, &ctx));
-        }
+        let state = Arc::new(State { there: movie.has_sound(Track::Microphone), ..State::default() });
+        let s = state.clone();
+        let _ = std::thread::Builder::new().name("voice".into()).spawn(move || work(&movie, &s, &ctx));
         Self(state)
     }
 
     /// What these settings need.
     pub fn tell(&self, edit: &Edit) {
-        let sound = edit.sound;
-        let wish = Some(sound.voice).filter(|v| !edit.rows.microphone.hidden && (*v != Voice::Off || !sound.heard || Quieter::is_wanted(edit)));
+        let wish = Wish { talk: Quieter::is_wanted(edit), recorded: edit.sound.recorded, takes: edit.takes.iter().map(|t| t.file.clone()).collect() };
         if *lock(&self.0.wish) != wish {
-            *lock(&self.0.error) = None;
             self.0.wake(|w| *w = wish);
         }
     }
 
-    /// Whether anybody speaks. None until that is known.
-    pub fn speaks(&self) -> Option<bool> {
-        lock(&self.0.spoken).as_ref().map(|s| s.speaks())
-    }
-
-    /// The cleaned microphone, as soon as this mode can be heard.
-    pub fn ready(&self, voice: Voice) -> Option<Arc<Spoken>> {
-        lock(&self.0.spoken).clone().filter(|s| s.is_ready(voice))
-    }
-
-    /// If someone has deleted the files, they are made again.
-    pub fn look(&self) {
-        if self.ready(Voice::Off).is_some_and(|s| !s.is_there()) {
-            self.0.wake(|_| *lock(&self.0.spoken) = None);
+    /// Everybody whose voice is known already.
+    pub fn talks(&self) -> Talks {
+        let mut all = Talks::default();
+        for (whose, f) in &*lock(&self.0.found) {
+            if let Some(t) = f.talk.clone() {
+                match whose {
+                    None => all.recorded = Some(t),
+                    Some(file) => drop(all.takes.insert(file.clone(), t)),
+                }
+            }
         }
+        all
     }
 
-    /// The microphone as this mode makes it.
-    pub fn wave(&self, voice: Voice) -> Option<Arc<Wave>> {
-        lock(&self.0.waves)[MODES.iter().position(|m| *m == voice)?].clone()
+    /// A8. How loud a voice is that was recorded afterwards.
+    pub fn take_wave(&self, file: &str) -> Option<Arc<Wave>> {
+        lock(&self.0.found).get(&Some(file.to_owned()))?.wave.clone()
     }
 
-    /// From 0.0 to 1.0, while the noise is being taken out.
-    pub fn progress(&self) -> Option<f32> {
-        *lock(&self.0.part)
-    }
-
-    pub fn error(&self) -> Option<String> {
-        lock(&self.0.error).clone()
+    /// A8. Nobody can read this file.
+    pub fn is_gone(&self, file: &str) -> bool {
+        lock(&self.0.found).get(&Some(file.to_owned())).is_some_and(|f| f.gone)
     }
 }
 
@@ -140,94 +149,69 @@ impl Drop for Hearing {
 fn work(movie: &Movie, s: &State, ctx: &egui::Context) {
     be_nice(19);
     let recorder = Recorder::default();
-    while let Some((wish, job)) = s.next() {
+    while let Some((whose, job)) = s.next() {
         // What nobody wants any more has to wait, and so has everything while
         // something is recorded.
-        let wanted = || !s.quit.load(Relaxed) && *lock(&s.wish) == Some(wish);
+        let wanted = || !s.quit.load(Relaxed) && s.wants(&whose, job);
         let go_on = || {
             while wanted() && recorder.runs() {
                 std::thread::sleep(Duration::from_millis(100));
             }
             wanted()
         };
-        let done = match job {
-            Job::Clean => clean(movie, s, ctx, &go_on),
-            Job::Listen(v) => s.spoken().map_or(Ok(true), |t| t.listen(v, &go_on)).map(drop),
-            Job::Wave(v) => s.spoken().map_or(Ok(None), |t| Wave::of_voice(movie, &t, v, go_on)).map(|w| {
-                if let (Some(w), Some(n)) = (w, MODES.iter().position(|m| *m == v)) {
-                    lock(&s.waves)[n] = Some(Arc::new(w));
-                }
-            }),
+        let done = match (job, &whose) {
+            (Job::Wave, file) => Wave::of_take(movie, file.as_deref().unwrap_or_default(), go_on).map(|w| s.note(&whose, |f| f.wave = w.map(Arc::new))),
+            (Job::Talk, None) => Talk::of_recording(movie, go_on).map(|t| s.note(&whose, |f| f.talk = t.map(Arc::new))),
+            (Job::Talk, Some(file)) => Talk::of_take(movie, file, go_on).map(|t| s.note(&whose, |f| f.talk = t.map(Arc::new))),
         };
-        *lock(&s.part) = None;
         if let Err(e) = done {
-            // Somebody may just have deleted the files.
-            if s.spoken().is_some_and(|t| !t.is_there()) {
-                *lock(&s.spoken) = None;
-            } else {
-                eprintln!("the voice stays as it is: {e:#}");
-                *lock(&s.error) = Some(why(&e));
-            }
+            eprintln!("a voice cannot be read: {e:#}");
+            s.note(&whose, |f| f.gone = true);
         }
         ctx.request_repaint();
     }
 }
 
-impl State {
-    fn spoken(&self) -> Option<Arc<Spoken>> {
-        lock(&self.spoken).clone()
-    }
-}
-
-fn clean(movie: &Movie, s: &State, ctx: &egui::Context, go_on: &dyn Fn() -> bool) -> anyhow::Result<()> {
-    let cache = swoomo_control::cache_folder()?;
-    let dir = folder(movie, &cache).with_context(|| format!("cannot write in {}", cache.display()))?;
-    // Half of the computer stays free for what someone sees and hears.
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1);
-    let new = Spoken::make(movie, &dir, FREE, threads, &mut |part| {
-        *lock(&s.part) = Some(part);
-        ctx.request_repaint();
-        go_on()
-    })?;
-    if let Some(new) = new {
-        *lock(&s.spoken) = Some(Arc::new(new));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swoomo_project::{Row, Sound};
+    use swoomo_project::{Cuts, Music, Row, Take};
 
     #[test]
-    fn a2_only_what_is_needed_is_made() {
-        let h = Hearing(Arc::default());
+    fn a3_a8_only_what_is_needed_is_made() {
+        const S: i64 = 1_000_000_000;
+        let h = Hearing(Arc::new(State { there: true, ..State::default() }));
+        let cuts = Cuts::new(&[], 20 * S);
         let mut edit = Edit::default();
-        let wish = |e: &Edit| {
+        let next = |e: &Edit| {
             h.tell(e);
-            *lock(&h.0.wish)
+            h.0.missing(&lock(&h.0.wish).clone())
         };
-        // New recordings: is there a voice, and if so, without noise.
-        assert_eq!(wish(&edit), Some(Voice::Clean));
-        assert_eq!(h.0.next(), Some((Voice::Clean, Job::Clean)));
-        edit.sound.voice = Voice::Off;
-        assert_eq!(wish(&edit), Some(Voice::Off));
-        edit.sound.heard = true;
-        assert_eq!(wish(&edit), None);
-        edit.sound = Sound { voice: Voice::Loud, ..edit.sound };
-        *lock(&h.0.error) = Some("no room".into());
-        assert_eq!((wish(&edit), h.error()), (Some(Voice::Loud), None), "another wish is another try");
-        // A3. The music gets quieter while someone speaks, whatever the mode.
-        edit.sound = Sound { voice: Voice::Off, ..edit.sound };
-        edit.music = Some(swoomo_project::Music { quieter: false, ..Default::default() });
-        assert_eq!(wish(&edit), None);
-        edit.music = Some(swoomo_project::Music::default());
-        assert_eq!(wish(&edit), Some(Voice::Off));
+        assert_eq!(next(&edit), None, "without music, nobody has to know who speaks");
+        edit.music = Some(Music { quieter: false, ..Music::default() });
+        assert_eq!(next(&edit), None);
+        edit.music = Some(Music::default());
+        assert_eq!(next(&edit), Some((None, Job::Talk)));
         // Nobody hears a muted microphone.
         edit.rows.microphone = Row { hidden: true, locked: false };
-        assert_eq!(wish(&edit), None);
+        assert_eq!(next(&edit), None);
+        edit.rows.microphone.hidden = false;
+
+        // One wants to see a new voice at once.
+        edit.add_take(Take::new("7.wav".into(), &(2 * S..4 * S), &cuts), &cuts);
+        let mine = || Some("7.wav".to_owned());
+        assert_eq!(next(&edit), Some((mine(), Job::Wave)));
+        // One that is missing does not hold up the others.
+        h.0.note(&mine(), |f| f.gone = true);
+        edit.add_take(Take::new("8.wav".into(), &(8 * S..9 * S), &cuts), &cuts);
+        assert_eq!(next(&edit), Some((Some("8.wav".into()), Job::Wave)));
+        assert!(h.is_gone("7.wav") && !h.is_gone("8.wav"));
+        edit.takes.remove(0);
+        edit.sound.recorded = false;
+        h.tell(&edit);
+        assert!(h.0.wants(&Some("8.wav".into()), Job::Talk) && !h.0.wants(&mine(), Job::Wave) && !h.0.wants(&None, Job::Talk));
         // The end wakes up a thread that waits.
+        h.0.note(&Some("8.wav".into()), |f| f.gone = true);
         let s = h.0.clone();
         let waits = std::thread::spawn(move || s.next());
         drop(h);

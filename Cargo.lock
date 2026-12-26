@@ -3203,7 +3203,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-cli"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "anyhow",
  "lexopt",
@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-desktop"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3300,13 +3300,12 @@ dependencies = [
  "swoomo-project",
  "swoomo-recorder",
  "swoomo-render",
- "swoomo-voice",
  "tempfile",
 ]
 
 [[package]]
 name = "swoomo-input"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "anyhow",
  "input",
@@ -3316,7 +3315,7 @@ dependencies = [
 
 [[package]]
 name = "swoomo-keys"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "libc",
 ]
@@ -3391,15 +3390,6 @@ dependencies = [
  "swoomo-notes",
  "swoomo-project",
  "wgpu",
-]
-
-[[package]]
-name = "swoomo-voice"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "cc",
- "swoomo-audio",
 ]
 
 [[package]]

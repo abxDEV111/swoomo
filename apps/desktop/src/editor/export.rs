@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_export::{Estimate, GifQuality, GifSettings, Missing, Movie, Quality, Settings, estimate, estimate_gif, export, export_gif};
+use swoomo_export::{Estimate, GifQuality, GifSettings, Missing, Movie, Quality, Settings, estimate, estimate_gif, export, export_gif, takes_there};
 use swoomo_project::{Edit, Project};
 
 struct Running {
@@ -82,6 +82,8 @@ pub struct Export {
     missing: Vec<Missing>,
     /// A3. So is the music.
     silent: bool,
+    /// A8. And a voice that was recorded afterwards.
+    voiceless: bool,
 }
 
 impl Drop for Export {
@@ -112,6 +114,7 @@ impl Export {
         if matches!(self.stage, Stage::Closed) {
             self.missing = movie.notes().missing(edit);
             self.silent = edit.music.as_ref().is_some_and(|m| !edit.rows.music.hidden && !movie.music().join(&m.file).is_file());
+            self.voiceless = !edit.rows.microphone.hidden && takes_there(movie, edit).len() < edit.takes.len();
             self.stage = Stage::Choosing;
             self.changed = Some(Instant::now());
         }
@@ -325,6 +328,9 @@ impl Export {
         }
         if self.silent && !gif {
             ui.add(egui::Label::new(RichText::new(w().export_music).size(12.0).color(colors().yellow)).wrap());
+        }
+        if self.voiceless && !gif {
+            ui.add(egui::Label::new(RichText::new(w().export_voice).size(12.0).color(colors().yellow)).wrap());
         }
         if edit.rows.items.hidden && edit.items.iter().any(|i| i.kind.hides()) {
             ui.label(RichText::new(w().uncovered).size(12.0).color(colors().red));

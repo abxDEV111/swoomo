@@ -7,7 +7,9 @@ use super::note;
 use super::chosen::{Chosen, Thing};
 use super::press;
 use super::panel::{Ask, Panel, body, thing_head};
+use super::hearing::Hearing;
 use super::sound;
+use super::speak;
 use super::timeline::{clock, length, times};
 use super::title;
 use super::zoom::{self, Zooms};
@@ -36,10 +38,13 @@ pub struct About<'a> {
     pub sound: bool,
     /// Z5. It is known where the mouse was.
     pub pointer: bool,
+    /// A8. The recording has a voice, and the files of the others.
+    pub voice: bool,
+    pub hearing: &'a Hearing,
 }
 
 pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cuts: &mut Cuts, about: &About) -> Option<Ask> {
-    let (c, &About { zooms, items, written, ref note, keys, presses, upright, shape, sound, pointer }) = (colors(), about);
+    let (c, &About { zooms, items, written, ref note, keys, presses, upright, shape, sound, pointer, voice, hearing }) = (colors(), about);
     match chosen.only() {
         Some(Thing::Clip(i)) if i < cuts.clips().len() => {
             let (clip, (n, count)) = (cuts.clips()[i].clone(), cuts.number(i));
@@ -115,6 +120,10 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cu
                 more
             });
             ask.or(more)
+        }
+        Some(Thing::Take(i)) if i < edit.takes.len() => {
+            let gone = hearing.is_gone(&edit.takes[i].file);
+            speak::settings(ui, edit, cuts, i, voice, gone)
         }
         Some(Thing::Key(i)) if keys.iter().any(|k| k.number == i) => press::one(ui, edit, keys, presses, i),
         Some(Thing::Part(i)) if i < edit.camera.parts.len() => {

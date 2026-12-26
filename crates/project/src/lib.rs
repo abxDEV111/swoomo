@@ -9,6 +9,8 @@
 //!   cursors/<id>.png     each cursor image once
 //!   cursors/shapes.json  what they mean, such as "text" (`Shape`)
 //!   pictures/            own pictures that the video shows (`Note`, `Wall`)
+//!   music/               own music (`Music`)
+//!   voice/               what was spoken afterwards (`Take`)
 //! ```
 //!
 //! Times are `CLOCK_MONOTONIC` nanoseconds, passed in by the caller.
@@ -25,6 +27,7 @@ mod note;
 mod recording;
 mod rows;
 mod sound;
+mod take;
 mod title;
 mod zoom;
 
@@ -39,7 +42,8 @@ pub use music::{ClickSound, Music};
 pub use note::{Motion, Note, NoteKind, TextStyle};
 pub use recording::*;
 pub use rows::{Row, Rows};
-pub use sound::{Sound, VOLUMES, Voice};
+pub use sound::{Sound, VOLUMES};
+pub use take::{Piece, Take, Voiced, voiced};
 pub use title::Title;
 pub use zoom::ZoomPart;
 
@@ -118,6 +122,12 @@ impl Project {
     /// A3. Where the user's own music lies. `Music::file` is a name in it.
     pub fn music(&self) -> PathBuf {
         self.dir.join("music")
+    }
+
+    /// A8. Where voices lie that were recorded afterwards. `Take::file` is a name in
+    /// it.
+    pub fn voice(&self) -> PathBuf {
+        self.dir.join("voice")
     }
 
     /// Shapes of the cursor images, as far as they are known.

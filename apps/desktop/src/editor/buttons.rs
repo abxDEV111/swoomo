@@ -8,9 +8,9 @@ use super::tools::{PICTURE, SECOND};
 use crate::icons::{Icon, icon};
 use crate::logo;
 use crate::manage::{Naming, Said};
-use crate::theme::{TOOL_SPARE, button, colors, cut_off, digits, dim, divider, entry, entry_with, focus_ring, icon_button, medium, named, primary, rail, repeats, small_button, strong, tool};
-use crate::words::{editor as w, numbers, projects, why};
-use eframe::egui::{self, Align, Layout, Popup, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
+use crate::theme::{STOP, TOOL_SPARE, button, colors, cut_off, digits, dim, divider, entry, entry_with, focus_ring, icon_button, medium, mix, named, primary, rail, repeats, small_button, strong, tool};
+use crate::words::{bar, editor as w, numbers, projects, why};
+use eframe::egui::{self, Align, Color32, Layout, Popup, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use std::time::Duration;
 use swoomo_motion::LEAD;
 use swoomo_project::{Kind, NoteKind};
@@ -76,13 +76,17 @@ fn that_fit(room: f32) -> usize {
     (0..TOOLS.len()).rev().find(|n| icons(*n) + TOOL + GAP <= room).unwrap_or(0)
 }
 
-/// The large round button.
-fn play_button(ui: &mut Ui, playing: bool) -> Response {
+/// The large round button. A8. While someone speaks, it ends that.
+fn play_button(ui: &mut Ui, playing: bool, speaks: bool) -> Response {
     let (r, b) = ui.allocate_exact_size(Vec2::splat(TOOL), Sense::click());
-    let text = if playing { w().pause } else { w().play };
     let c = colors();
-    ui.painter().circle_filled(r.center(), 17.0, if b.hovered() { crate::theme::mix(c.text, c.panel, 0.12) } else { c.text });
-    icon(ui.painter(), if playing { Icon::Pause } else { Icon::Play }, r.center(), 18.0, c.panel);
+    let (sign, text, ground, ink) = match (speaks, playing) {
+        (true, _) => (Icon::Stop, bar().stop, STOP, Color32::WHITE),
+        (_, true) => (Icon::Pause, w().pause, c.text, c.panel),
+        _ => (Icon::Play, w().play, c.text, c.panel),
+    };
+    ui.painter().circle_filled(r.center(), 17.0, if b.hovered() { mix(ground, c.panel, 0.12) } else { ground });
+    icon(ui.painter(), sign, r.center(), 18.0, ink);
     named(&b, text, None);
     focus_ring(ui, &b, 17);
     b.on_hover_text(text)
@@ -224,13 +228,13 @@ impl Editor {
     /// L3. The size of the video.
     fn size_button(&mut self, ui: &mut Ui) {
         let own = self.open.as_ref().map(|o| o.movie.shape(self.edit.crop));
-        let ready = own.is_some() && self.cropping.is_none();
+        let ready = own.is_some() && !self.is_busy();
         ui.add_enabled_ui(ready, |ui| sizes::button(ui, &mut self.edit, own.map_or(16.0 / 9.0, |(w, h)| w / h), self.import));
     }
 
     fn undo_buttons(&mut self, ui: &mut Ui) {
-        // While it crops, nothing else changes.
-        let still = self.cropping.is_some();
+        // While it crops, nothing else changes. A8. Nor while someone speaks.
+        let still = self.is_busy();
         for (i, text, on, back) in [
             (Icon::Undo, w().undo, self.history.can_undo(&self.edit), true),
             (Icon::Redo, w().redo, self.history.can_redo(&self.edit), false),
@@ -254,7 +258,7 @@ impl Editor {
                 self.all_projects();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled_ui(self.open.is_some() && self.cropping.is_none(), |ui| primary(ui, w().export)).inner.clicked()
+                if ui.add_enabled_ui(self.open.is_some() && !self.is_busy(), |ui| primary(ui, w().export)).inner.clicked()
                     && let Some(o) = &self.open
                 {
                     o.transport.pause();
@@ -312,7 +316,7 @@ impl Editor {
 
     /// What a tool says, whether it is on, and whether it can be used.
     fn state(&self, t: Tool) -> (&'static str, bool, bool) {
-        let ready = self.cropping.is_none();
+        let ready = !self.is_busy();
         match t {
             Tool::Cut => (if self.strip() == Lane::Camera { w().cut_camera_hint } else { w().cut_hint }, false, ready),
             Tool::Delete => (w().delete_hint, false, ready && self.open.as_ref().is_some_and(|o| self.meant().can_go(&self.edit, &o.cuts))),
@@ -324,7 +328,7 @@ impl Editor {
             Tool::Blur => (w().blur_hint, false, ready),
             Tool::Magnify => (w().magnify_hint, false, ready),
             Tool::Marker => (w().marker_hint, false, ready),
-            Tool::Crop => (w().crop_hint, self.edit.crop.is_some() || !ready, ready),
+            Tool::Crop => (w().crop_hint, self.edit.crop.is_some() || self.cropping.is_some(), ready),
         }
     }
 
@@ -375,7 +379,7 @@ impl Editor {
             let jump = |me: &Self, ui: &mut Ui, i, text, by: i64| if repeats(&small_button(ui, i, text, 32.0, 18.0)) { me.jump(now + by) };
             jump(self, ui, Icon::SecondBack, w().second_back, -SECOND);
             jump(self, ui, Icon::PictureBack, w().picture_back, -PICTURE);
-            if play_button(ui, playing).clicked() {
+            if play_button(ui, playing, self.speaks()).clicked() {
                 self.play_or_pause();
             }
             jump(self, ui, Icon::PictureOn, w().picture_on, PICTURE);

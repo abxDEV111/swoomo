@@ -14,7 +14,7 @@ if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms items glass keys notes shapes titles several design settings looks sound music fast film keyboard; do jobs+=(x11-$part gnome-$part); done
+    for part in tools camera zooms items glass keys notes shapes titles several design settings looks sound music speak voices fast film keyboard; do jobs+=(x11-$part gnome-$part); done
     jobs+=(x11-screen x11-small x11-notebook x11-middle x11-tall x11-large)
   fi
   for j in "${jobs[@]}"; do
@@ -127,6 +127,9 @@ M, C = e.get("music") or {}, e.get("click", {})
 ends = [None if M.get(k) is None else round(M[k] / 1e9, 1) for k in ("start", "end")]
 K, P = e.get("keys", {}), e.get("pressed", {})
 long = [round(i["length"] / 1e9, 1) for i in T]
+V = e.get("takes", [])
+used = [round((v["to"] - v["from"]) / 1e9, 1) for v in V]
+first = [round(v["pieces"][0]["start"] / 1e9 + v["from"] / 1e9, 1) for v in V]
 try:
     print(eval(sys.argv[2]))
 except (IndexError, KeyError):
@@ -153,7 +156,7 @@ for l in open(sys.argv[1]):
 P
 }
 
-if [[ $part = camera || $part = small || $part = notebook || $part = middle || $part = tall || $part = large ]]; then what=(--camera --mic --keys --seconds 8); elif [ $part = sound ] || [ $part = music ]; then what=(--mic --seconds 12); elif [ $part = keys ]; then what=(--keys --seconds 12); else what=(--seconds 12); fi
+if [[ $part = camera || $part = small || $part = notebook || $part = middle || $part = tall || $part = large ]]; then what=(--camera --mic --keys --seconds 8); elif [ $part = sound ] || [ $part = music ] || [ $part = speak ] || [ $part = voices ]; then what=(--mic --seconds 12); elif [ $part = keys ]; then what=(--keys --seconds 12); else what=(--seconds 12); fi
 p=$home/demo.swoomo film=$home/films/demo.mp4
 if [ $part = film ]; then
   # R17. From another program: white, and black after 6 s. Only its first picture
@@ -276,7 +279,7 @@ press "Clicks: settings"; sleep .3; shot 10-clicks
 size 900 600; shot 11-other-size
 key Home Right; key m; saved "another size of the window works too" '1.0 in [i[0] for i in m]' True
 kill -0 $app && is "it still runs" yes yes
-target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >"$home/export" 2>&1 || tail -2 "$home/export"
 is "the video is as long as the segments" "$(ffmpeg -i "$home/out.mp4" 2>&1 | grep -o 'Duration: [0-9:.]*' | python3 -c "
 t = input().split()[1].split(':'); print(round(float(t[1]) * 60 + float(t[2])))")" "$(get 'round(sum((i[1] - i[0]) / i[2] for i in c))')"
 
@@ -415,7 +418,7 @@ key b; press Cover; saved "a mask stands in the same row" '[i["kind"] for i in I
 if [ $small = 1 ]; then press "Highlight & blur: row"; press Hide; key Escape; else press "Hide: Highlight & blur"; fi
 saved "the row can be hidden" 'row("items")["hidden"]' True; key ctrl+z
 key Home space; sleep 5; key space; kill -0 $app && is "it still runs with them" yes yes
-target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >"$home/export" 2>&1 || tail -2 "$home/export"
 is "and it can be exported" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$home/out.mp4" | cut -d. -f1)" 12
 press "Magnifying glass 2 from"; press "Delete magnifying glass"; saved "its bin takes it away" '[i["kind"] for i in I]' "['magnify', 'cover']"
 often 40 ctrl+z; saved "all of it can be undone" 'I, c' "([], [])"
@@ -462,7 +465,7 @@ press "Show pressed keys"; saved "and brings them back" 'row("keys")["hidden"]' 
 change Lock "Pressed keys"; saved "the lock holds them" 'row("keys")["locked"]' True
 is "then nothing can be pulled" "$(count 'Start of shortcut')" 0; change Unlock "Pressed keys"
 key Home space; sleep 5; key space; kill -0 $app && is "it still runs with them" yes yes
-target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >"$home/export" 2>&1 || tail -2 "$home/export"
 is "and it can be exported" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$home/out.mp4" | cut -d. -f1)" 12
 often 40 ctrl+z; saved "all of it can be undone" 'K["style"], K["size"], K["place"], P' "('drawn', 1.0, 'bottom', {'hidden': [], 'parts': []})"
 
@@ -638,7 +641,7 @@ press "Close this message"; change Unlock Video
 # It plays over the first one, of 2 seconds, and exports all. A sound device that
 # was asleep needs up to 2 seconds for its first sound.
 key Home space; sleep 5; key space; is "it plays over a title card" "$(python3 -c "n = $(now); print(2.1 < n < 7 or n)")" True
-target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >"$home/export" 2>&1 || tail -2 "$home/export"
 is "the video is as long as all of it" "$(ffmpeg -i "$home/out.mp4" 2>&1 | grep -o 'Duration: [0-9:.]*' | python3 -c "
 t = input().split()[1].split(':'); print(round(float(t[1]) * 60 + float(t[2])))")" "$(get 'round(sum((i[1] - i[0]) / i[2] for i in c) + sum(long))')"
 before=$(get 'c, T'); often 60 ctrl+z; saved "all of it can be undone" 'c, m' "([], [])"
@@ -979,20 +982,14 @@ press "Für c: more"; press "Delete look"; sleep .3; press Delete; is "which is 
 kill -0 $app && is "it still runs after all this" yes yes
 
 elif [ $part = sound ]; then
-# A1, A2. Somebody reads something in this recording.
-row=$(high "$video") heads=$([ $small = 1 ] && echo "Microphone: row" || echo "Mute: Microphone") cache=$home/.cache/swoomo
-clean() { places state "Voice: $1" | cut -d' ' -f1; }
+# A1. Somebody reads something in this recording. It stays as it was recorded.
+row=$(high "$video") heads=$([ $small = 1 ] && echo "Microphone: row" || echo "Mute: Microphone")
 press "Sound: settings"; sleep .3; shot 140-sound
-is "a new recording gets a clean voice" "$(clean Clean)" on
-for _ in $(seq 80); do [ "$(find "$cache" -name '*.talk' | wc -l)" = 0 ] || break; sleep .1; done; sleep .5
-is "the clean voice is there, and nothing says that it is made" "$(find "$cache" -name '*.talk' | wc -l), $(count 'Taking out the noise')" "1, 0"
-saved "somebody speaks, so nothing is muted" 'row("microphone").get("hidden", False)' False
+is "the microphone has a volume and nothing else" "$(count 'Volume: Microphone'), $(count 'Voice')" "1, 0"
 by "Volume: Microphone" -40 0; saved "the microphone can be quieter" '0 < S["microphone"] < .95, S["system"]' "(True, 1.0)"
 key ctrl+z; saved "one pull is one step" 'S["microphone"]' 1.0
-press "Voice: Loud"; saved "loud, for phones" 'S["voice"]' loud; press "Voice: Podcast"; saved "like on the radio" 'S["voice"]' podcast; shot 141-podcast
-press "Voice: Off"; saved "or as it was recorded" 'S["voice"]' off; press "Voice: Clean"; saved "and clean again" 'S["voice"]' clean
-press "Cursor: settings"; is "another group" "$(count 'Voice: Clean')" 0
-click "$(s 5 12.02)" "$(high "$heads")"; is "a click on a sound's row shows its settings" "$(count 'Voice: Clean')" 1
+press "Cursor: settings"; is "another group" "$(count 'Volume: Microphone')" 0
+click "$(s 5 12.02)" "$(high "$heads")"; is "a click on a sound's row shows its settings" "$(count 'Volume: Microphone')" 1
 change Mute Microphone; saved "a sound can be muted" 'row("microphone")["hidden"], row("system").get("hidden", False)' "(True, False)"; shot 142-muted
 is "its settings say so" "$(count 'The row “Microphone” is muted')" 1
 press Unmute; saved "and bring it back" 'row("microphone")["hidden"]' False
@@ -1002,7 +999,7 @@ click "$(s 6 12.02)" $row; key c; press "Segment 2 of"; by "Volume" -30 0; shot 
 saved "a segment can be quieter than the others" 'e["clips"][0]["volume"], 0 < e["clips"][1]["volume"] < .95' "(1.0, True)"
 with ctrl "Segment 1 of"; is "several can have different ones" "$(count 'Volume')" 1; by "Volume" -30 0
 saved "and get the same" '0 < e["clips"][0]["volume"] < .95, e["clips"][0]["volume"] == e["clips"][1]["volume"]' "(True, True)"
-key Escape; often 9 ctrl+z; saved "all of it can be undone" 'len(c), S["microphone"], S["voice"]' "(0, 1.0, 'clean')"
+key Escape; often 9 ctrl+z; saved "all of it can be undone" 'len(c), S["microphone"]' "(0, 1.0)"
 
 # What one hears. In here, the computer's sound rises and falls again every
 # 30000 samples, so that many are always equally loud.
@@ -1032,17 +1029,6 @@ is "a GIF is saved" "$(ffprobe -v error -count_frames -show_entries stream=codec
 is "it plays twice" "$(python3 -c "d = open('$home/demo.gif', 'rb').read(); i = d.index(b'NETSCAPE2.0'); print(int.from_bytes(d[i + 13:i + 15], 'little') + 1)")" 2
 press "Back to editing"
 
-# A2. A recording with a microphone in which nobody speaks.
-kill $app; wait $app 2>/dev/null || true
-SWOOMO_FAKE_VOICE='' target/release/swoomo record --fake --mic --system --seconds 6 --name quiet --folder "$home" >>"$home/log" 2>&1
-p=$home/quiet.swoomo; open
-for _ in $(seq 80); do [ "$(count 'Nobody speaks in this')" = 0 ] || break; sleep .1; done; shot 146-nobody
-is "nobody speaks, and Swoomo says so" "$(count 'Nobody speaks in this')" 1
-saved "the microphone is muted" 'row("microphone")["hidden"], S["heard"]' "(True, True)"
-key ctrl+z; saved "that is no step to undo" 'row("microphone")["hidden"]' True
-change Unmute Microphone; saved "who wants to hear it can bring it back" 'row("microphone")["hidden"]' False
-kill $app; wait $app 2>/dev/null || true; open; sleep 2
-saved "and then it stays" 'row("microphone")["hidden"]' False
 kill -0 $app && is "it still runs with sounds" yes yes
 
 elif [ $part = music ]; then
@@ -1084,7 +1070,7 @@ press Export; sleep .6; is "the export says so" "$(count '.*uted.*Music')" 1; ke
 change Unmute Music; change Unmute Microphone; key ctrl+z ctrl+z; often 2 ctrl+shift+z
 # The voice begins at once. Muted by its volume, one would hear nobody, and the
 # music stays as loud as it is.
-press "Sound: settings"; press "Voice: Off"; key End Home space; sleep .2; c=$(loud); by "Volume: Microphone" -200 0; key Home; sleep .5; d=$(loud); key space
+press "Sound: settings"; key End Home space; sleep .2; c=$(loud); by "Volume: Microphone" -200 0; key Home; sleep .5; d=$(loud); key space
 is "a voice nobody hears changes nothing ($c, $d)" "$(python3 -c "print($d > 1500)")" True
 by "Volume: Microphone" 90 0
 
@@ -1108,7 +1094,7 @@ while d := sys.stdin.buffer.read(4096):
 done
 saved "and it is in the project" 'C["sound"], C["volume"]' "('drop', 0.5)"; by "Volume: Clicks" 10 0; saved "it can be louder" '0.55 < C["volume"] < 1.6' True; shot 154-clicks
 key Home space; sleep 3; key space; kill -0 $app && is "it still runs with all of them" yes yes
-target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >"$home/export" 2>&1 || tail -2 "$home/export"
 is "and it can be exported" "$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$home/out.mp4" | sort | tr '\n' ' ')" "audio video "
 
 # Nobody has to look for a file that has gone, and what nobody uses goes.
@@ -1116,6 +1102,88 @@ kill $app; wait $app 2>/dev/null || true; rm "$folder/2.wav"; touch -d '5 minute
 is "a missing file is said, and the old one is gone" "$(says 'This file is missing in the recording'), $(ls "$folder" | wc -l)" "1, 0"
 press Export; sleep .4; is "the export says it too" "$(says 'The music is missing in the recording’s folder')" 1; key Escape
 kill -0 $app && is "it still runs without it" yes yes
+
+elif [ $part = speak ] || [ $part = voices ]; then
+# A8. Speaking while the video plays. The made-up microphone reads aloud what the
+# recording has too, so what counts is where it is.
+says() { grep -c "$1" "$home/places.texts" || true; }
+voices=$p/voice row=$(high "$video") second=$(($(s 1 12.02) - $(s 0 12.02)))
+files() { find "$voices" -name "*.$1" 2>/dev/null | wc -l; }
+wait_for() { local n; for n in $(seq 120); do [ "$(count "$1")" = 0 ] || return 0; sleep .05; done; echo "WRONG \"$1\" never came"; wrong=1; }
+gone() { local n; for n in $(seq 200); do [ "$(count "$1")" != 0 ] || return 0; sleep .05; done; echo "WRONG \"$1\" stays"; wrong=1; }
+ready() { local n; for n in $(seq 60); do [ "$(places state Record | cut -d' ' -f2)" != ready ] || return 0; sleep .05; done; echo "WRONG the microphone does not answer"; wrong=1; }
+# Waits until it counts no longer.
+talks() { local n; for n in $(seq 120); do [ "$(count '\d:\d\d\.\d$')" = 0 ] || return 0; sleep .05; done; echo "WRONG nobody speaks"; wrong=1; }
+click "$(s 2 12.02)" $row; key Escape; press "Sound: settings"; sleep .2; shot 170-sound
+if [ $part = speak ]; then
+press "Speak afterwards"; ready; shot 171-line
+is "the page to speak is open, from the white line on" "$(places state 'From the white line' | cut -d' ' -f1), $(says 'From 0:0[12].. to the end')" "on, 1"
+press "One part"; is "or for one part" "$(says 'From 0:0[12].. to 0:0[67]..')" 1
+by "End of the part to speak" $((-second)) 0; by "Start of the part to speak" $second 0; sleep .2; shot 172-part
+is "whose ends can be pulled" "$(says 'From 0:0[23].. to 0:0[56]..')" 1
+key c x; saved "nothing else can be changed now" 'len(c), V' "(0, [])"
+press Record; sleep .4; shot 173-countdown; is "it counts down" "$(says 'Speak as soon as the video plays'), $(count '[123]$')" "1, 1"
+talks; t=$(now); key Left Home; is "then the video plays, whatever keys someone presses" "$(python3 -c "print($(now) > $t)")" True
+is "nobody hears the old voice or the computer" "$(loud)" 0
+wait_for "Speak it again"; shot 175-spoken
+saved "at the end, the voice is there, and chosen" 'len(V), first, used, row("microphone").get("hidden", False), S["recorded"]' "(1, $(get first), $(get used), False, True)"
+is "it is as long as the part, and nothing else is left on the disk" "$(get '2.8 < used[0] < 3.3, 2.7 < first[0] < 3.3'), $(files wav), $(files part)" "(True, True), 1, 0"
+one=$(get 'V[0]["file"]')
+by Volume -30 0; saved "it has its own volume" '0 < V[0]["volume"] < .95, S["microphone"]' "(True, 1.0)"; key ctrl+z
+press "New voice 1 from"; by "End of new voice 1" $((-second / 3)) 0; saved "one can use less of it" 'used[0] < 2.95' True; shot 176-shorter
+by "End of new voice 1" $((3 * second)) 0; saved "but not more than was spoken" '2.8 < used[0] < 3.3' True
+key ctrl+z ctrl+z; saved "each of them is one step" 'len(V), 2.8 < used[0] < 3.3' "(1, True)"
+
+# Again: thrown away, stopped, and undone.
+press "Speak it again"; ready; is "the same part once more" "$(places state 'One part' | cut -d' ' -f1)" on
+press Record; talks; key Escape; sleep .3; is "Esc throws it away" "$(count 'Record$'), $(files wav), $(files part)" "1, 1, 0"
+press Record; talks; press "Start again"; sleep .3; is "or it begins again" "$(count '[123]$')" 1; talks; wait_for "Speak it again"
+saved "the new one takes the place of the last one" 'len(V), V[0]["file"] != "'"$one"'"' "(1, True)"
+key ctrl+z; saved "and undo brings that back" 'V[0]["file"]' "$one"; key ctrl+shift+z
+click "$(s 7 12.02)" $row; key Escape; press "Sound: settings"; press "Speak afterwards"; ready; press Record; talks; sleep .7; shot 174-speaking; key space
+wait_for "Speak it again"; saved "Space stops, and what was said is kept" 'len(V), 6.7 < first[1] < 7.3, 0.5 < used[1] < 2.5' "(2, True, True)"
+is "both have a bar" "$(count 'New voice [12] from')" 2
+press "New voice 2 from"; key Delete; saved "one can be deleted" 'len(V)' 1; is "with its bar" "$(count 'New voice')" 1; key ctrl+z
+
+# A cut before it.
+before=$(get '[v["pieces"] for v in V]'); click "$(s 1 12.02)" $row; key c; click "$(s .5 12.02)" $row; key x
+saved "it stays with its picture when something is cut out" 'len(c), [v["pieces"] for v in V] == '"$before" "(1, True)"; is "on the timeline too" "$(count 'New voice 1 from 0:0[12]')" 1; key ctrl+z ctrl+z
+
+else
+# With headphones, and the window is closed in the middle.
+click "$(s 5 12.02)" $row; key Escape; press "Sound: settings"; press "Speak afterwards"; ready; press Record; talks; sleep .7; press Stop; wait_for "Speak it again"
+press "Speak it again"; ready; press Record; talks; wait_for "Speak it again"; saved "two were spoken, and one is used" 'len(V)' 1; is "both are on the disk" "$(files wav)" 2
+key Escape; press "Sound: settings"; press "The recorded voice too"; saved "the recorded voice can be silent everywhere" 'S["recorded"]' False; shot 177-both; key ctrl+z
+click "$(s 7 12.02)" $row; key Escape; press "Speak afterwards"; ready; press "Play the other sounds for me"; press Record; talks
+is "with headphones, one hears the computer" "$(python3 -c "print($(loud) > 1000)")" True
+x key alt+F4; for _ in $(seq 60); do kill -0 $app 2>/dev/null || break; sleep .1; done
+if kill -0 $app 2>/dev/null; then echo "WRONG the window stays open"; wrong=1; kill $app; fi; wait $app 2>/dev/null || true
+saved "whoever closes the window keeps what was said" 'len(V)' 2
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >"$home/export" 2>&1 || tail -2 "$home/export"
+is "and all of it can be exported" "$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$home/out.mp4" | sort | tr '\n' ' ')" "audio video "
+
+# What nobody uses goes, and nobody has to look for a file that has gone.
+touch -d '5 minutes ago' "$voices"/*; rm "$voices/$(python3 -c "import json; print(json.load(open('$p/project.json'))['takes'][0]['file'])")"; open; sleep .5
+press "New voice 1 from"; sleep .4; shot 178-gone
+is "a missing file is said, and old ones are gone" "$(says 'This voice is missing in the recording'), $(files wav)" "1, 1"
+press Export; sleep .4; is "the export says it too" "$(says 'A voice is missing in the recording’s folder')" 1; key Escape
+kill $app; wait $app 2>/dev/null || true
+# It says so, and nothing else may go wrong.
+sed -i '/^a voice cannot be read: cannot open/d' "$home/log"
+
+# A recording without a microphone gets a row for it. Whoever has muted the old voice
+# hears only the new one.
+target/release/swoomo record --fake --seconds 6 --name silent --folder "$home" >>"$home/log" 2>&1
+p=$home/silent.swoomo; open; press "Sound: settings"; is "a silent recording has no row for a voice" "$(count '(Mute: Microphone|Microphone: row)$')" 0
+press "Speak afterwards"; ready; press "One part"; sleep .2; shot 179-silent; press Record; talks; sleep .8; press Stop; wait_for "Speak it again"
+saved "one can speak there too" 'len(V)' 1; is "it has a row now" "$(count 'New voice 1 from')" 1; key ctrl+z; sleep .3; is "and undo takes that away" "$(count 'New voice 1 from')" 0
+kill $app; wait $app 2>/dev/null || true
+SWOOMO_FAKE_VOICE='' target/release/swoomo record --fake --mic --seconds 6 --name quiet --folder "$home" >>"$home/log" 2>&1
+p=$home/quiet.swoomo; open; change Mute Microphone
+press "Sound: settings"; press "Speak afterwards"; ready; press Record; talks; sleep .8; key space; wait_for "Speak it again"
+saved "a new voice is heard, the muted one is not" 'row("microphone")["hidden"], S["recorded"], len(V)' "(False, False, 1)"; shot 180-noise
+fi
+kill -0 $app && is "it still runs with all of them" yes yes
 
 elif [ $part = fast ]; then
 # L3. In a small window, the progress of the copy stands before this button.
@@ -1210,11 +1278,7 @@ saved "it can be cut" '[(round(i[0]), round(i[1])) for i in c]' "[(0, 4), (8, 12
 key Escape; click "$(s 5 8.02)" $row; turns "after the cut comes what is dark" dark
 
 press "Sound: settings"; sleep .2; shot 153-sound
-is "its sound stays as it is" "$(places state 'Voice: Off' | cut -d' ' -f1), $(count 'The sound as it is in the video')" "on, 1"
 by "Volume: Sound" -40 0; saved "it can be quieter" '0 < S["microphone"] < .95' True; key ctrl+z
-press "Voice: Clean"; saved "and clean, if somebody asks for it" 'S["voice"]' clean
-for _ in $(seq 80); do [ "$(find "$home/.cache/swoomo" -name '*.talk' | wc -l)" = 0 ] || break; sleep .1; done
-is "then its noise is taken out" "$(find "$home/.cache/swoomo" -name '*.talk' | wc -l)" 1
 
 target/release/swoomo export --size original --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
 is "the video is as long as what is left" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$home/out.mp4" | cut -d. -f1)" 8
@@ -1278,6 +1342,18 @@ reach "Edge of the crop"; key Down Down Tab Tab Right Right; shot 166-crop; reac
 key Return; saved "and the crop" '(lambda k: k and k["x"] > 0 and k["y"] > 0 and k["x"] + k["width"] < .999 and round(k["y"] + k["height"], 3) == 1)(e["crop"])' True
 before=$(get 'e["crop"]'); [ "$(count 'Crop$')" != 0 ] || { reach "More tools"; key Return; }; reach Crop; key Return; sleep .5
 reach "What the crop keeps"; key Left; reach Cancel; key Return; is "Enter on Cancel cancels" "$(count 'What the crop keeps') $(get 'e["crop"]')" "0 $before"
+
+# A8.
+
+x mousemove --window "$w" 5 5; key Escape Escape Home; reach "Sound: settings"; key Return; reach "Speak afterwards"; key Return
+for _ in $(seq 60); do [ "$(places state Record | cut -d' ' -f2)" != ready ] || break; sleep .05; done
+reach "One part"; key Return; reach "End of the part to speak"; key Left Left; shot 167-speak
+reach Record; key Return; sleep 1; is "Enter counts down" "$(count '[123]$'), $(count 'Start again$')" "1, 1"
+for _ in $(seq 100); do [ "$(count '\d:\d\d\.\d$')" = 0 ] || break; sleep .05; done; sleep .9; key space
+for _ in $(seq 60); do [ "$(count 'Speak it again')" = 0 ] || break; sleep .05; done
+saved "and Space keeps the new voice" 'len(V), used[0] > .5' "(1, True)"; before=$(get 'V[0]["to"]')
+reach "End of new voice 1"; key Left; saved "the arrow keys pull its end" 'V[0]["to"] < '"$before" True
+key Delete; saved "and Delete takes it away" 'len(V)' 0
 
 elif [ $part = screen ]; then
 # U1, U4. A screen of 1024x600. The editor fills it, and if someone makes the

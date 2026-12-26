@@ -13,6 +13,7 @@ mod item;
 mod keys;
 mod little;
 mod looks;
+mod mic;
 mod music;
 mod note;
 mod own;
@@ -23,6 +24,7 @@ mod preview;
 mod rail;
 mod sizes;
 mod sound;
+mod speak;
 mod thing;
 mod thumbs;
 mod timeline;
@@ -56,13 +58,14 @@ use panel::{Ask, Panel, Video};
 use play::Transport;
 use preview::{Ahead, Card, Preview, Screen, Want};
 use rail::{Go, Group};
+use speak::Speak;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_export::{Course, Held, Hold, Movie, Quieter, Shortcut, Sounds, Wave, clear_music, click_alone, title_whole};
-use swoomo_project::{CameraLook, ClickEffect, ClickSound, Clip, Crop, Cuts, Edit, Effect, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Sound, Title, Track as Heard, View, Voice, Wall, ZoomPart};
+use swoomo_export::{Course, Held, Hold, Movie, Quieter, Shortcut, Sounds, clear_music, clear_takes, click_alone, folder, title_whole};
+use swoomo_project::{CameraLook, ClickEffect, ClickSound, Clip, Crop, Cuts, Edit, Effect, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Sound, Title, Track as Heard, View, Wall, ZoomPart, voiced};
 use swoomo_render::Area;
-use timeline::{Act, Given, Lane, Song, Timeline, Track};
+use timeline::{Act, Given, Lane, Said, Song, Timeline, Track};
 use zoom::Zooms;
 
 pub const SIZE: Vec2 = vec2(1280.0, 860.0);
@@ -109,7 +112,7 @@ struct Open {
     panel: Panel,
     /// `edit.clips`, ready to use.
     cuts: Arc<Cuts>,
-    /// A1, A2. The microphone without its noise.
+    /// A3, A8. Who speaks when, and the waves of new voices.
     hearing: Hearing,
     /// A3.
     songs: Songs,
@@ -126,19 +129,17 @@ impl Open {
         self.cuts.recording(self.transport.now().min(self.cuts.length() - 1))
     }
 
-    /// A1, A2. How it sounds now. A voice that is not ready yet sounds as it was
-    /// recorded.
+    /// A1. How it sounds now.
     fn sounds(&self, edit: &Edit) -> Sounds {
-        Sounds::new(&self.movie, edit, &self.cuts, self.hearing.ready(edit.sound.voice), self.quieter(edit))
+        Sounds::new(&self.movie, edit, &self.cuts, self.quieter(edit))
     }
 
     /// A3. When the music gets quieter.
     fn quieter(&self, edit: &Edit) -> Option<Arc<Quieter>> {
-        self.songs.quieter(&self.movie, edit, &self.cuts, self.hearing.ready(Voice::Off))
+        self.songs.quieter(&self.movie, edit, &self.cuts, &self.hearing.talks())
     }
 
     fn play(&self, t: i64, edit: &Edit) {
-        self.hearing.look();
         self.transport.play(t, &self.cuts, self.sounds(edit));
     }
 
@@ -147,11 +148,6 @@ impl Open {
         if self.transport.playing() { self.play(t, edit) } else { self.transport.stop(t) }
     }
 
-    /// E6. The waves of the microphone and of the computer's sound.
-    fn waves(&self, edit: &Edit) -> [Option<Arc<Wave>>; 2] {
-        let [microphone, system] = self.background.waves();
-        [self.hearing.wave(edit.sound.voice).or(microphone), system]
-    }
 }
 
 /// What decides the automatic zooms: the crop, the margin and the edge. L3: in
@@ -171,6 +167,11 @@ pub struct Editor {
     group: Group,
     /// While the crop tool is open.
     cropping: Option<Cropping>,
+    /// A8. While the page to speak is open, and whether the other sounds are heard then.
+    speak: Option<Speak>,
+    others: bool,
+    /// A8. Once: voices that were taken out the last time can go.
+    tidy: bool,
     /// The list of keys is open.
     help: bool,
     /// The settings of the app, and their window while it is open.
@@ -279,7 +280,7 @@ fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
     let rows = Rows { zoom: hidden(e.rows.zoom), camera: hidden(e.rows.camera), items: hidden(e.rows.items), notes: hidden(e.rows.notes), keys: hidden(e.rows.keys), ..Rows::default() };
     let shape = e.shape.filter(|_| !(cropping || aiming && e.fill));
     let clips = e.clips.iter().map(|c| Clip { volume: 1.0, ..c.clone() }).collect();
-    let e = Edit { rows, shape, clips, sound: Sound::default(), music: None, click: ClickEffect { sound: ClickSound::None, volume: 0.0, ..e.click }, markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
+    let e = Edit { rows, shape, clips, sound: Sound::default(), takes: vec![], music: None, click: ClickEffect { sound: ClickSound::None, volume: 0.0, ..e.click }, markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
     if !cropping {
         return e;
     }
@@ -331,6 +332,7 @@ impl Editor {
             let (folder, used) = (project.music(), edit.music.as_ref().map(|m| m.file.clone()));
             std::thread::spawn(move || clear_music(&folder, used.as_deref()));
         }
+        let tidy = message.is_none() && hold.is_some();
         let now = Instant::now();
         let memory = Memory::start(Shelf::open(), &project.pictures(), &edit, import);
         Ok(Self {
@@ -341,6 +343,9 @@ impl Editor {
             import,
             group: Group::default(),
             cropping: None,
+            speak: None,
+            others: false,
+            tidy,
             help: false,
             settings,
             settings_window: None,
@@ -391,7 +396,7 @@ impl Editor {
 
     /// U8. Whether the project can get another name now.
     fn can_rename(&self) -> bool {
-        self.open.is_some() && self.cropping.is_none() && !self.export.is_open()
+        self.open.is_some() && !self.is_busy() && !self.export.is_open()
     }
 
     /// U8. Gives the project's folder another name, and opens the recording again
@@ -424,6 +429,7 @@ impl Editor {
     fn throw_away(&mut self, ctx: &egui::Context) {
         // It can come back from there, with all changes.
         self.save();
+        self.speak = None;
         self.hold = None;
         let done = match manage::throw_away(self.project.dir()) {
             Ok(Some(_)) => Ok(()),
@@ -457,6 +463,9 @@ impl Editor {
     }
 
     fn play_or_pause(&mut self) {
+        if self.speaks() {
+            return self.stop_speaking();
+        }
         let Some(o) = &self.open else { return };
         if o.transport.playing() {
             return o.transport.pause();
@@ -468,7 +477,8 @@ impl Editor {
 
     /// Shows another moment, and goes on playing if it did.
     fn jump(&self, t: i64) {
-        if let Some(o) = &self.open {
+        // A8. Whoever speaks needs the video as it goes.
+        if let Some(o) = self.open.as_ref().filter(|_| !self.speaks()) {
             o.go_to(t.clamp(0, o.cuts.length()), &self.edit);
         }
     }
@@ -486,22 +496,6 @@ impl Editor {
         // neither must another volume.
         if !same {
             o.go_to(at, &self.edit);
-        }
-    }
-
-    /// A1. If nobody speaks in a new recording, its microphone gets muted, but only
-    /// once. Nobody can undo that by mistake, because it is as if the recording
-    /// had begun like this.
-    fn follow_voice(&mut self) {
-        let Some(speaks) = self.open.as_ref().and_then(|o| o.hearing.speaks()).filter(|_| !self.edit.sound.heard) else { return };
-        let change = |e: &mut Edit| {
-            e.sound.heard = true;
-            e.rows.microphone.hidden |= !speaks;
-        };
-        change(&mut self.edit);
-        self.history.always(change);
-        if !speaks {
-            self.message = Some(Message::note(w().nobody_speaks));
         }
     }
 
@@ -584,6 +578,17 @@ impl Editor {
 
     /// U1. They have a row as soon as there is one.
     fn follow_items(&mut self) {
+        // A8. A recording without a microphone gets a row as soon as someone speaks.
+        if let Some(o) = &self.open {
+            let voice = !self.edit.takes.is_empty() || self.speak.is_some();
+            let there = self.lanes.iter().any(|l| matches!(l, Lane::Microphone | Lane::Own));
+            if voice && !there {
+                let at = self.lanes.iter().position(|l| matches!(l, Lane::Sound | Lane::Music)).unwrap_or(self.lanes.len());
+                self.lanes.insert(at, Lane::Microphone);
+            } else if !voice && !o.movie.has_sound(Heard::Microphone) {
+                self.lanes.retain(|l| *l != Lane::Microphone);
+            }
+        }
         // A3. The music is below everything else.
         self.lanes.retain(|l| *l != Lane::Music);
         if self.edit.music.is_some() {
@@ -606,7 +611,7 @@ impl Editor {
     /// E18, E19. Whether texts and shapes can be changed in the picture.
     fn can_write(&self) -> bool {
         let row = self.edit.rows.notes;
-        self.cropping.is_none() && !row.hidden && !row.locked && self.open.as_ref().is_some_and(|o| !o.transport.playing())
+        !self.is_busy() && !row.hidden && !row.locked && self.open.as_ref().is_some_and(|o| !o.transport.playing())
     }
 
     /// E18, E19. Texts and shapes in the picture: drawing, moving the chosen one,
@@ -753,6 +758,13 @@ impl Editor {
             // E18. Looking for all fonts takes a moment.
             let notes = movie.notes().clone();
             std::thread::spawn(move || notes.prepare());
+            if std::mem::take(&mut self.tidy) {
+                let (movie, voices, takes) = (movie.clone(), self.project.voice(), self.edit.takes.clone());
+                std::thread::spawn(move || {
+                    let copies = swoomo_control::cache_folder().ok().and_then(|c| folder(&movie, &c));
+                    clear_takes(&voices, copies.as_deref(), &takes);
+                });
+            }
             let o = Open {
                 transport: Transport::new(movie.clone()),
                 panel: Panel::new(ui.ctx(), &movie, &self.edit, self.project.pictures()),
@@ -791,7 +803,10 @@ impl Editor {
         if o.transport.playing() {
             let end = o.cuts.length();
             if t >= end {
-                o.transport.stop(end);
+                // A8. Whoever speaks is stopped by `follow_speak`.
+                if !self.speak.as_ref().is_some_and(Speak::runs) {
+                    o.transport.stop(end);
+                }
                 t = end;
             } else {
                 t = (t + self.ahead.ns).min(end);
@@ -835,6 +850,13 @@ impl Editor {
             return c.over(ui, place, uncropped);
         }
         let canvas = ui.interact(place, ui.scope_id().with("canvas"), Sense::click());
+        if self.speak.is_some() {
+            // A click would be a mistake while someone speaks.
+            if canvas.clicked() && !self.speaks() {
+                self.play_or_pause();
+            }
+            return self.speak_over(ui, place);
+        }
         if let Some(i) = self.aiming {
             let Some(z) = self.edit.zooms.as_mut().and_then(|z| z.get_mut(i)) else { return };
             // Until the picture shows everything.
@@ -895,17 +917,28 @@ impl Editor {
         let (automatic, pressed) = (self.has_automatic(), self.pressed());
         self.follow_keys(&pressed);
         let Some(o) = &self.open else { return };
-        let (cuts, now, frozen) = (o.cuts.clone(), o.transport.now(), self.cropping.is_some());
+        let (cuts, now, frozen) = (o.cuts.clone(), o.transport.now(), self.is_busy());
         let filmed = movie.filmed(i64::from(self.edit.camera.delay) * 1_000_000);
         let camera = movie.has_camera().then_some(Track { parts: &self.edit.camera.parts, filmed: &filmed });
         let song = self.edit.music.as_ref().map(|m| Song { course: Course::of(m, &cuts, o.quieter(&self.edit)), volume: m.volume, tune: o.songs.tune() });
-        let given = Given { song,  cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, items: &items, kinds: &self.edit.items, written: &written, notes: &self.edit.notes, keys: &pressed, presses: movie.presses(), clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.waves(&self.edit), sound: self.edit.sound, small: !fit.names, frozen };
+        let spoken = o.spoken(&self.edit);
+        let said = Said {
+            pieces: voiced(&self.edit.takes, &cuts),
+            rooms: (0..self.edit.takes.len()).map(|i| self.edit.take_room(i, &cuts)).collect(),
+            waves: self.edit.takes.iter().map(|t| o.hearing.take_wave(&t.file)).collect(),
+            recorded: movie.has_sound(Heard::Microphone),
+            plan: self.speak.as_ref().map(|s| s.shown(now, cuts.length())),
+        };
+        let given = Given { song, spoken: &spoken, takes: &self.edit.takes, said: &said, cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, items: &items, kinds: &self.edit.items, written: &written, notes: &self.edit.notes, keys: &pressed, presses: movie.presses(), clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.background.waves(), sound: self.edit.sound, small: !fit.names, frozen };
         let act = ui.scope_builder(egui::UiBuilder::new().max_rect(all.with_min_y(tools.bottom() + 1.0)), |ui| self.timeline.show(ui, &given)).inner;
         if let Some(l) = &o.little {
             l.finish(self.edit.crop);
         }
         if let Some(Act::Sound(_)) = act {
             self.group = Group::Sound;
+        }
+        if self.speaks() {
+            return;
         }
         match act {
             Some(Act::To(t, true)) => {
@@ -955,6 +988,17 @@ impl Editor {
                         }
                     });
                 }
+            }
+            Some(Act::Take(i, to)) => {
+                if let Some(t) = self.edit.takes.get_mut(i) {
+                    t.put(&to, &cuts);
+                }
+            }
+            Some(Act::Plan(to, at)) => {
+                if let Some(s) = &mut self.speak {
+                    s.plan(to);
+                }
+                o.transport.stop(at);
             }
             Some(Act::Music(to)) => {
                 if let Some(m) = &mut self.edit.music {
@@ -1015,6 +1059,9 @@ impl Editor {
         let (zooms, items, written, pressed) = (self.zooms(), self.items(), self.written(), self.pressed());
         let (part, keys) = (self.part_shown, !self.covered(ui.ctx()));
         let new_look = lock(&self.settings).new_look.clone();
+        if self.speak_page(ui) {
+            return;
+        }
         let Some(o) = &mut self.open else { return };
         if let Some(c) = &mut self.cropping {
             if let Some(done) = c.controls(ui, o.movie.shape(None), keys) {
@@ -1029,14 +1076,14 @@ impl Editor {
         let upright = width < height;
         if self.timeline.chosen.is_empty() {
             let (w, h) = o.movie.shape(self.edit.crop);
-            let video = Video { movie: &o.movie, cuts: &o.cuts, part, upright, own: w / h, new_look: &new_look, hearing: &o.hearing, songs: &o.songs, reading: self.own.reads(Purpose::Music), lanes: &self.lanes };
+            let video = Video { movie: &o.movie, cuts: &o.cuts, part, upright, own: w / h, new_look: &new_look, songs: &o.songs, reading: self.own.reads(Purpose::Music), lanes: &self.lanes };
             if let Some(ask) = o.panel.group(ui, self.group, &mut self.edit, &video) {
                 self.answer(ui.ctx(), ask);
             }
             return;
         }
         let (mut cuts, parts) = ((*o.cuts).clone(), self.edit.camera.parts.len());
-        let about = thing::About { zooms: &zooms, items: &items, written: &written, keys: &pressed, presses: o.movie.presses(), note: note::About { notes: o.movie.notes(), held: self.held.as_ref(), drawing: self.pen.is_some() }, upright, shape: o.movie.shape(None), pointer: o.movie.has_pointer(), sound: self.lanes.iter().any(|l| l.is_sound() && *l != Lane::Music) };
+        let about = thing::About { zooms: &zooms, items: &items, written: &written, keys: &pressed, presses: o.movie.presses(), note: note::About { notes: o.movie.notes(), held: self.held.as_ref(), drawing: self.pen.is_some() }, upright, shape: o.movie.shape(None), pointer: o.movie.has_pointer(), sound: [Heard::Microphone, Heard::System].into_iter().any(|t| o.movie.has_sound(t)), voice: o.movie.has_sound(Heard::Microphone), hearing: &o.hearing };
         let ask = thing::show(ui, &mut o.panel, &self.timeline.chosen, &mut self.edit, &mut cuts, &about);
         // The numbers are others now.
         if self.edit.camera.parts.len() != parts {
@@ -1065,6 +1112,7 @@ impl Editor {
             Ask::Settings(page) => self.settings_window = Some(SettingsWindow::new(page)),
             Ask::Zoom(i, new) => self.change_zoom(i, new),
             Ask::Click => play::once(click_alone(self.edit.click.sound, self.edit.click.volume)),
+            Ask::Speak(again) => self.open_speak(again, ctx),
             Ask::ChooseBehind | Ask::OpenLook | Ask::ChooseMusic => {
                 let what = match ask {
                     Ask::OpenLook => Purpose::Look,
@@ -1127,7 +1175,7 @@ impl Editor {
     fn follow_own(&mut self, ctx: &egui::Context) {
         let Some(o) = &self.open else { return };
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        if let Some(path) = dropped.filter(|_| self.cropping.is_none() && !self.export.is_open()) {
+        if let Some(path) = dropped.filter(|_| !self.is_busy() && !self.export.is_open()) {
             // Where one chooses a background, it is meant as one.
             let behind = self.timeline.chosen.is_empty() && self.group == Group::Background && self.edit.frame.is_some() && o.panel.behind.wants_picture();
             let what = Purpose::of(&path).unwrap_or(if behind { Purpose::Behind } else { Purpose::Note });
@@ -1312,8 +1360,11 @@ impl eframe::App for Editor {
             if self.export.is_working() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.message = Some(Message::note(w().still_exporting));
-            } else {
+            } else if self.may_close() {
                 self.save();
+            } else {
+                // A8. It closes as soon as the voice is saved.
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
         }
     }
@@ -1322,7 +1373,7 @@ impl eframe::App for Editor {
         let ctx = ui.ctx().clone();
         let before = self.edit.clone();
         self.fit_screen(&ctx);
-        self.follow_voice();
+        self.follow_speak(&ctx);
         self.keys(&ctx);
         self.follow_items();
         let size = ui.max_rect().size();
@@ -1341,8 +1392,8 @@ impl eframe::App for Editor {
         if !playing {
             self.part_shown = self.part();
         }
-        let still = self.cropping.is_some();
-        let lit = (self.timeline.chosen.is_empty() && !still).then_some(self.group);
+        let still = self.cropping.is_some() || self.speaks();
+        let lit = (self.timeline.chosen.is_empty() && self.cropping.is_none()).then_some(self.group);
         // The crop tool shows the plain recording, so no other setting would.
         // Its line is drawn inside, because egui would take the place for it from
         // the icons.
@@ -1352,16 +1403,13 @@ impl eframe::App for Editor {
             Some(Go::Group(g)) => {
                 self.group = g;
                 self.timeline.chosen.clear();
+                self.speak = None;
             }
             Some(Go::Keys) => self.help = true,
             Some(Go::Settings) => self.open_settings(),
             None => {}
         }
 
-        if self.edit.rows.microphone.hidden != before.rows.microphone.hidden {
-            // A1. Whoever says so knows better than `follow_voice`.
-            self.edit.sound.heard = true;
-        }
         if self.edit != before {
             self.changed = Some(Instant::now());
             ctx.request_repaint_after(SAVE);
@@ -1383,9 +1431,9 @@ impl eframe::App for Editor {
             self.look = Arc::new(look);
         }
         self.history.note(&self.edit, busy);
-        // A1, A2, U1. All changes to the sound can be heard at once.
+        // A1, U1. All changes to the sound can be heard at once.
         if let Some(o) = self.open.as_ref().filter(|o| o.transport.playing()) {
-            o.transport.hear(o.sounds(&self.edit));
+            if self.speaks() { o.transport.hear(o.sounds(&self.sounds_now())) } else { o.transport.hear(o.sounds(&self.edit)) }
         }
 
         let picture = egui::CentralPanel::default().frame(egui::Frame::new().fill(colors().ground)).show(ui, |ui| {

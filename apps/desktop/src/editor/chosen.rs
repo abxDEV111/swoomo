@@ -21,6 +21,8 @@ pub enum Thing {
     Note(usize),
     /// C10. A pressed shortcut: its number among all presses.
     Key(usize),
+    /// A8. A voice that was recorded afterwards.
+    Take(usize),
 }
 
 /// One of the kinds above, such as `Thing::Clip`.
@@ -31,7 +33,7 @@ type Say = fn(usize) -> String;
 impl Thing {
     fn number(self) -> usize {
         match self {
-            Self::Clip(i) | Self::Marker(i) | Self::Part(i) | Self::Zoom(i) | Self::Item(i) | Self::Note(i) | Self::Key(i) => i,
+            Self::Clip(i) | Self::Marker(i) | Self::Part(i) | Self::Zoom(i) | Self::Item(i) | Self::Note(i) | Self::Key(i) | Self::Take(i) => i,
         }
     }
 
@@ -45,6 +47,7 @@ impl Thing {
             Self::Item(_) => Some(Lane::Items),
             Self::Note(_) => Some(Lane::Notes),
             Self::Key(_) => Some(Lane::Keys),
+            Self::Take(_) => Some(Lane::Microphone),
         }
     }
 }
@@ -132,7 +135,7 @@ impl Chosen {
         self.0.iter().any(|t| match *t {
             Thing::Clip(i) => cuts.clips().get(i).is_some_and(|c| c.is_card() || cuts.segments() > 1),
             Thing::Part(i) => edit.camera.parts.get(i).is_some_and(|p| p.view != View::Screen),
-            Thing::Marker(_) | Thing::Zoom(_) | Thing::Item(_) | Thing::Note(_) | Thing::Key(_) => true,
+            Thing::Marker(_) | Thing::Zoom(_) | Thing::Item(_) | Thing::Note(_) | Thing::Key(_) | Thing::Take(_) => true,
         })
     }
 
@@ -164,6 +167,11 @@ impl Chosen {
                 edit.notes.remove(i);
             }
         }
+        for i in self.numbers(Thing::Take) {
+            if i < edit.takes.len() {
+                edit.takes.remove(i);
+            }
+        }
         for i in self.numbers(Thing::Part) {
             if let Some(p) = edit.camera.parts.get_mut(i) {
                 p.view = View::Screen;
@@ -179,7 +187,7 @@ impl Chosen {
         let clips = self.numbers(Thing::Clip);
         let cards = clips.iter().filter(|i| cuts.clips().get(**i).is_some_and(Clip::is_card)).count();
         let count = |kind: Kind| self.numbers(kind).len();
-        let all: [(usize, Say); 8] = [(clips.len() - cards, w().segments), (cards, w().titles), (count(Thing::Zoom), w().zooms), (count(Thing::Note), w().notes), (count(Thing::Item), w().items), (count(Thing::Key), w().shortcuts), (count(Thing::Marker), w().markers), (count(Thing::Part), w().camera_parts)];
+        let all: [(usize, Say); 9] = [(clips.len() - cards, w().segments), (cards, w().titles), (count(Thing::Zoom), w().zooms), (count(Thing::Note), w().notes), (count(Thing::Item), w().items), (count(Thing::Key), w().shortcuts), (count(Thing::Take), w().new_voices), (count(Thing::Marker), w().markers), (count(Thing::Part), w().camera_parts)];
         let all: Vec<String> = all.into_iter().filter(|(n, _)| *n > 0).map(|(n, say)| say(n)).collect();
         crate::words::numbers().list(&all)
     }

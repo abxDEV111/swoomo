@@ -11,7 +11,6 @@
 //!   of          where the recording is; its time says when it was last used
 //!   0-12.mkv    pictures of piece 12 of the first section
 //!   system.wave how loud a sound is (`Wave`)
-//!   voice-0.wav the microphone without its noise (`Spoken`)
 //! ```
 
 use crate::Movie;

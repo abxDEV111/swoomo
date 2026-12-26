@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["apps/desktop", "crates/project", "crates/audio", "crates/media", "crates/capture", "crates/camera", "crates/recorder", "crates/export", "crates/render", "crates/motion", "crates/cursors", "crates/notes", "crates/voice", "crates/control", "crates/cli", "crates/input-helper", "crates/keys", "spikes/common", "spikes/test-target", "spikes/x11-capture", "spikes/virtual-input", "spikes/portal-capture", "spikes/input-reader", "spikes/native-ui", "spikes/recording-check", "spikes/sync-check", "spikes/test-portal"]
+members = ["apps/desktop", "crates/project", "crates/audio", "crates/media", "crates/capture", "crates/camera", "crates/recorder", "crates/export", "crates/render", "crates/motion", "crates/cursors", "crates/notes", "crates/control", "crates/cli", "crates/input-helper", "crates/keys", "spikes/common", "spikes/test-target", "spikes/x11-capture", "spikes/virtual-input", "spikes/portal-capture", "spikes/input-reader", "spikes/native-ui", "spikes/recording-check", "spikes/sync-check", "spikes/test-portal"]
 
 [workspace.package]
 # U7. The version of the whole app. scripts/version.py changes it, together with
 # CHANGELOG.md. Only the four programs take it: with it in every crate, each new
 # version would build everything again.
-version = "0.21.0"
+version = "0.22.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false

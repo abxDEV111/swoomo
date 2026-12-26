@@ -10,6 +10,24 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.22.0 (26 December 2026)
+
+### New
+
+- Speak afterwards: record your voice in the editor while the video plays, from the white line on or for one part only. The button is under Sound.
+- The new voice takes the place of the old one there, and stays with its picture when you cut the video. The old one is kept: delete the new one, and it is back.
+- You can speak a part again as often as you like, use less of it by pulling its ends, and give it a volume of its own.
+- Recordings without a microphone can get a voice this way, and videos of other programs too.
+- The voice of the recording can be switched off as a whole under Sound, so that only new ones are heard.
+
+### Changed
+
+- The microphone always sounds as it was recorded. Swoomo no longer mutes it by itself when nobody speaks.
+
+### Removed
+
+- Clean, Podcast and Loud, and the removal of noise. The microphone now has only its volume. Older videos sound as they were recorded, too, so check their volume before you export them again.
+
 ## 0.21.0 (26 December 2026)
 
 ### New

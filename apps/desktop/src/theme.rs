@@ -505,6 +505,22 @@ pub fn labelled_wide(ui: &mut Ui, i: Icon, text: &str) -> Response {
     r
 }
 
+/// One of few large actions, as wide as there is room.
+pub fn wide(ui: &mut Ui, i: Option<Icon>, text: &str, ink: Color32, ground: Color32) -> Response {
+    let (wide, sign) = (ui.available_width(), if i.is_some() { 22.0 } else { 0.0 });
+    let g = ui.painter().layout(text.into(), strong(12.5), ink, wide - 24.0 - sign);
+    let (rect, r) = ui.allocate_exact_size(vec2(wide, (if i.is_some() { 38f32 } else { 32.0 }).max(g.size().y + 14.0)), Sense::click());
+    ui.painter().rect_filled(rect, 9.0, if r.hovered() { mix(ground, colors().text, 0.12) } else { ground });
+    let left = rect.center().x - (g.size().x + sign) / 2.0;
+    if let Some(i) = i {
+        icon(ui.painter(), i, pos2(left + 7.0, rect.center().y), 16.0, ink);
+    }
+    ui.painter().galley(pos2(left + sign, rect.center().y - g.size().y / 2.0), g, ink);
+    named(&r, text, None);
+    focus_ring(ui, &r, 9);
+    r
+}
+
 /// A button that opens a list, with what is chosen in it now. Names that people
 /// have typed can be too long for it.
 pub fn opener(ui: &mut Ui, text: &str, name: &str) -> Response {
@@ -952,6 +968,9 @@ pub fn advice(p: &Painter, picture: Rect, text: &str) {
 
 /// Beside a picture that does not fill its place.
 pub const BESIDE_PICTURE: Color32 = Color32::from_rgb(8, 9, 10);
+
+/// What records, and the button that ends it.
+pub const STOP: Color32 = rgb(0xe5484d);
 
 /// Behind white letters on any picture.
 pub const ON_PICTURE: Color32 = Color32::from_rgba_unmultiplied_const(14, 14, 20, 200);

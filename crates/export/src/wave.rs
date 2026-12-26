@@ -2,12 +2,11 @@
 
 use crate::Movie;
 use crate::sound::Source;
-use crate::voice::Spoken;
 use anyhow::Context;
 use std::fs;
 use std::path::Path;
 use swoomo_audio::WavReader;
-use swoomo_project::{Track, Voice};
+use swoomo_project::Track;
 
 /// One value for this much time.
 const STEP: i64 = 5_000_000;
@@ -30,7 +29,7 @@ impl Wave {
         if let Some(v) = saved.as_ref().and_then(|f| fs::read(f).ok()).filter(|v| v.len() == Self::count(movie)) {
             return Ok(Some(Self::new(v)));
         }
-        let Some(all) = Self::read(movie, track, None, go_on)? else { return Ok(None) };
+        let Some(all) = Self::read(movie, track, go_on)? else { return Ok(None) };
         if let Some(f) = saved {
             // It is quick to make again, so trouble here does not matter.
             let part = f.with_extension(format!("{}.part", std::process::id()));
@@ -39,11 +38,6 @@ impl Wave {
             }
         }
         Ok(Some(Self::new(all)))
-    }
-
-    /// A2. The microphone as this mode makes it. The mode must be ready.
-    pub fn of_voice(movie: &Movie, spoken: &Spoken, voice: Voice, go_on: impl Fn() -> bool) -> anyhow::Result<Option<Self>> {
-        Ok(Self::read(movie, Track::Microphone, Some((spoken, voice)), go_on)?.map(Self::new))
     }
 
     /// A3. A file of music as it is, in its own time. And how long it takes from one
@@ -66,15 +60,31 @@ impl Wave {
         Ok(Some((Self::new(all), round)))
     }
 
+    /// A8. A voice that was recorded afterwards, in the time of its file.
+    pub fn of_take(movie: &Movie, file: &str, go_on: impl Fn() -> bool) -> anyhow::Result<Option<Self>> {
+        let path = movie.project.voice().join(file);
+        let count = (WavReader::open(&path)?.length() / STEP + 1) as usize;
+        let mut source = Source::open(&path, &[])?;
+        let mut all = vec![0; count];
+        for (n, v) in all.iter_mut().enumerate() {
+            if n % 1000 == 0 && !go_on() {
+                return Ok(None);
+            }
+            let t = |n: usize| (n as i64 * STEP) as f64 / 1e9;
+            *v = source.loudest(t(n), t(n + 1))?;
+        }
+        Ok(Some(Self::new(all)))
+    }
+
     fn count(movie: &Movie) -> usize {
         (movie.length() / STEP + 1) as usize
     }
 
-    fn read(movie: &Movie, track: Track, voice: Option<(&Spoken, Voice)>, go_on: impl Fn() -> bool) -> anyhow::Result<Option<Vec<u8>>> {
+    fn read(movie: &Movie, track: Track, go_on: impl Fn() -> bool) -> anyhow::Result<Option<Vec<u8>>> {
         let count = Self::count(movie);
         let mut all = vec![0; count];
         for i in 0..movie.spans.len() {
-            let Some(mut source) = Source::of(movie, i, track, voice)? else { continue };
+            let Some(mut source) = Source::of(movie, i, track)? else { continue };
             let span = &movie.spans[i];
             let first = (span.start / STEP) as usize;
             let last = ((span.start + span.length) / STEP) as usize;

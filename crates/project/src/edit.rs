@@ -1,7 +1,7 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, ClickSound, Clip, Item, KeyLook, Music, Note, Pressed, Project, Rows, Sound, Title, Wall, ZoomPart, write_atomic};
+use crate::{CameraLook, ClickSound, Clip, Item, KeyLook, Music, Note, Pressed, Project, Rows, Sound, Take, Title, Wall, ZoomPart, write_atomic};
 use crate::sound::volume;
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,9 @@ use swoomo_motion::{Smoothing, Style};
 /// 15: `keys`, `pressed` and `rows.keys`. Version 14 is the same without them.
 /// 16: `music`, `rows.music`, `click.sound` and `click.volume`. Version 15 is the
 /// same without them.
-pub const EDIT_SCHEMA: u32 = 16;
+/// 17: `takes` and `sound.recorded`. Version 16 is the same without them. Until then
+/// `sound` also said how to clean a voice. Now it always sounds as it was recorded.
+pub const EDIT_SCHEMA: u32 = 17;
 
 const EDIT: &str = "project.json";
 
@@ -89,10 +91,12 @@ pub struct Edit {
     pub pressed: Pressed,
     /// U1. What is hidden or locked on the timeline.
     pub rows: Rows,
-    /// A1, A2.
+    /// A1.
     pub sound: Sound,
     /// A3.
     pub music: Option<Music>,
+    /// A8. Voices that were recorded afterwards.
+    pub takes: Vec<Take>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -184,6 +188,7 @@ impl Default for Edit {
             rows: Rows::default(),
             sound: Sound::default(),
             music: None,
+            takes: vec![],
         }
     }
 }
@@ -238,7 +243,7 @@ impl Edit {
             click: ClickEffect { kind: Effect::None, ..ClickEffect::default() },
             click_dip: false,
             camera: CameraLook::hidden(),
-            sound: Sound::plain(),
+            sound: Sound::default(),
             ..Self::default()
         }
     }
@@ -273,6 +278,7 @@ impl Edit {
         self.rows.video.hidden = false;
         self.sound.repair();
         self.music = self.music.take().and_then(Music::repaired);
+        self.takes.retain_mut(Take::repair);
         if let Some(z) = &mut self.zooms {
             z.retain_mut(ZoomPart::repair);
             z.sort_by_key(|z| z.start);
@@ -311,10 +317,6 @@ pub(crate) fn read(mut all: serde_json::Value) -> anyhow::Result<Edit> {
             z.insert("auto".into(), auto.into());
         }
     }
-    // Nothing may sound different all of a sudden.
-    if version < 12 {
-        all["sound"] = serde_json::to_value(Sound::plain())?;
-    }
     // Where nobody chose a shape, nobody chose what it does either.
     if version < 13 {
         let shaped = all.get("shape").is_some_and(|s| !s.is_null());
@@ -347,7 +349,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BoxShape, Form, Kind, Motion, NoteKind, Row, Title, View, Voice};
+    use crate::{BoxShape, Form, Kind, Motion, NoteKind, Row, Title, View};
 
     #[test]
     fn settings_come_back_and_bad_ones_are_repaired() {
@@ -422,6 +424,14 @@ mod tests {
             write(&format!(r#"{{"schema_version": 16, "music": {{"file": "{bad}"}}}}"#));
             assert_eq!(p.load_edit().unwrap().music, None, "{bad}");
         }
+        // A8. A voice that was spoken afterwards belongs to this video alone.
+        assert_eq!((e.takes, e.sound.recorded), (vec![], true));
+        write(r#"{"schema_version": 17, "sound": {"recorded": false}, "takes": [{"file": "../1.wav", "from": 0, "to": 900000000, "pieces": [{"start": 0, "end": 900000000, "from": 0, "to": 900000000}]},
+            {"file": "1.wav", "volume": 9, "from": 0, "to": 900000000, "pieces": [{"start": 0, "end": 900000000, "from": 0, "to": 900000000}]}]}"#);
+        let e = p.load_edit().unwrap();
+        assert_eq!((e.takes.len(), &*e.takes[0].file, e.takes[0].volume, e.sound.recorded, e.look().takes), (1, "1.wav", 2.0, false, vec![]));
+        p.save_edit(&e).unwrap();
+        assert_eq!(p.load_edit().unwrap(), e);
         // Z5. A glass may stand at the very edge, because its place is its middle.
         write(r#"{"schema_version": 14, "items": [{"end": 9, "kind": "magnify", "x": 1.0, "y": -3, "level": 99, "size": 0, "line": 1e99, "shadow": -1, "follow": true}]}"#);
         let i = p.load_edit().unwrap().items[0];
@@ -461,14 +471,13 @@ mod tests {
         }
         write(r#"{"schema_version": 11, "shape": [9, 16]}"#);
         assert!(p.load_edit().unwrap().fill);
-        // A1, A2. Before that, everything sounded as it was recorded, and so it
-        // stays.
+        // A1. Before that, nothing had a volume.
         write(r#"{"schema_version": 11, "clips": [{"start": 0, "end": 1000000000}]}"#);
         let e = p.load_edit().unwrap();
-        assert_eq!((e.sound, e.clips[0].volume, e.sound.voice, e.sound.heard), (Sound::plain(), 1.0, Voice::Off, true));
+        assert_eq!((e.sound, e.clips[0].volume), (Sound::default(), 1.0));
         write(r#"{"schema_version": 12, "sound": {"microphone": 99, "system": -1, "voice": "loud"}, "clips": [{"start": 0, "end": 1000000000, "volume": -3}]}"#);
         let e = p.load_edit().unwrap();
-        assert_eq!(e.sound, Sound { microphone: 2.0, system: 0.0, voice: Voice::Loud, heard: false });
+        assert_eq!(e.sound, Sound { microphone: 2.0, system: 0.0, recorded: true });
         assert_eq!(crate::Cuts::new(&e.clips, 5_000_000_000).clips()[0].volume, 0.0);
         write(r#"{"schema_version": 99, "frame": 7}"#);
         assert!(format!("{:#}", p.load_edit().unwrap_err()).contains("newer version"));

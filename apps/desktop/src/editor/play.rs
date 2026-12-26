@@ -34,6 +34,18 @@ impl Clock {
     }
 }
 
+/// A8. Tells somebody else which moment of the video is heard when.
+#[derive(Clone)]
+pub struct Watch(Arc<Mutex<Clock>>);
+
+impl Watch {
+    /// The moment of the video at this moment. None while it does not play.
+    pub fn at(&self, t: i64) -> Option<i64> {
+        let c = lock(&self.0);
+        c.since.filter(|_| c.playing).map(|s| c.at + t - s)
+    }
+}
+
 enum Order {
     Play(u64, i64, Arc<Cuts>, Sounds),
     /// Other sounds, from where it is now.
@@ -62,6 +74,16 @@ impl Transport {
         lock(&self.clock).now()
     }
 
+    pub fn watch(&self) -> Watch {
+        Watch(self.clock.clone())
+    }
+
+    /// A8. When this moment of the video is heard. None while it does not play.
+    pub fn when(&self, t: i64) -> Option<i64> {
+        let c = lock(&self.clock);
+        c.since.filter(|_| c.playing).map(|s| s + t - c.at)
+    }
+
     pub fn playing(&self) -> bool {
         lock(&self.clock).playing
     }
@@ -74,7 +96,7 @@ impl Transport {
         let _ = self.send.send(Order::Play(c.number, from, cuts.clone(), sounds));
     }
 
-    /// A1, A2. The same video sounds like this from now on. The cuts must still be
+    /// A1. The same video sounds like this from now on. The cuts must still be
     /// the same.
     pub fn hear(&self, sounds: Sounds) {
         let mut now = lock(&self.sounds);
@@ -242,7 +264,11 @@ mod tests {
         follow(&c, 3, t - 900_000_000);
         assert_eq!(lock(&c).since, Some(t - 900_000_000));
         assert!(lock(&c).now() >= 5_900_000_000);
-        lock(&c).playing = false;
-        assert_eq!(lock(&c).now(), 5_000_000_000);
+        let watch = Watch(Arc::new(c));
+        assert_eq!(watch.at(t - 900_000_000), Some(5_000_000_000));
+        let c = &watch.0;
+        lock(c).playing = false;
+        assert_eq!(lock(c).now(), 5_000_000_000);
+        assert_eq!(watch.at(t), None);
     }
 }

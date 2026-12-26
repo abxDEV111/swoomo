@@ -1,14 +1,12 @@
 use crate::disk::{LateFile, Later};
 use crate::{Msg, Status, Warning, lock};
-use anyhow::ensure;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use swoomo_audio::{Audio, ClockReading, Input, RATE, Stream, WavReader, WavWriter};
-use swoomo_capture::now_ns;
+use swoomo_audio::{Audio, ClockReading, Fake, Input, Live, RATE, WavWriter, fake_voice};
 use swoomo_project::Track;
 
 #[derive(Debug, Clone)]
@@ -31,11 +29,6 @@ pub struct Recorded {
     pub channels: u8,
     live: Live,
     shared: Arc<Mutex<Shared>>,
-}
-
-enum Live {
-    Real(Stream),
-    Fake(Fake),
 }
 
 #[derive(Default)]
@@ -111,9 +104,8 @@ impl Recorded {
                 (Live::Real(stream), channels)
             }
             Sound::Fake { fast_ppm } => {
-                let voice = std::env::var_os("SWOOMO_FAKE_VOICE").filter(|v| track == Track::Microphone && !v.is_empty());
-                let voice = voice.map(|v| read(v.as_ref())).transpose()?;
-                (Live::Fake(Fake::start(*fast_ppm, voice, move |b| lock(&s).take(b, 1))?), 1)
+                let voice = fake_voice().filter(|_| track == Track::Microphone);
+                (Live::Fake(Fake::start(*fast_ppm, voice.as_ref().map(|v| v.as_ref()), move |b| lock(&s).take(b, 1))?), 1)
             }
         };
         Ok(Self { track, channels, live, shared })
@@ -164,20 +156,6 @@ impl Recorded {
     pub fn in_file(&self, sample: u64) -> Option<i64> {
         lock(&self.shared).files.last().map(|p| sample as i64 - p.from as i64)
     }
-
-    fn level(&self) -> f32 {
-        match &self.live {
-            Live::Real(s) => s.level(),
-            Live::Fake(_) => 0.5,
-        }
-    }
-
-    fn clock(&self) -> anyhow::Result<Option<ClockReading>> {
-        match &self.live {
-            Live::Real(s) => s.clock(),
-            Live::Fake(f) => Ok(Some(f.clock())),
-        }
-    }
 }
 
 /// Reads levels and clocks until the recording stops.
@@ -189,12 +167,12 @@ pub fn watch(tracks: &[Arc<Recorded>], out: &Sender<Msg>, status: &Mutex<Status>
         for (t, (last, quiet)) in tracks.iter().zip(&mut seen) {
             // Often at first, so even a very short recording has readings.
             if (round < 30 || round.is_multiple_of(10))
-                && let Ok(Some(c)) = t.clock()
+                && let Ok(Some(c)) = t.live.clock()
             {
                 lock(&t.shared).clock = Some(c);
                 let _ = out.send(Msg::Clock(t.track, c));
             }
-            let level = t.level();
+            let level = t.live.level();
             {
                 let mut s = lock(status);
                 *(if t.track == Track::Microphone { &mut s.microphone } else { &mut s.system }) = Some(level);
@@ -209,56 +187,6 @@ pub fn watch(tracks: &[Arc<Recorded>], out: &Sender<Msg>, status: &Mutex<Status>
         }
         round += 1;
         std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-struct Fake {
-    start: i64,
-    rate: f64,
-    stop: Arc<AtomicBool>,
-}
-
-/// All of a file with one channel.
-fn read(path: &Path) -> anyhow::Result<Vec<i16>> {
-    let mut file = WavReader::open(path)?;
-    ensure!(file.channels == 1 && file.samples > 0, "a made-up voice needs one channel");
-    let mut all = vec![0; file.samples as usize];
-    let n = file.read(&mut all)?;
-    all.truncate(n);
-    Ok(all)
-}
-
-impl Fake {
-    fn start(fast_ppm: i64, voice: Option<Vec<i16>>, mut write: impl FnMut(&[i16]) + Send + 'static) -> anyhow::Result<Self> {
-        let (start, rate) = (now_ns(), f64::from(RATE) * (1.0 + fast_ppm as f64 / 1e6));
-        let stop = Arc::new(AtomicBool::new(false));
-        let s = stop.clone();
-        std::thread::Builder::new().name("fake sound".into()).spawn(move || {
-            let mut sent = 0u64;
-            while !s.load(Relaxed) {
-                let due = ((now_ns() - start) as f64 / 1e9 * rate) as u64;
-                let block: Vec<i16> = match &voice {
-                    Some(v) => (sent..due).map(|n| v[n as usize % v.len()]).collect(),
-                    // Every sample tells its own number, so tests see gaps.
-                    None => (sent..due).map(|n| (n % 30_000) as i16).collect(),
-                };
-                sent = due;
-                write(&block);
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        })?;
-        Ok(Self { start, rate, stop })
-    }
-
-    fn clock(&self) -> ClockReading {
-        let t = now_ns();
-        ClockReading { t, sample: ((t - self.start) as f64 / 1e9 * self.rate) as u64 }
-    }
-}
-
-impl Drop for Fake {
-    fn drop(&mut self) {
-        self.stop.store(true, Relaxed);
     }
 }
 

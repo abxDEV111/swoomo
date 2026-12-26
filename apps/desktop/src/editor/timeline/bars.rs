@@ -5,14 +5,16 @@ use super::super::chosen::Thing;
 use super::super::item;
 use super::super::note;
 use super::super::music::Tune;
-use super::{Act, BAR, GAP, Lane, Now, Song, Timeline, Track, clock, grips, id, spans, times};
+use super::super::mic;
+use super::super::speak;
+use super::{Act, BAR, GAP, Lane, Now, Plan, Song, Timeline, Track, clock, grips, id, spans, times};
 use crate::icons::{Icon, icon};
-use crate::theme::{colors, medium, mix, named, pulled_along, taken};
+use crate::theme::{STOP, colors, medium, mix, named, pulled_along, taken};
 use crate::words::editor as w;
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::ops::Range;
 use swoomo_export::Shortcut;
-use swoomo_project::{CameraLook, Item, View, ZoomPart};
+use swoomo_project::{CameraLook, Item, Take, View, ZoomPart};
 
 const CORNERS: f32 = 7.0;
 /// From one line of a wave to the next.
@@ -98,7 +100,9 @@ pub fn sound(ui: &Ui, lane: Lane, row: Rect, n: &Now) {
         // A1. As loud as in the video. Faster than this, nothing can be understood,
         // so it is left out.
         let loud = volume * clip.volume;
-        let silent = off || clip.speed > 4.0 || loud == 0.0;
+        // A8. Whether the recorded voice is heard at all.
+        let old = lane == Lane::Sound || n.g.sound.recorded;
+        let silent = off || clip.speed > 4.0 || loud == 0.0 || !old;
         p.rect_filled(r, CORNERS, mix(c.panel, lane.color(), if silent { 0.05 } else { 0.13 }));
         let color = if silent { c.track } else { mix(c.panel, lane.color(), 0.75) };
         if let Some(w) = wave.filter(|_| r.width() > 8.0) {
@@ -160,7 +164,144 @@ fn wave(ui: &Ui, b: Rect, n: &Now, song: &Song, off: bool) {
     }
 }
 
+/// The lines of a wave in the part `b` of the row. `loud` says how loud it is from one
+/// moment of the video to another. The lines stay at their places while `b` grows.
+fn lines(ui: &Ui, b: Rect, first: f32, n: &Now, color: Color32, loud: impl Fn(i64, i64) -> f32) {
+    let seen = b.intersect(ui.clip_rect());
+    let number = |x: f32| ((x - first) / EACH).ceil().max(0.0) as u32;
+    let mut all = Mesh::default();
+    for i in number(seen.left())..number(seen.right() - 2.0) {
+        let x = first + i as f32 * EACH;
+        let high = height(loud(n.s.t(x), n.s.t(x + EACH)).min(1.0)) * (b.height() - 6.0);
+        all.add_colored_rect(Rect::from_center_size(pos2(x + 1.0, b.center().y), vec2(2.0, high.max(2.0))), color);
+    }
+    ui.painter().add(all);
+}
+
 impl Timeline {
+    /// A8. Voices that were recorded afterwards. They lie over the recorded one, and
+    /// their ends can be pulled as far as there was spoken.
+    pub(super) fn takes(&mut self, ui: &Ui, row: Rect, n: &Now) -> Option<Act> {
+        let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
+        let locked = g.locked(Lane::Microphone);
+        let (mut act, mut busy) = (None, false);
+        for (k, (i, place, _)) in g.spoken.shown.iter().enumerate() {
+            let b = Rect::from_x_y_ranges(s.x(place.start) + 0.5..=s.x(place.end) - 0.5, row.y_range());
+            if !b.intersects(ui.clip_rect()) {
+                continue;
+            }
+            let chosen = self.chosen.has(Thing::Take(*i));
+            let mut lit = chosen;
+            let r = ui.interact(b, id(("take", i)), if locked { Sense::hover() } else { Sense::click() });
+            named(&r, &(w().take_say)(k + 1, &clock(place.start)), Some(chosen));
+            lit |= !locked && (r.hovered() || r.has_focus());
+            if r.clicked() && self.choose(ui, g, Thing::Take(*i)) {
+                act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
+            }
+            let width = 9.0f32.min(b.width() / 4.0);
+            for start in [true, false].into_iter().filter(|_| !locked) {
+                let x = if start { b.left() + width / 2.0 } else { b.right() - width / 2.0 };
+                let grip = Rect::from_center_size(pos2(x, b.center().y), vec2(width, b.height()));
+                if !grip.intersects(ui.clip_rect()) {
+                    continue;
+                }
+                let r = ui.interact(grip, id(("take end", i, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                let name = if start { w().take_start } else { w().take_end }(k + 1);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
+                lit |= r.hovered() || r.dragged() || r.has_focus();
+                if taken(&r) {
+                    self.held_item = Some((Lane::Microphone, place.clone()));
+                }
+                busy |= r.dragged();
+                if let (Some(at), Some((_, was)), Some(room)) = (pulled_along(&r, s.x(if start { place.start } else { place.end })), &self.held_item, g.said.rooms.get(*i)) {
+                    let t = s.t(at);
+                    let t = n.near(t, [g.now, room.start, room.end].into_iter()).unwrap_or(t);
+                    let least = Take::LEAST.max(speak::LEAST).min(was.end - was.start);
+                    let to = if start { t.min(was.end - least).max(room.start)..was.end } else { was.start..t.max(was.start + least).min(room.end) };
+                    self.chosen.set(Thing::Take(*i));
+                    act = Some(Act::Take(*i, to));
+                }
+            }
+            let off = g.rows.microphone.hidden;
+            let volume = g.takes[*i].volume * g.sound.microphone;
+            let silent = off || volume == 0.0;
+            let k = if silent { 0.35 } else { 1.0 };
+            p.rect(b, CORNERS, mix(c.row, mix(c.panel, c.microphone, 0.34), k), Stroke::new(1.0, mix(c.row, mix(c.panel, c.microphone, 0.8), k)), StrokeKind::Inside);
+            let color = if silent { c.track } else { mix(c.microphone, c.ink, 0.45) };
+            let wave = g.said.waves.get(*i).and_then(|w| w.as_deref());
+            lines(ui, b.shrink2(vec2(5.0, 0.0)), b.left() + 5.0, n, color, |from, to| {
+                let piece = g.said.pieces.iter().find(|v| v.take == *i && v.place.start < to && v.place.end > from);
+                piece.zip(wave).map_or(0.0, |(v, w)| w.loudest(v.at(from.max(v.place.start)), v.at(to.min(v.place.end))) * volume)
+            });
+            if chosen {
+                p.rect_stroke(b, CORNERS, Stroke::new(2.0, c.ink), StrokeKind::Inside);
+            }
+            if lit {
+                grips(p, b, 14.0, c.ink);
+            }
+        }
+        if !busy && g.said.plan.is_none() && self.held_item.as_ref().is_some_and(|h| h.0 == Lane::Microphone) {
+            self.held_item = None;
+        }
+        act
+    }
+
+    /// A8. Where a new voice is to come, and how it grows.
+    pub(super) fn plan(&mut self, ui: &Ui, row: Rect, n: &Now, plan: &Plan) -> Option<Act> {
+        let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
+        let b = Rect::from_x_y_ranges(s.x(plan.place.start) + 0.5..=s.x(plan.place.end) - 0.5, row.y_range());
+        if let Some(grown) = &plan.grown {
+            p.rect(b, CORNERS, c.row, Stroke::new(1.5, STOP), StrokeKind::Inside);
+            let done = b.with_max_x(s.x(grown.to).clamp(b.left(), b.right()));
+            p.rect_filled(done, CORNERS, mix(c.panel, STOP, 0.42));
+            p.rect_stroke(b, CORNERS, Stroke::new(1.5, STOP), StrokeKind::Inside);
+            lines(ui, done.shrink2(vec2(5.0, 0.0)), b.left() + 5.0, n, mix(STOP, c.ink, 0.45), |from, to| {
+                let Some(first) = grown.first else { return 0.0 };
+                let at = |t: i64| ((t - first).max(0) / mic::STEP) as usize;
+                let all = grown.wave.get(at(from)..(at(to) + 1).min(grown.wave.len()).max(at(from))).unwrap_or_default();
+                f32::from(all.iter().copied().max().unwrap_or(0)) / 255.0
+            });
+            return None;
+        }
+        let (mut act, mut busy, mut lit) = (None, false, false);
+        let width = 9.0f32.min(b.width() / 4.0);
+        for start in [true, false].into_iter().filter(|_| plan.pulls) {
+            let x = if start { b.left() + width / 2.0 } else { b.right() - width / 2.0 };
+            let grip = Rect::from_center_size(pos2(x, b.center().y), vec2(width, b.height()));
+            if !grip.intersects(ui.clip_rect()) {
+                continue;
+            }
+            let r = ui.interact(grip, id(("plan end", start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, if start { w().plan_start } else { w().plan_end }));
+            lit |= r.hovered() || r.dragged() || r.has_focus();
+            if taken(&r) {
+                self.held_item = Some((Lane::Microphone, plan.place.clone()));
+            }
+            busy |= r.dragged();
+            if let (Some(at), Some((_, was))) = (pulled_along(&r, s.x(if start { plan.place.start } else { plan.place.end })), &self.held_item) {
+                let whole = g.cuts.length();
+                let t = s.t(at).clamp(0, whole);
+                // The white line goes along, so it is nothing to snap to.
+                let t = n.near(t, [whole].into_iter()).unwrap_or(t);
+                let least = speak::LEAST.min(was.end - was.start);
+                let to = if start { t.clamp(0, was.end - least)..was.end } else { was.start..t.clamp(was.start + least, whole) };
+                let at = if start { to.start } else { to.end };
+                act = Some(Act::Plan(to, at));
+            }
+        }
+        if !busy && plan.pulls {
+            self.held_item = None;
+        }
+        // The old wave shows through a little.
+        p.rect_filled(b, CORNERS, mix(c.panel, c.microphone, 0.2).gamma_multiply(0.88));
+        p.rect_stroke(b, CORNERS, Stroke::new(if plan.pulls { 2.0 } else { 1.0 }, if plan.pulls { c.ink } else { c.microphone }), StrokeKind::Inside);
+        if plan.pulls {
+            grips(p, b, if lit { 16.0 } else { 14.0 }, c.ink);
+        }
+        label(p, b.intersect(ui.clip_rect()), 14.0, w().speak_here, (c.text, mix(c.microphone, c.ink, 0.2)), |at, c| icon(p, Icon::Microphone, at, 15.0, c), 15.0);
+        act
+    }
+
     /// A3. The music. Its ends can be pulled, and a click on it is one on any
     /// sound.
     pub(super) fn song(&mut self, ui: &Ui, row: Rect, n: &Now, song: &Song) -> Option<Act> {

@@ -477,7 +477,7 @@ fn e1_joins_are_silent_and_secrets_stay_out() {
         let edit = Edit { clips, ..Edit::plain() };
         let cuts = movie.cuts(&edit);
         let mut all = vec![0; (cuts.length() * i64::from(RATE) / s) as usize * 2 + 4000];
-        let n = Mixer::open(&movie, &cuts, &Sounds::new(&movie, &edit, &cuts, None, None), 0).unwrap().unwrap().read(&mut all).unwrap();
+        let n = Mixer::open(&movie, &cuts, &Sounds::new(&movie, &edit, &cuts, None), 0).unwrap().unwrap().read(&mut all).unwrap();
         assert!((n as i64 / 2 - cuts.length() * i64::from(RATE) / s).abs() <= 1);
         all[..n].iter().step_by(2).map(|v| i32::from(*v)).collect::<Vec<i32>>()
     };
@@ -1040,7 +1040,7 @@ fn u1_hidden_rows_are_missing_in_the_video() {
     assert!(movie.has_sound(Track::Microphone) && movie.has_sound(Track::System));
     let hear = |rows: Rows| {
         let (edit, cuts) = (Edit { rows, ..all.clone() }, movie.cuts(&all));
-        Mixer::open(&movie, &cuts, &Sounds::new(&movie, &edit, &cuts, None, None), 0).unwrap().map(|mut m| { let mut v = vec![0; RATE as usize * 6]; m.read(&mut v).unwrap(); v })
+        Mixer::open(&movie, &cuts, &Sounds::new(&movie, &edit, &cuts, None), 0).unwrap().map(|mut m| { let mut v = vec![0; RATE as usize * 6]; m.read(&mut v).unwrap(); v })
     };
     let (both, one, other) = (hear(Rows::default()).unwrap(), hear(Rows { system: hidden, ..Rows::default() }).unwrap(), hear(Rows { microphone: hidden, ..Rows::default() }).unwrap());
     assert!(one != both && other[RATE as usize..].iter().all(|v| (*v - 5000).abs() < 3));

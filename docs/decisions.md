@@ -665,6 +665,8 @@ Sizes (L3), backgrounds (L1, without Unsplash), looks with a name (L13) and the 
 
 Volumes (A1), a clean voice (A2) and GIFs (X2). The bar also says now when the computer’s sound would be missing (R7).
 
+**No longer so since 0.22.0:** the owner had everything taken out that changes the microphone (26 December 2026). What stands here about noise, modes and muting by itself is only the history of it.
+
 **Decision (24 December 2026): RNNoise 0.2 takes out the noise.** The plan named two others, `nnnoiseless` 0.5 and `deep_filter` 0.2. Six voices from LibriVox (CC0) were read over four noises. “ESTOI” says how well one understands the words, 1 is perfect. “DNSMOS” guesses how people would rate the sound, from 1 to 5.
 
 | | As recorded | nnnoiseless 0.5.2 | RNNoise 0.2 | DeepFilterNet 3 |
@@ -934,6 +936,36 @@ Checks of 0.21.0 (26 December 2026), all on invisible desktops:
 
 - **Found with the tests, and corrected:** files with one channel were 3 dB too quiet, and choosing a second click sound right after the first one played nothing.
 - Not tried: real music on real speakers. Nobody has listened to the three click sounds yet.
+
+## Phase 4, step 5 of 5: speak afterwards
+
+A new voice while the editor plays the video (A8). The owner approved four pictures of it first. In the same version, everything went that changes the sound of the microphone.
+
+**Decision (owner, 26 December 2026): the microphone sounds as it was recorded.** No cleaning and no noise removal, only volumes. With that, RNNoise, the crate `voice` and the choice of Clean, Podcast, Loud and Off are gone, and nothing is muted by itself any more.
+
+- **It takes 149,342 lines of C and Rust out of the repository,** nearly all of it the numbers of RNNoise's network.
+- **Swoomo still finds out when somebody speaks, only for the music.** `crates/export/src/voice.rs` compares the loudness with the quiet moments around it, and changes no sound. It listens only if there is music that gets quieter.
+- **Older projects open as before.** Their old settings for the voice are ignored. Who had used Clean now hears the recording as it was, which is often quieter. A microphone that Swoomo had once muted by itself stays muted, because nobody can tell that apart from a wish.
+
+About the new voice:
+
+- **It belongs to its picture, and not to a time in the finished video.** So cuts, speeds and title cards that come later do not move it.
+- **The old voice is only silent under it, and never changed.** Undo and delete bring it back.
+- **The clock of the microphone is followed while it records,** about ten times a second. Otherwise a long voice would slowly drift away from the picture.
+- **The other sounds are silent while somebody speaks,** as the microphone would hear them without headphones. A switch turns them on.
+
+Checks of 0.22.0 (26 December 2026), all on invisible desktops and with a made-up microphone:
+
+- `scripts/check.sh x11`: 393 tests, licences and the X11 tests pass. The lints found one line, which is repaired; the 115 tests of its crate passed again after that.
+- `scripts/voice-sync.sh`: the same beeps were recorded and then spoken again. In the finished video, the new voice comes 0 to 1 ms after the old one on the simple desktop, and 0 ms on GNOME's (limit 40). Against the picture that is −4 to 8 ms on the simple one. On GNOME's it is 22 to 52 ms for both voices alike: that comes from the recording in a desktop inside another one, which differs from run to run.
+- Music of 3000 falls to 835 under the old voice and to 840 under the new one, and is back at 3000 between them.
+- `scripts/test-editor.sh`: 1286 checks in 46 parts, with two new parts for speaking. `scripts/test-bar.sh`: 272 checks. `scripts/test-projects.sh`: 148 checks.
+- `scripts/test-languages.py`: the editor with 97 to 101 states in five sizes and colours, the bar with 26 in three, the projects with 11 in two, in six languages.
+- `scripts/editor-sync.sh x11`: the editor adds −12.8 to 15.1 ms, with title cards −19.5 to 13.0, with a film −20.0 to 18.8 (limit 40).
+- `scripts/package.sh`: .deb 21 MB, AppImage 29 MB, source 74 MB (before: 23, 31 and 75). `scripts/old-systems.sh`: both packages pass on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10. A recorded voice has −29.9 LUFS there and a later one −30.1, exactly like the same seconds of the file they come from.
+
+- **Found with the tests, and corrected in them:** the test spoke for only one second, and with other work beside it a single click took 1.3 to 1.5 s. It speaks for three seconds now. The language test expected a project file that Swoomo used to write when it muted a silent microphone by itself. The test of the old systems counted the left and the right channel together, and so got 3 LUFS too much.
+- Not tried: a real microphone, and a voice longer than a few seconds in the real window.
 
 ## Phase 0 checks
 

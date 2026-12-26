@@ -22,7 +22,6 @@ swoomo-motion = { path = "../motion" }
 swoomo-notes = { path = "../notes" }
 swoomo-project = { path = "../project" }
 swoomo-render = { path = "../render" }
-swoomo-voice = { path = "../voice" }
 
 [dev-dependencies]
 gif = "0.13"

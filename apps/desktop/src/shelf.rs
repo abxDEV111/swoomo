@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use swoomo_control::config_folder;
 use swoomo_export::{pack, unpack};
-use swoomo_project::{Color, Edit, Look, Sound, Wall, write_atomic};
+use swoomo_project::{Color, Edit, Look, Wall, write_atomic};
 
 /// L1. A background that someone likes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,10 +139,9 @@ impl Shelf {
     /// program made it.
     pub fn keep_last(&self, edit: &Edit, pictures: &Path, import: bool) -> anyhow::Result<()> {
         let mut look = unpack(pack("", edit, pictures), &self.pictures())?;
-        // These depend on the camera and on the voice, and not on the video. One of
-        // another program knows neither, so they stay as they were.
-        let before = if import { self.last().unwrap_or_default() } else { edit.clone() };
-        (look.camera.delay, look.sound.voice) = (before.camera.delay, before.sound.voice);
+        // This depends on the camera, and not on the video. One of another program has
+        // none, so it stays as it was.
+        look.camera.delay = if import { self.last().unwrap_or_default() } else { edit.clone() }.camera.delay;
         std::fs::create_dir_all(&self.0)?;
         write_atomic(&self.0.join("last-look.json"), &serde_json::to_vec_pretty(&look)?)?;
         self.clear();
@@ -150,14 +149,7 @@ impl Shelf {
     }
 
     fn last(&self) -> Option<Edit> {
-        let look = serde_json::from_slice::<serde_json::Value>(&std::fs::read(self.0.join("last-look.json")).ok()?).ok()?;
-        // A2. Before that, nobody could say how a voice should sound.
-        let knows_voice = look.get("sound").is_some();
-        let mut edit = Edit::from_value(look).ok()?;
-        if !knows_voice {
-            edit.sound = Sound::default();
-        }
-        Some(edit)
+        Edit::from_value(serde_json::from_slice(&std::fs::read(self.0.join("last-look.json")).ok()?).ok()?).ok()
     }
 
     /// R20. Gives a new recording the look that the settings say.
@@ -172,7 +164,7 @@ impl Shelf {
     /// R20. Gives a new recording the look of the last video, if there is one.
     pub fn wear_last(&self, edit: &mut Edit, pictures: &Path) -> anyhow::Result<()> {
         if let Some(last) = self.last() {
-            (edit.camera.delay, edit.sound.voice) = (last.camera.delay, last.sound.voice);
+            edit.camera.delay = last.camera.delay;
             edit.wear(&unpack(pack("", &last, &self.pictures()), pictures)?);
         }
         Ok(())
@@ -231,7 +223,7 @@ fn copied(w: &Wall, from: &Path, to: &Path) -> anyhow::Result<Wall> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swoomo_project::{Frame, Voice};
+    use swoomo_project::{Frame, Sound};
 
     /// One pixel.
     fn png(color: u8) -> Vec<u8> {
@@ -315,17 +307,18 @@ mod tests {
             shelf.dress(&look, &mut e, &b).unwrap();
             assert_eq!((e.cursor_size, e.shape, e.auto_zoom), (size, shape, false), "{look:?}");
         }
-        // A2. So does a voice sound like in the last video, but not how loud it is
-        // there, and never because of a look with a name.
-        shelf.keep_last(&Edit { sound: Sound { microphone: 0.5, voice: Voice::Podcast, ..Sound::plain() }, ..Edit::default() }, &b, false).unwrap();
-        // R17. The voice in a video of another program says nothing about it.
-        shelf.keep_last(&Edit { sound: Sound { voice: Voice::Loud, ..Sound::plain() }, ..Edit::default() }, &b, true).unwrap();
-        for (look, voice) in [(NewLook::Last, Voice::Podcast), (NewLook::Named("Mine".into()), Voice::Clean), (NewLook::Usual, Voice::Clean)] {
+        // A1. How loud something was there says nothing about a new recording.
+        let mut last = Edit { sound: Sound { microphone: 0.5, ..Sound::default() }, ..Edit::default() };
+        last.camera.delay = 30;
+        shelf.keep_last(&last, &b, false).unwrap();
+        // R17. A video of another program says nothing about the camera.
+        shelf.keep_last(&Edit { cursor_size: 3.0, ..Edit::default() }, &b, true).unwrap();
+        for (look, delay) in [(NewLook::Last, 30), (NewLook::Named("Mine".into()), 0), (NewLook::Usual, 0)] {
             let mut e = Edit::default();
             shelf.dress(&look, &mut e, &b).unwrap();
-            assert_eq!(e.sound, Sound { voice, ..Sound::default() }, "{look:?}");
+            assert_eq!((e.sound, e.camera.delay), (Sound::default(), delay), "{look:?}");
         }
-        // One from before that says nothing about it.
+        // One of an older version.
         std::fs::write(shelf.0.join("last-look.json"), r#"{"schema_version": 11, "cursor_size": 3}"#).unwrap();
         let mut e = Edit::default();
         shelf.wear_last(&mut e, &b).unwrap();

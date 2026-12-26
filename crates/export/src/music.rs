@@ -5,8 +5,9 @@
 //! (`music/1.wav`), so that the preview and the export only have to read samples.
 
 use crate::small::{FREE, free};
-use crate::sound::talking;
-use crate::{Movie, Spoken, ffmpeg};
+use crate::takes::{is_covered, speeches, takes_there};
+use crate::voice::Talks;
+use crate::{Movie, ffmpeg};
 use anyhow::{Context, bail, ensure};
 use std::fs;
 use std::io::Read;
@@ -16,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 use swoomo_audio::{RATE, WavReader};
-use swoomo_project::{Cuts, Edit, Music};
+use swoomo_project::{Cuts, Edit, Music, voiced};
 
 /// No video needs more, and an hour already takes 700 MB.
 const MOST: u32 = 3600;
@@ -169,14 +170,24 @@ impl Quieter {
 
     /// Nobody hears a voice in a title card, in a silent segment, or in one that is
     /// too fast.
-    pub fn new(movie: &Movie, cuts: &Cuts, spoken: &Spoken) -> Self {
-        let said = talking(movie, spoken);
+    pub fn new(movie: &Movie, edit: &Edit, cuts: &Cuts, talks: &Talks) -> Self {
+        let takes = takes_there(movie, edit);
+        let covers = speeches(movie, &takes, cuts).1;
+        let said = talks.recorded.as_ref().filter(|_| edit.sound.recorded);
         let mut talk = vec![false; (cuts.length() / STEP + 1) as usize];
         for (i, c) in cuts.clips().iter().enumerate().filter(|c| crate::sound::is_heard(c.1) && c.1.volume > 0.0) {
             let place = cuts.place(i);
             for v in talk.iter_mut().enumerate().skip((place.start / STEP) as usize).take(((place.end - place.start) / STEP) as usize) {
                 let t = c.start + ((v.0 as i64 * STEP + STEP / 2 - place.start) as f64 * f64::from(c.speed)) as i64;
-                *v.1 |= said.get((t.max(0) / STEP) as usize).copied().unwrap_or(false);
+                *v.1 |= said.is_some_and(|s| s.at(t)) && !is_covered(&covers, t);
+            }
+        }
+        // A8. These are heard everywhere.
+        for v in voiced(&takes, cuts).iter().filter(|v| takes[v.take].volume > 0.0) {
+            let Some(said) = talks.takes.get(&takes[v.take].file) else { continue };
+            for n in (v.place.start / STEP)..=(v.place.end / STEP) {
+                let t = (n * STEP + STEP / 2).clamp(v.place.start, v.place.end - 1);
+                talk[n as usize] |= said.at(v.at(t));
             }
         }
         Self::under(&talk)

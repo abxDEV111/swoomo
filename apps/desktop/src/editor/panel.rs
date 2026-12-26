@@ -3,7 +3,6 @@
 
 use super::behind::Behind;
 use super::camera;
-use super::hearing::Hearing;
 use super::looks::Looks;
 use super::music::Songs;
 use super::press;
@@ -75,6 +74,8 @@ pub enum Ask {
     ChooseMusic,
     /// C9. Let this one be heard once.
     Click,
+    /// A8. Open the page to speak while the video plays: this take again, or a new one.
+    Speak(Option<usize>),
     /// L13. Open a look from a file, save one as a file, or delete one.
     OpenLook,
     SendLook(String),
@@ -96,8 +97,6 @@ pub struct Video<'a> {
     /// Width by height of the recording.
     pub own: f32,
     pub new_look: &'a NewLook,
-    /// A2. What has become of the microphone.
-    pub hearing: &'a Hearing,
     /// A3. What is known about the music, and whether a new file is being read.
     pub songs: &'a Songs,
     pub reading: bool,

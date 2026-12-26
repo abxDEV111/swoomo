@@ -22,7 +22,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
 use swoomo_export::{Course, Press, Shortcut, Wave};
-use swoomo_project::{CameraPart, Cuts, Item, Marker, Note, Row, Rows, Sound, ZoomPart};
+use swoomo_project::{CameraPart, Cuts, Item, Marker, Note, Row, Rows, Sound, Take, Voiced, ZoomPart};
 
 const RULER: f32 = 26.0;
 /// A row with bars, or one line of it.
@@ -208,6 +208,10 @@ pub enum Act {
     Key(usize, Range<i64>),
     /// A3. The music plays from when to when.
     Music(Range<i64>),
+    /// A8. This voice is heard from when to when.
+    Take(usize, Range<i64>),
+    /// A8. A new voice is to come there, and the end that was pulled is at this moment.
+    Plan(Range<i64>, i64),
     /// U1. The eye or the lock of a row was clicked.
     Row(Lane, Row),
     /// Z1. All automatic zooms away, or back.
@@ -225,6 +229,35 @@ pub struct Song {
     pub course: Course,
     pub volume: f32,
     pub tune: Tune,
+}
+
+/// A8. Voices that were recorded afterwards.
+pub struct Said {
+    /// Where they are heard, one after the other.
+    pub pieces: Vec<Voiced>,
+    /// How far the ends of each one can be pulled, and its wave.
+    pub rooms: Vec<Range<i64>>,
+    pub waves: Vec<Option<Arc<Wave>>>,
+    /// The recording has a voice of its own.
+    pub recorded: bool,
+    pub plan: Option<Plan>,
+}
+
+/// A8. Where a new voice is to come.
+pub struct Plan {
+    pub place: Range<i64>,
+    /// Its ends can be pulled.
+    pub pulls: bool,
+    /// While someone speaks.
+    pub grown: Option<Grown>,
+}
+
+/// A8. How much of it is there: up to which moment, how loud each 10 ms are, and at
+/// which moment the first ones were.
+pub struct Grown {
+    pub to: i64,
+    pub first: Option<i64>,
+    pub wave: Vec<u8>,
 }
 
 pub struct Given<'a> {
@@ -258,6 +291,10 @@ pub struct Given<'a> {
     /// A1. How loud both are.
     pub sound: Sound,
     pub song: Option<Song>,
+    /// A8. Where the voices are that were recorded afterwards, what they are, and more.
+    pub spoken: &'a Items,
+    pub takes: &'a [Take],
+    pub said: &'a Said,
     /// Heads without names, and lower rows.
     pub small: bool,
     /// Only the white line can be moved.
@@ -271,7 +308,7 @@ impl Given<'_> {
 
     /// Everything in the row of `like`, see `in_row`.
     fn row(&self, like: Thing) -> Vec<(Thing, Range<i64>)> {
-        in_row(like, self.cuts, self.zooms, [self.written, self.items], self.keys, self.markers, self.parts())
+        in_row(like, self.cuts, self.zooms, [self.written, self.items, self.spoken], self.keys, self.markers, self.parts())
     }
 
     fn parts(&self) -> &[CameraPart] {
@@ -306,7 +343,7 @@ fn spans(parts: &[CameraPart], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
 
 /// E17. Everything in the row of `like` that shows, in order, and from when to
 /// when. `parts` is empty without a camera.
-pub fn in_row(like: Thing, cuts: &Cuts, zooms: &Zooms, [notes, items]: [&Items; 2], keys: &[Shortcut], markers: &[Marker], parts: &[CameraPart]) -> Vec<(Thing, Range<i64>)> {
+pub fn in_row(like: Thing, cuts: &Cuts, zooms: &Zooms, [notes, items, spoken]: [&Items; 3], keys: &[Shortcut], markers: &[Marker], parts: &[CameraPart]) -> Vec<(Thing, Range<i64>)> {
     let all = |of: &Items, thing: fn(usize) -> Thing| {
         let mut all: Vec<_> = of.shown.iter().map(|(i, r, _)| (thing(*i), r.clone())).collect();
         all.sort_by_key(|i| i.1.start);
@@ -319,6 +356,7 @@ pub fn in_row(like: Thing, cuts: &Cuts, zooms: &Zooms, [notes, items]: [&Items; 
         Thing::Zoom(_) => zooms.shown.iter().map(|(i, r)| (Thing::Zoom(*i), r.clone())).collect(),
         Thing::Item(_) => all(items, Thing::Item),
         Thing::Note(_) => all(notes, Thing::Note),
+        Thing::Take(_) => all(spoken, Thing::Take),
         // They come in order.
         Thing::Key(_) => keys.iter().filter(|k| !k.hidden).map(|k| (Thing::Key(k.number), k.place.clone())).collect(),
     }
@@ -585,10 +623,13 @@ impl Timeline {
         for (lane, r) in placed.iter().filter(|l| l.0 != Lane::Video) {
             let ground = Rect::from_x_y_ranges(r.left() + 2.0..=line.right() + 4.0, r.y_range());
             body.painter().rect_filled(ground, 7.0, colors().row);
-            if lane.is_sound() && *lane != Lane::Music {
+            // A8. Without a microphone, only what was spoken afterwards is there.
+            if lane.is_sound() && *lane != Lane::Music && (*lane != Lane::Microphone || g.said.recorded) {
                 bars::sound(body, *lane, *r, &n);
             }
         }
+        // R17. A video of another program has a row of its own for its sound.
+        let voice = row(if g.lanes.contains(&Lane::Own) { Lane::Own } else { Lane::Microphone });
         // The rest is pulled over what is behind it, so it gets the mouse first.
         let mut band = None;
         let keys = keys_held(ui.ctx());
@@ -605,7 +646,7 @@ impl Timeline {
             let box_ = Rect::from_two_pos(pos2(n.s.x(b.t), rows.top() - self.down + b.y), at);
             self.chosen = b.before.clone();
             let flags = Rect::from_x_y_ranges(field.x_range(), all.top()..=rows.top());
-            for (row, like) in [(flags, Thing::Marker(0)), (row(Lane::Video), Thing::Clip(0)), (row(Lane::Zoom), Thing::Zoom(0)), (row(Lane::Notes), Thing::Note(0)), (row(Lane::Items), Thing::Item(0)), (row(Lane::Keys), Thing::Key(0)), (row(Lane::Camera), Thing::Part(0))] {
+            for (row, like) in [(flags, Thing::Marker(0)), (row(Lane::Video), Thing::Clip(0)), (row(Lane::Zoom), Thing::Zoom(0)), (row(Lane::Notes), Thing::Note(0)), (row(Lane::Items), Thing::Item(0)), (row(Lane::Keys), Thing::Key(0)), (row(Lane::Camera), Thing::Part(0)), (voice, Thing::Take(0))] {
                 let locked = like.lane().is_some_and(|l| g.locked(l));
                 // A flag stands to the right of its moment.
                 let wide = if row == flags { ruler::FLAG } else { 0.0 };
@@ -652,6 +693,13 @@ impl Timeline {
             let place = g.cuts.place(i);
             let below = Rect::from_x_y_ranges(n.s.x(place.start)..=n.s.x(place.end), row(Lane::Video).bottom() + GAP..=end - GAP);
             body.painter().rect_filled(below, 0.0, colors().panel.gamma_multiply(0.72));
+        }
+        // A8. But what someone says goes on there too.
+        if voice.is_positive() {
+            act = self.takes(body, voice, &n).or(act);
+            if let Some(plan) = &g.said.plan {
+                act = self.plan(body, voice, &n, plan).or(act);
+            }
         }
 
         let mut front = within(ui, field.with_max_y(rows.bottom()));

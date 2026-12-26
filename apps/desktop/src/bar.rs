@@ -371,7 +371,7 @@ impl<'a> Row<'a> {
 }
 
 /// How far the bars rise, up to 1. Quiet speech fills about half.
-fn part(level: f32) -> f32 {
+pub fn part(level: f32) -> f32 {
     ((20.0 * level.max(1e-6).log10() + 54.0) / 54.0).clamp(0.0, 1.0)
 }
 

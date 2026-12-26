@@ -52,7 +52,6 @@ screen and pointer     microphone, sound, camera     click helper (Wayland only)
 | `crates/notes` | Finished pictures of texts, shapes and pressed keys |
 | `crates/render` | Draws one picture, on the graphics card or on the processor |
 | `crates/media` | Matroska, JPEG, OpenH264, and FFmpeg with x264 |
-| `crates/voice` | Takes noise out of a voice, and makes it equally loud |
 | `crates/export` | Works out what stands where at each moment. Export, preview, sound, small copy, import |
 | `crates/cli` | The command `swoomo` |
 
@@ -70,6 +69,7 @@ My recording.swoomo/
   cursors/shapes.json   what they mean, such as "text"
   pictures/             own pictures that the video shows
   music/                own music, as plain sound
+  voice/                voices that were spoken afterwards, as plain sound
 ```
 
 - **A section** ends with a pause, a new size of the window, a change of the encoder, or shortly before a file reaches 4 GB. `recording.json` lists them all.
@@ -78,7 +78,7 @@ My recording.swoomo/
 - **Matroska and WAV** can still be read when a program dies while writing them.
 - **The name of the folder is the name of the project (U8),** and nothing else knows it. So renaming moves the folder, and the system's own call for that never replaces another one. A window that works with a project holds a lock on its folder (`flock`). As long as anybody holds it, nobody else can rename or delete it.
 - **Deleted projects go to the trash of the desktop,** as [freedesktop.org](https://specifications.freedesktop.org/trash-spec/latest/) describes it, on the same disk. `crates/export/src/manage.rs` does all of this, and draws the small pictures of the projects.
-- **Small copies** for fast editing, sound waves, cleaned voices and the pictures of the projects are in `~/.cache/swoomo`, 2 GB at most. Everything there can be deleted; Swoomo makes it again.
+- **Small copies** for fast editing, sound waves and the pictures of the projects are in `~/.cache/swoomo`, 2 GB at most. Everything there can be deleted; Swoomo makes it again.
 
 ## Time
 
@@ -154,9 +154,8 @@ Zooms move 1 to 7. The camera and the last texts stay where they are. While the 
 `Mixer` in `crates/export/src/sound.rs` is the only place that mixes, for the preview and for the video.
 
 - Microphone and computer sound are separate WAV files, at 48,000 samples a second.
-- **The noise** is taken out once by RNNoise, and the result is kept. What the modes do after that is quick, and happens while it plays.
-- Clean and Podcast reach −16 LUFS, and Loud −14. A limiter keeps two loud sounds below full scale.
-- If nobody speaks, the microphone is muted once, with a message.
+- **The microphone sounds as it was recorded.** Swoomo takes out no noise and changes nothing but the volume (owner, 26 December 2026).
+- A limiter keeps two loud sounds together below full scale.
 - Slower and faster segments keep their pitch. Above 4× they are silent.
 
 **Music (A3)** goes into the project as plain sound, one hour at most and about 11.5 MB a minute. FFmpeg reads the file once, when it is added. The rules and their numbers are in `crates/export/src/music.rs`:
@@ -170,10 +169,21 @@ Zooms move 1 to 7. The camera and the last texts stay where they are. While the 
 | It stays down in pauses shorter than this | 0.6 s |
 | It comes back softly | 1 s |
 
-- Whether somebody speaks comes from the microphone's own sound, where the noise is already taken out, whatever the voice mode is.
+- Somebody speaks where the microphone is 8 dB louder than the quiet moments around it. So a fan is no voice, and neither is a click. `crates/export/src/voice.rs` finds that out; it only listens.
 - It plays at its own speed in slower and faster segments, and also under title cards.
 - Its row on the timeline appears with it. Without pulled ends, it always reaches from the start of the video to its end.
 - When the editor opens a project, it deletes music that the video no longer uses.
+
+**Speaking afterwards (A8)** records a new voice while the editor plays the video. The top of `crates/project/src/take.rs` explains how it is saved, and `apps/desktop/src/editor/mic.rs` records it.
+
+- **The new voice takes the place of the old one,** and only there. The old one is never changed: without the new one it is back. The computer's sound and the music stay.
+- **It belongs to its picture.** The file goes on evenly with the video as it was cut at that moment, and pieces say which moment of the recording each part belongs to. So it stays right when something is cut out or made faster later. A voice over a title card belongs to the card.
+- **The microphone has a clock of its own.** About ten times a second the recorder notes which sample is heard at which moment of the video, and `save_take` lays the voice under the picture with these readings.
+- It listens as soon as the page is open, and records already while it counts down. So the first sound is never missing, and the pop of a microphone that wakes up is not in it.
+- The other sounds are silent while somebody speaks, because the microphone would hear them. With headphones, one can switch them on.
+- It sounds as it was recorded, too. The volume of a segment does not change the new voice; it has its own.
+- In a video of another program, whose sound is one track, the whole track is silent under a new voice.
+- When the editor opens a project, it deletes voices that the video no longer uses. Undo needs them until then.
 
 **Sounds of clicks (C9)** are not recorded: `crates/export/src/clicks.rs` makes them of a few waves. They belong to the look of a video, and music does not. Parts faster than 4× have none.
 
@@ -237,7 +247,7 @@ Which desktops were tested is in [`decisions.md`](decisions.md#cursor-source-by-
 - **On Wayland, reading the keyboard needs `sudo swoomo allow-keys`.** It copies `swoomo-keys` to `/usr/local/lib/swoomo`, where only the administrator can change it, and gives it the group that may read keyboards. The user does not get into that group. Other programs can start the helper too, and then learn shortcuts, but never a letter. `sudo swoomo allow-keys --undo` takes it back, and so does removing the `.deb`.
 - The click helper is a program of its own without network, and runs only while recording. It prints the time and the button, and nothing else.
 - The rule for it (`packaging/70-swoomo-clicks.rules`) opens mice and touchpads to the user who is logged in. The `.deb` brings it switched off. Never tell people to join the group `input`: that opens every device to every program.
-- Nothing is sent anywhere. Taking out noise happens on the computer too.
+- Nothing is sent anywhere.
 - For passwords there is the mask Cover, which leaves nothing. Blurred or coarse letters can sometimes be guessed.
 
 ## Old systems
@@ -326,8 +336,8 @@ Code, tests and commits name features by these IDs. Some numbers are missing: th
 | ID | Feature | What it does |
 | --- | --- | --- |
 | A1 | Volume | For each sound and each segment, also while it plays |
-| A2 | Voice | Clean, Podcast, Loud or Off |
 | A3 | Music | Only your own. It repeats, fades out, and gets quieter while somebody speaks |
+| A8 | Speak afterwards | A new voice while the video plays, from the white line or for one part. The old one stays under it |
 | X1 | MP4 | 720p, 1080p, 4K or original; 24, 30 or 60 pictures a second; a guess of size and time |
 | X2 | GIF | 480p, 720p or 1080p; two qualities; how often it plays |
 

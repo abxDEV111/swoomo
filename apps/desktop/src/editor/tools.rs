@@ -42,7 +42,7 @@ pub(super) fn marker_beside(markers: &[Marker], cuts: &Cuts, now: i64, playing: 
 
 impl Editor {
     /// U1. Whether this row is locked. Then it also says so.
-    fn locked(&mut self, lane: Lane) -> bool {
+    pub(super) fn locked(&mut self, lane: Lane) -> bool {
         let locked = lane.of(&self.edit.rows).locked;
         if locked {
             self.message = Some(Message::note((w().is_locked)(lane.name())));
@@ -54,6 +54,9 @@ impl Editor {
     pub(super) fn set_row(&mut self, lane: Lane, row: Row) {
         *lane.of_mut(&mut self.edit.rows) = row;
         if row.locked {
+            // R17. A8. In a video of another program, new voices are in the row of its own
+            // sound.
+            let lane = if lane == Lane::Own { Lane::Microphone } else { lane };
             self.timeline.chosen.retain(|t| t.lane() != Some(lane));
         }
     }
@@ -178,7 +181,7 @@ impl Editor {
         }
         let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
         let parts = if o.movie.has_camera() { &self.edit.camera.parts[..] } else { &[] };
-        let row = in_row(like, &o.cuts, &zooms, [&self.written(), &self.items()], &self.pressed(), &self.edit.markers, parts);
+        let row = in_row(like, &o.cuts, &zooms, [&self.written(), &self.items(), &o.spoken(&self.edit)], &self.pressed(), &self.edit.markers, parts);
         self.timeline.chosen.clear();
         self.timeline.chosen.add(row.into_iter().map(|r| r.0));
     }
@@ -412,7 +415,7 @@ impl Editor {
 
     /// Undo and redo.
     pub(super) fn step(&mut self, back: bool) {
-        let kinds = [Thing::Clip(0), Thing::Marker(0), Thing::Zoom(0), Thing::Part(0), Thing::Item(0), Thing::Note(0), Thing::Key(0)];
+        let kinds = [Thing::Clip(0), Thing::Marker(0), Thing::Zoom(0), Thing::Part(0), Thing::Item(0), Thing::Note(0), Thing::Key(0), Thing::Take(0)];
         let before = kinds.map(|k| self.many(k));
         if if back { self.history.undo(&mut self.edit) } else { self.history.redo(&mut self.edit) } {
             if let Some(cuts) = self.open.as_ref().map(|o| o.movie.cuts(&self.edit)) {
@@ -434,6 +437,7 @@ impl Editor {
             Thing::Part(_) => self.edit.camera.parts.len(),
             Thing::Item(_) => self.edit.items.len(),
             Thing::Note(_) => self.edit.notes.len(),
+            Thing::Take(_) => self.edit.takes.len(),
             // Always the same ones, and hidden ones stay.
             Thing::Key(_) => 0,
         }
@@ -445,7 +449,8 @@ impl Editor {
         let c = &o.cuts;
         let all = (0..c.clips().len()).map(|i| c.place(i).end).chain([0]).chain(self.edit.markers.iter().filter_map(|m| c.video(m.t)));
         let parts = self.edit.camera.parts.iter().filter(|_| o.movie.has_camera()).filter_map(|v| c.video(v.start));
-        let all = all.chain(parts).chain(zooms.shown.iter().map(|z| z.1.start)).chain(items.shown.iter().chain(&written.shown).map(|i| i.1.start)).chain(keys.iter().filter(|k| !k.hidden).map(|k| k.place.start));
+        let spoken = o.spoken(&self.edit);
+        let all = all.chain(parts).chain(zooms.shown.iter().map(|z| z.1.start)).chain(items.shown.iter().chain(&written.shown).chain(&spoken.shown).map(|i| i.1.start)).chain(keys.iter().filter(|k| !k.hidden).map(|k| k.place.start));
         if let Some(t) = beside(all, o.transport.now(), o.transport.playing(), back) {
             self.jump(t);
         }
@@ -521,7 +526,7 @@ impl Editor {
             self.jump(0);
         }
         if pressed(Key::End)
-            && let Some(o) = &self.open
+            && let Some(o) = self.open.as_ref().filter(|_| !self.speaks())
         {
             o.transport.stop(length);
         }
@@ -537,8 +542,11 @@ impl Editor {
             self.timeline.set_closeness(0.0, length, now);
         }
         // The rest changes the recording, and nobody could see how while the
-        // crop tool is open.
-        if self.cropping.is_some() {
+        // crop tool is open. A8. Nor can that be while someone speaks.
+        if self.speak.is_some() && pressed(Key::Escape) {
+            if self.speaks() { self.throw_voice() } else { self.speak = None }
+        }
+        if self.is_busy() {
             return;
         }
         // The longer one first: Ctrl+Z also matches while Shift is held.

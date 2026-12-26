@@ -101,7 +101,7 @@ impl Edit {
     /// recording, such as cuts and texts.
     pub fn wear(&mut self, look: &Self) {
         // Every field by name, so that a new one cannot be forgotten.
-        let Self { schema_version: _, auto_zoom: _, zooms: _, style, cursor, cursor_style, cursor_size, frame, steady, hide_idle, cursor_blur, click, click_dip, crop: _, shape, shape_for, fill, clips: _, markers: _, camera, items: _, notes: _, keys, pressed: _, rows: _, sound: _, music: _ } = look;
+        let Self { schema_version: _, auto_zoom: _, zooms: _, style, cursor, cursor_style, cursor_size, frame, steady, hide_idle, cursor_blur, click, click_dip, crop: _, shape, shape_for, fill, clips: _, markers: _, camera, items: _, notes: _, keys, pressed: _, rows: _, sound: _, music: _, takes: _ } = look;
         (self.style, self.cursor, self.cursor_style, self.cursor_size) = (*style, *cursor, *cursor_style, *cursor_size);
         (self.frame, self.steady, self.hide_idle, self.cursor_blur) = (frame.clone(), *steady, *hide_idle, *cursor_blur);
         (self.click, self.click_dip, self.shape, self.fill) = (*click, *click_dip, *shape, *fill);
@@ -177,7 +177,7 @@ mod tests {
             markers: vec![Marker { t: 7, name: "a".into() }],
             items: vec![Item::default()],
             notes: vec![Note::default()],
-            sound: Sound { system: 0.5, ..Sound::plain() },
+            sound: Sound { system: 0.5, ..Sound::default() },
             camera: CameraLook { parts: vec![part(0, View::Small), part(9, View::Full)], mirror: false, delay: 20 },
             ..Edit::default()
         };

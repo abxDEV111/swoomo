@@ -438,6 +438,10 @@ pub fn say_missing(movie: &crate::Movie, edit: &Edit) {
     if let Some(m) = edit.music.as_ref().filter(|m| !edit.rows.music.hidden && !movie.project.music().join(&m.file).is_file()) {
         eprintln!("the music \"{}\" is missing in the project", m.name);
     }
+    let there = crate::takes_there(movie, edit).len();
+    if there < edit.takes.len() && !edit.rows.microphone.hidden {
+        eprintln!("{} of the voices that were recorded afterwards are missing in the project", edit.takes.len() - there);
+    }
 }
 
 #[cfg(test)]

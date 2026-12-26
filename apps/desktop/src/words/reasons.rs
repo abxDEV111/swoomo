@@ -117,8 +117,6 @@ mod tests {
         "the JPEG threads stopped",
         "the picture size changed",
         "the recording ended early",
-        "the voice is not ready",
-        "the voice threads stopped",
         "the {} stopped sending sound",
         "this cursor is too large",
         "this frame rate is not possible",

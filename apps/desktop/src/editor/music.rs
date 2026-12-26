@@ -11,8 +11,8 @@ use crate::words::editor as w;
 use eframe::egui::{self, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
-use swoomo_export::{AddedMusic, Movie, Quieter, Spoken, Wave};
-use swoomo_project::{Cuts, Edit, Music};
+use swoomo_export::{AddedMusic, Movie, Quieter, Talk, Talks, Wave};
+use swoomo_project::{Cuts, Edit, Music, Take};
 
 /// What is known about a file.
 #[derive(Clone, Default)]
@@ -27,7 +27,21 @@ pub enum Tune {
 }
 
 /// What `Quieter` came from.
-type From = (Arc<Cuts>, Arc<Spoken>);
+struct From {
+    cuts: Arc<Cuts>,
+    talks: Talks,
+    /// A8. Whether the recorded voice is heard, and which other ones.
+    recorded: bool,
+    takes: Vec<Take>,
+}
+
+impl From {
+    fn is(&self, edit: &Edit, cuts: &Arc<Cuts>, talks: &Talks) -> bool {
+        let one = |t: &Talks| t.recorded.as_ref().map(Arc::as_ptr);
+        let all = |t: &Talks| t.takes.values().map(Arc::as_ptr).collect::<Vec<*const Talk>>();
+        Arc::ptr_eq(&self.cuts, cuts) && self.recorded == edit.sound.recorded && self.takes == edit.takes && one(&self.talks) == one(talks) && all(&self.talks) == all(talks)
+    }
+}
 
 /// What the editor finds out about the music.
 #[derive(Default)]
@@ -69,20 +83,22 @@ impl Songs {
     }
 
     /// When it gets quieter, as soon as it is known who speaks when.
-    pub fn quieter(&self, movie: &Movie, edit: &Edit, cuts: &Arc<Cuts>, spoken: Option<Arc<Spoken>>) -> Option<Arc<Quieter>> {
-        let spoken = spoken.filter(|_| Quieter::is_wanted(edit))?;
+    pub fn quieter(&self, movie: &Movie, edit: &Edit, cuts: &Arc<Cuts>, talks: &Talks) -> Option<Arc<Quieter>> {
+        if !Quieter::is_wanted(edit) || talks.recorded.is_none() && talks.takes.is_empty() {
+            return None;
+        }
         let mut kept = self.quieter.borrow_mut();
         if let Some((from, q)) = &*kept
-            && Arc::ptr_eq(&from.0, cuts)
-            && Arc::ptr_eq(&from.1, &spoken)
+            && from.is(edit, cuts, talks)
         {
             return Some(q.clone());
         }
-        let new = Quieter::new(movie, cuts, &spoken);
+        let new = Quieter::new(movie, edit, cuts, talks);
         // Most changes of the cuts change nothing here. Whoever plays it can then
         // go on with the same one.
         let q = kept.take().map(|k| k.1).filter(|q| **q == new).unwrap_or_else(|| Arc::new(new));
-        *kept = Some(((cuts.clone(), spoken), q.clone()));
+        let from = From { cuts: cuts.clone(), talks: talks.clone(), recorded: edit.sound.recorded, takes: edit.takes.clone() };
+        *kept = Some((from, q.clone()));
         Some(q)
     }
 }
