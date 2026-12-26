@@ -1,7 +1,9 @@
 //! Wayland: pictures and cursor from the ScreenCast portal, through PipeWire.
-//! Clicks come from the `swoomo-input` helper, if it may read them.
+//! Clicks come from the `swoomo-input` helper, and shortcuts from `swoomo-keys`,
+//! if they may read them.
 
 mod clicks;
+mod keys;
 
 use crate::frame::Buffers;
 use crate::{CaptureBackend, Captured, CursorImage, End, Size, now_ns};
@@ -9,6 +11,8 @@ use anyhow::{Context, anyhow, bail};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, ResponseError, Session};
 use clicks::Clicks;
+use keys::Keys;
+pub use keys::{ALLOWED, may_hear_keys};
 use std::ffi::{c_char, c_int, c_void};
 use std::os::fd::{IntoRawFd, OwnedFd};
 use std::path::PathBuf;
@@ -85,6 +89,7 @@ pub struct Portal {
     _session: Session<Screencast>,
     source: Option<(OwnedFd, u32)>,
     clicks: Option<Clicks>,
+    keys: Option<Keys>,
 }
 
 impl Portal {
@@ -98,7 +103,7 @@ impl Portal {
         }
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
         let (session, fd, node) = runtime.block_on(negotiate(choice))?;
-        Ok(Self { _runtime: runtime, _session: session, source: Some((fd, node)), clicks: Clicks::start() })
+        Ok(Self { _runtime: runtime, _session: session, source: Some((fd, node)), clicks: Clicks::start(), keys: None })
     }
 }
 
@@ -141,6 +146,7 @@ struct Out<'a> {
     out: &'a mut dyn FnMut(Captured),
     stop: &'a AtomicBool,
     clicks: Option<&'a mut Clicks>,
+    keys: Option<&'a mut Keys>,
     buffers: Option<(usize, Buffers<Vec<u8>>)>,
     size: Size,
     serial: u64,
@@ -159,6 +165,11 @@ extern "C" fn on_frame(user: *mut c_void, f: *const CapFrame) -> c_int {
     if let Some(c) = &mut o.clicks {
         for (t, button) in c.take() {
             (o.out)(Captured::Click { t, button });
+        }
+    }
+    if let Some(k) = &mut o.keys {
+        for (t, keys) in k.take() {
+            (o.out)(Captured::Keys { t, keys });
         }
     }
     o.stop.load(Relaxed).into()
@@ -248,12 +259,18 @@ impl CaptureBackend for Portal {
         self.clicks.is_some()
     }
 
+    fn hear_keys(&mut self, alone: bool) -> bool {
+        self.keys = Keys::start(alone);
+        self.keys.is_some()
+    }
+
     fn run(&mut self, out: &mut dyn FnMut(Captured), stop: &AtomicBool) -> anyhow::Result<End> {
         let (fd, node) = self.source.take().context("this source was already recorded")?;
         let mut o = Out {
             out,
             stop,
             clicks: self.clicks.as_mut(),
+            keys: self.keys.as_mut(),
             buffers: None,
             size: Size::default(),
             serial: 0,

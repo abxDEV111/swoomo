@@ -44,6 +44,7 @@ pub struct Colors {
     pub zoom: Color32,
     pub notes: Color32,
     pub items: Color32,
+    pub keys: Color32,
     pub camera: Color32,
     pub microphone: Color32,
     pub sound: Color32,
@@ -89,6 +90,7 @@ const DARK: Colors = Colors {
     zoom: rgb(0xff7a45),
     notes: rgb(0xa78bfa),
     items: rgb(0xf2c04c),
+    keys: rgb(0xf08abf),
     camera: rgb(0x5fa8f5),
     microphone: rgb(0x5ccf92),
     sound: rgb(0x4fc4c9),
@@ -120,6 +122,7 @@ const LIGHT: Colors = Colors {
     zoom: rgb(0xed5f27),
     notes: rgb(0x7c5cf0),
     items: rgb(0xc08508),
+    keys: rgb(0xcf4a90),
     camera: rgb(0x2f7fe0),
     microphone: rgb(0x1fa262),
     sound: rgb(0x1595a0),
@@ -479,6 +482,21 @@ pub fn labelled(ui: &mut Ui, i: Icon, text: &str) -> Response {
     ui.painter().rect_filled(rect, 9.0, colors().under(&r));
     icon(ui.painter(), i, rect.left_center() + vec2(20.0, 0.0), 17.0, colors().text);
     ui.painter().galley(rect.left_center() + vec2(34.0, -g.size().y / 2.0), g, colors().text);
+    named(&r, text, None);
+    focus_ring(ui, &r, 9);
+    r
+}
+
+/// The same as wide as there is room, for buttons below each other. A long name
+/// gets a second line.
+pub fn labelled_wide(ui: &mut Ui, i: Icon, text: &str) -> Response {
+    let wide = ui.available_width();
+    let g = ui.painter().layout(text.into(), medium(12.5), colors().text, wide - 46.0);
+    let (rect, r) = ui.allocate_exact_size(vec2(wide, 32f32.max(g.size().y + 14.0)), Sense::click());
+    ui.painter().rect_filled(rect, 9.0, colors().under(&r));
+    let left = rect.center().x - (g.size().x + 23.0) / 2.0;
+    icon(ui.painter(), i, pos2(left + 8.5, rect.center().y), 17.0, colors().text);
+    ui.painter().galley(pos2(left + 23.0, rect.center().y - g.size().y / 2.0), g, colors().text);
     named(&r, text, None);
     focus_ring(ui, &r, 9);
     r
@@ -1077,7 +1095,7 @@ mod tests {
             texts.push(("on accent".into(), c.on_accent, c.accent));
             texts.extend([(c.lit, "lit"), (mix(c.ground, c.accent, 0.11), "lit ground")].map(|g| (format!("on {}", g.1), c.on_lit, g.0)));
             texts.push(("text on a clip".into(), c.text, c.clip));
-            for (n, row) in [("zoom", c.zoom), ("notes", c.notes), ("items", c.items), ("camera", c.camera), ("microphone", c.microphone), ("sound", c.sound)] {
+            for (n, row) in [("zoom", c.zoom), ("notes", c.notes), ("items", c.items), ("keys", c.keys), ("camera", c.camera), ("microphone", c.microphone), ("sound", c.sound)] {
                 texts.push((format!("text on {n}"), c.text, c.bar(row).0));
                 // An icon is no text: 3 is enough for it.
                 assert!(contrast(row, c.panel) >= 3.0, "{name}: the icon of {n} has {:.2}", contrast(row, c.panel));

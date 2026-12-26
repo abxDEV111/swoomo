@@ -886,6 +886,30 @@ Commands: `GLASS=0.3 scripts/export-speed.sh 8 scroll`, and the example `preview
   - `scripts/package.sh`: .deb 23 MB, AppImage 30 MB, source 75 MB. `scripts/old-systems.sh`: both packages pass on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10.
 - Not tried: a glass on a real recording of the owner, and in a 4K video.
 
+## Phase 4, step 3 of 5: pressed keys
+
+Shortcuts such as Ctrl+S show in the video (C10). The owner approved three pictures of it first.
+
+- **One small rule decides what may be saved,** for X11 and for Wayland: a key counts only together with Ctrl, Alt or Super. Shift alone writes capital letters, and AltGr writes signs such as @, so neither counts.
+- **On Wayland a program of its own reads the keyboard,** and it forgets everything else before anything leaves it. Swoomo itself never sees a letter. Two other ways were not taken: the group `input` would open the keyboard to every program, and a rule for the logged-in user would do the same.
+- **The permission is a command that the owner of the computer types,** not a button that asks for a password. The settings show all of it, also when its path is long.
+- **Swoomo's own shortcuts are not saved,** or every video would end with Ctrl+Alt+R.
+- **The keys have English names in all languages of the app,** because a video is watched by others.
+- **The next one takes the place of the last.** Two at once would cover too much, and the same one again would flicker, so it only dips a little.
+- **They stand still while the picture zooms,** above everything else.
+
+Checks of 0.20.0 (26 December 2026), all on invisible desktops:
+
+- `scripts/check.sh x11`: licences, build and the X11 tests pass, 376 tests pass and none fail. The lints found two places that could be shorter; they pass since those are.
+- Typed text: on the invisible X11 screen, a test types "My password is Tr0ub4dor, and nobody saves it!" and presses four shortcuts. Only the shortcuts are in the project, and no part of the sentence is in any of its files.
+- `scripts/test-editor.sh`: 1154 checks in 40 parts, with a new part for the pressed keys. `scripts/test-bar.sh`: 272 checks, with the permission on Wayland and a made-up helper. `scripts/test-projects.sh`: 148 checks.
+- `scripts/test-languages.py`: the editor with 88 to 92 states in five sizes and colours, the bar with 26 in three, the projects with 11 in two, in six languages.
+- `scripts/editor-sync.sh x11`: the editor adds −23.3 to 26.7 ms, with title cards −14.4 to −6.1, with a film −10.5 to −3.0 (limit 40).
+- `scripts/package.sh`: .deb 24 MB, AppImage 32 MB, source 79 MB. `scripts/old-systems.sh`: both packages pass on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10.
+
+- **Found with the tests, and corrected:** the names of hidden shortcuts lay under the bars beside them on the timeline, and one that had no room left could not be clicked any more. The box with the command was too high, and cut the command off.
+- Not tried: the helper on Wayland with a real keyboard and the real permission, and shortcuts in a recording of the owner's screen.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

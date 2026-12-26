@@ -16,6 +16,7 @@ fn options(parent: &Path, fake: Fake) -> Options {
         microphone: Some(Sound::Fake { fast_ppm: 0 }),
         system: Some(Sound::Fake { fast_ppm: 200 }),
         camera: None,
+        keys: None,
         min_free: DEFAULT_MIN_FREE,
         max_file: DEFAULT_MAX_FILE,
     }

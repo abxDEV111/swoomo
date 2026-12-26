@@ -1,4 +1,6 @@
-//! X11: shared-memory pictures, XFixes cursor, XInput2 raw clicks.
+//! X11: shared-memory pictures, XFixes cursor, XInput2 raw clicks and keys.
+
+mod keys;
 
 use crate::{Buffers, CaptureBackend, Captured, CursorImage, End, Frame, Size, Ticker, now_ns, straight};
 use anyhow::{Context, bail, ensure};
@@ -78,6 +80,8 @@ pub struct X11 {
     conn: Arc<RustConnection>,
     root: Window,
     target: Target,
+    /// C10. Report shortcuts, and also the keys that write nothing.
+    keys: Option<bool>,
 }
 
 impl X11 {
@@ -87,7 +91,7 @@ impl X11 {
         conn.xfixes_query_version(5, 0)?.reply().context("this X server has no XFixes extension")?;
         let shm = conn.shm_query_version()?.reply().context("this X server has no shared memory")?;
         ensure!((shm.major_version, shm.minor_version) >= (1, 2), "this X server is too old: it needs MIT-SHM 1.2");
-        Ok(Self { conn: Arc::new(conn), root, target })
+        Ok(Self { conn: Arc::new(conn), root, target, keys: None })
     }
 }
 
@@ -482,10 +486,21 @@ impl CaptureBackend for X11 {
         self.conn.xinput_xi_query_version(2, 2).is_ok_and(|c| c.reply().is_ok())
     }
 
+    fn hear_keys(&mut self, alone: bool) -> bool {
+        self.keys = Some(alone);
+        self.has_clicks()
+    }
+
     fn run(&mut self, out: &mut dyn FnMut(Captured), stop: &AtomicBool) -> anyhow::Result<End> {
         let (conn, root) = (self.conn.clone(), self.root);
+        let mut keyboard = None;
         if self.has_clicks() {
-            let mask = XiMask { deviceid: Device::ALL_MASTER.into(), mask: vec![XIEventMask::RAW_BUTTON_PRESS] };
+            let mut wanted = XIEventMask::RAW_BUTTON_PRESS;
+            if let Some(alone) = self.keys {
+                keyboard = Some(keys::Keyboard::new(&conn, alone)?);
+                wanted = wanted | XIEventMask::RAW_KEY_PRESS | XIEventMask::RAW_KEY_RELEASE;
+            }
+            let mask = XiMask { deviceid: Device::ALL_MASTER.into(), mask: vec![wanted] };
             conn.xinput_xi_select_events(root, &[mask])?.check()?;
         }
         let (mut window, mut screen) = (None, None);
@@ -507,6 +522,11 @@ impl CaptureBackend for X11 {
         while !stop.load(Relaxed) {
             let mut changed = false;
             while let Some(event) = conn.poll_for_event()? {
+                if let Some(k) = &mut keyboard
+                    && let Some((time, keys)) = k.follow(&conn, root, &event)?
+                {
+                    out(Captured::Keys { t: server_ns(time, now_ns()), keys });
+                }
                 match event {
                     // Buttons 4 to 7 are scrolling.
                     Event::XinputRawButtonPress(e) if !(4..=7).contains(&e.detail) => {
@@ -519,6 +539,9 @@ impl CaptureBackend for X11 {
                     Event::ConfigureNotify(_) | Event::MapNotify(_) | Event::ReparentNotify(_) => changed = true,
                     _ => {}
                 }
+            }
+            if let Some(k) = &mut keyboard {
+                k.check(&conn)?;
             }
             if changed {
                 if let Some(w) = &mut window

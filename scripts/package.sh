@@ -34,14 +34,14 @@ sed 's/.*/void &(void) {}/' packaging/libinput.symbols >.deps/libinput/libinput.
 zig cc -target x86_64-linux-gnu.2.17 -shared -Wl,-soname,libinput.so.10 -o .deps/libinput/libinput.so .deps/libinput/libinput.c
 
 rustup target list --installed | grep -qx $target || rustup target add $target
-cargo zigbuild --release --target $target.2.17 -p swoomo-cli -p swoomo-desktop
+cargo zigbuild --release --target $target.2.17 -p swoomo-cli -p swoomo-desktop -p swoomo-keys
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-L native=$PWD/.deps/libinput" \
   cargo zigbuild --release --target $target.2.17 -p swoomo-input
 
 # What both packages contain.
 rm -rf "$out"; mkdir -p $tree/usr/{bin,lib/swoomo,share/applications,share/icons/hicolor/scalable/apps,share/swoomo,share/doc/swoomo}
 lib=$tree/usr/lib/swoomo
-install -s -m755 target/$target/release/{swoomo,swoomo-app,swoomo-input} $lib/
+install -s -m755 target/$target/release/{swoomo,swoomo-app,swoomo-input,swoomo-keys} $lib/
 install -s -m755 .deps/sw/bin/ffmpeg $lib/swoomo-ffmpeg
 ln -s ../lib/swoomo/swoomo ../lib/swoomo/swoomo-app $tree/usr/bin/
 install -m644 packaging/swoomo.desktop $tree/usr/share/applications/

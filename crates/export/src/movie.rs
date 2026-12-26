@@ -2,6 +2,7 @@
 //! moment. The preview and the export both ask here, so they match.
 
 use crate::item::Items;
+use crate::keys::{Keys, Press};
 use crate::note::{Around, Notes, Shown};
 use crate::picture::{SectionFilm, SectionVideo};
 use crate::small::{Reader, Small};
@@ -52,6 +53,9 @@ pub struct Movie {
     /// From when each cursor image was used.
     images: Vec<(i64, usize)>,
     clicks: Vec<i64>,
+    /// C10. Shortcuts were saved, even if nobody pressed one.
+    has_keys: bool,
+    presses: Vec<Press>,
     pub(crate) notes: Arc<Notes>,
     /// L1.
     walls: Arc<Walls>,
@@ -73,7 +77,7 @@ impl Movie {
         ensure!(!spans.is_empty(), "this recording is empty");
         let mut events: Vec<Event> = project.events()?.collect();
         events.sort_by_key(|e| match *e {
-            Event::Cursor { t, .. } | Event::CursorHidden { t } | Event::Click { t, .. } | Event::Clock { t, .. } => t,
+            Event::Cursor { t, .. } | Event::CursorHidden { t } | Event::Click { t, .. } | Event::Keys { t, .. } | Event::Clock { t, .. } => t,
             Event::CursorImage { .. } => i64::MIN,
         });
         let (mut films, mut aspect) = (vec![], None);
@@ -102,6 +106,8 @@ impl Movie {
             stretches: vec![],
             images: vec![],
             clicks: vec![],
+            has_keys: r.keys,
+            presses: vec![],
             notes: Arc::new(Notes::new(project.pictures())),
             walls: Arc::new(Walls::new(project.pictures())),
         };
@@ -167,7 +173,7 @@ impl Movie {
             let mut begun = false;
             loop {
                 let next = events.peek().map(|e| match **e {
-                    Event::Cursor { t, .. } | Event::CursorHidden { t } | Event::Click { t, .. } | Event::Clock { t, .. } => t,
+                    Event::Cursor { t, .. } | Event::CursorHidden { t } | Event::Click { t, .. } | Event::Keys { t, .. } | Event::Clock { t, .. } => t,
                     Event::CursorImage { .. } => i64::MIN,
                 });
                 // The section starts with the pointer where it was before.
@@ -200,6 +206,7 @@ impl Movie {
                     }
                     // Buttons 4 and up are the wheel.
                     (Some(&Event::Click { t, button: 1..=3 }), true) => self.clicks.push(video(t)),
+                    (Some(Event::Keys { t, keys }), true) if !keys.is_empty() => self.presses.push(Press { t: video(*t), keys: keys.clone() }),
                     _ => {}
                 }
             }
@@ -278,6 +285,16 @@ impl Movie {
     /// When the mouse was clicked, in recording time.
     pub fn clicks(&self) -> &[i64] {
         &self.clicks
+    }
+
+    /// C10. Whether shortcuts were saved, even if nobody pressed one.
+    pub fn has_keys(&self) -> bool {
+        self.has_keys
+    }
+
+    /// C10. The pressed shortcuts, in recording time and in order.
+    pub fn presses(&self) -> &[Press] {
+        &self.presses
     }
 
     /// The recorded pointer pictures.
@@ -653,6 +670,7 @@ pub struct Look {
     clicks: Vec<Click>,
     items: Items,
     notes: Shown,
+    keys: Keys,
     titles: Titles,
 }
 
@@ -948,6 +966,7 @@ impl Look {
             canvas,
             items: Items::new(edit, &cuts),
             notes: Shown::new(edit, &cuts, movie.notes.clone()),
+            keys: Keys::new(&movie.presses, edit, &cuts, movie.notes.clone()),
             pointers: Pointers::new(movie, edit, if edit.click_dip { pointer_clicks } else { vec![] }),
             titles: Titles::new(&all),
             cuts: all,
@@ -1087,6 +1106,9 @@ impl Look {
         let (scene, mut notes) = self.draw(run, size, |a| self.notes.scene(run, a));
         if let Some(i) = self.cuts.card_at(t) {
             notes.extend(self.titles.at(&self.cuts, i, t, &self.notes, &Around::flat(self.canvas, size)));
+        } else {
+            let scale = (size.0 as f32 / self.canvas.0).min(size.1 as f32 / self.canvas.1);
+            notes.extend(self.keys.at(run, self.canvas, size, scale));
         }
         Scene { notes, wall: self.wall.as_ref().and_then(|(w, all)| all.get(w, sized(self.canvas, size))), ..scene }
     }

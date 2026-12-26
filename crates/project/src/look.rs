@@ -101,11 +101,12 @@ impl Edit {
     /// recording, such as cuts and texts.
     pub fn wear(&mut self, look: &Self) {
         // Every field by name, so that a new one cannot be forgotten.
-        let Self { schema_version: _, auto_zoom: _, zooms: _, style, cursor, cursor_style, cursor_size, frame, steady, hide_idle, cursor_blur, click, click_dip, crop: _, shape, shape_for, fill, clips: _, markers: _, camera, items: _, notes: _, rows: _, sound: _ } = look;
+        let Self { schema_version: _, auto_zoom: _, zooms: _, style, cursor, cursor_style, cursor_size, frame, steady, hide_idle, cursor_blur, click, click_dip, crop: _, shape, shape_for, fill, clips: _, markers: _, camera, items: _, notes: _, keys, pressed: _, rows: _, sound: _ } = look;
         (self.style, self.cursor, self.cursor_style, self.cursor_size) = (*style, *cursor, *cursor_style, *cursor_size);
         (self.frame, self.steady, self.hide_idle, self.cursor_blur) = (frame.clone(), *steady, *hide_idle, *cursor_blur);
         (self.click, self.click_dip, self.shape, self.fill) = (*click, *click_dip, *shape, *fill);
         self.shape_for.clone_from(shape_for);
+        self.keys = *keys;
         self.camera.mirror = camera.mirror;
         // When the camera shows how belongs to the recording, unless nobody has
         // decided it there yet. Nobody would look for a camera that is hidden.

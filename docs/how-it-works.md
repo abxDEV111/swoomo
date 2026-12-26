@@ -39,16 +39,17 @@ screen and pointer     microphone, sound, camera     click helper (Wayland only)
 | Folder | What it does |
 | --- | --- |
 | `apps/desktop` | The recording bar, the editor, the window with all projects and the settings, with `egui` |
-| `crates/capture` | Pictures, pointer and clicks, from X11 or from the Wayland portal |
+| `crates/capture` | Pictures, pointer, clicks and shortcuts, from X11 or from the Wayland portal |
 | `crates/camera` | The webcam, straight from the kernel (V4L2), and a made-up one for tests |
 | `crates/audio` | Records and plays through the sound server |
 | `crates/input-helper` | The small program that reads clicks on Wayland |
+| `crates/keys` | Decides which keys may be saved at all, and the small program that reads them on Wayland |
 | `crates/recorder` | One clock for everything, pauses, and writing that survives a crash |
 | `crates/control` | The private sockets, and the folders of the user |
 | `crates/project` | The project folder and its files |
 | `crates/motion` | Automatic zooms, and the paths of camera and pointer |
 | `crates/cursors` | Knows the shape of a recorded pointer, and draws our own |
-| `crates/notes` | Finished pictures of texts and shapes |
+| `crates/notes` | Finished pictures of texts, shapes and pressed keys |
 | `crates/render` | Draws one picture, on the graphics card or on the processor |
 | `crates/media` | Matroska, JPEG, OpenH264, and FFmpeg with x264 |
 | `crates/voice` | Takes noise out of a voice, and makes it equally loud |
@@ -62,7 +63,7 @@ screen and pointer     microphone, sound, camera     click helper (Wayland only)
 ```text
 My recording.swoomo/
   recording.json        what was recorded and how, in sections
-  events.jsonl          pointer, clicks and clock readings, one per line
+  events.jsonl          pointer, clicks, shortcuts and clock readings, one per line
   project.json          how the video looks
   media/                one file for each track and section
   cursors/<id>.png      each picture of the pointer once
@@ -128,6 +129,7 @@ From the bottom to the top:
 7. Clicks and the pointer
 8. The camera
 9. Texts and shapes that keep their place
+10. Pressed keys
 
 Zooms move 1 to 7. The camera and the last texts stay where they are. While the camera stands beside the screen, a zoom moves only what is inside the frame of the recording.
 
@@ -196,12 +198,25 @@ Where the portal has no Metadata mode, Swoomo cannot record on Wayland, and says
 2. Wayland, if allowed: `swoomo-input`, which uses `libinput`, because only that knows when a tap on a touchpad is a click. It counts the moment when programs get the click, and not when the finger touches.
 3. Otherwise there are none, and zooms are guesses. This must always work, because many people will not allow the helper.
 
+**Where pressed shortcuts come from (C10)**, if somebody has switched them on
+
+1. X11: XInput2, without any permission. The recorder throws away at once what is no shortcut.
+2. Wayland, if allowed: `swoomo-keys`, which throws it away before anything leaves it.
+3. Otherwise none are saved, and a message says so.
+
+- One rule for both is in `crates/keys/src/lib.rs`. A key counts only together with Ctrl, Alt or Super. Shift alone does not count, and neither does AltGr or a key that writes letters on this keyboard: that is typing.
+- Keys that are pressed alone need a second switch. Those are only Esc, Enter, Tab, Delete, the arrows and F1 to F12.
+- The shortcuts that start, stop and pause Swoomo itself are not saved.
+- One shows for 1.5 s of the video at first, and the next one takes its place. The same one again only stays longer.
+
 Which desktops were tested is in [`decisions.md`](decisions.md#cursor-source-by-desktop).
 
 ## Permission and privacy
 
 - **Typed characters are never recorded.** The click helper never opens a device that is marked as a keyboard.
-- The helper is a program of its own without network, and runs only while recording. It prints the time and the button, and nothing else.
+- **Shortcuts are saved only after somebody switches that on** (C10). A test types a sentence with a password, and searches for it in all files of the project.
+- **On Wayland, reading the keyboard needs `sudo swoomo allow-keys`.** It copies `swoomo-keys` to `/usr/local/lib/swoomo`, where only the administrator can change it, and gives it the group that may read keyboards. The user does not get into that group. Other programs can start the helper too, and then learn shortcuts, but never a letter. `sudo swoomo allow-keys --undo` takes it back, and so does removing the `.deb`.
+- The click helper is a program of its own without network, and runs only while recording. It prints the time and the button, and nothing else.
 - The rule for it (`packaging/70-swoomo-clicks.rules`) opens mice and touchpads to the user who is logged in. The `.deb` brings it switched off. Never tell people to join the group `input`: that opens every device to every program.
 - Nothing is sent anywhere. Taking out noise happens on the computer too.
 - For passwords there is the mask Cover, which leaves nothing. Blurred or coarse letters can sometimes be guessed.
@@ -254,6 +269,7 @@ Code, tests and commits name features by these IDs. Some numbers are missing: th
 | C4 | Hide when it rests | After a time that can be chosen |
 | C6 | No shaking | Takes out trembling, and shapes that only flicker by |
 | C8 | Click effects | Circle, ripple or rings, with colour and size |
+| C10 | Pressed keys | Shows shortcuts such as Ctrl+S. Off at first. One, or all of a kind, can be hidden |
 
 **Editing**
 

@@ -1,4 +1,5 @@
-//! Turns captured pictures, cursor, clicks and sound into a project folder.
+//! Turns captured pictures, cursor, clicks, shortcuts and sound into a project
+//! folder.
 //!
 //! `Recorder::arm` opens everything, so slow devices are ready when the
 //! countdown ends. `begin` starts the first section. Every pause, size change
@@ -36,10 +37,21 @@ pub struct Options {
     pub system: Option<Sound>,
     /// R5.
     pub camera: Option<Camera>,
+    /// C10. None saves no shortcuts.
+    pub keys: Option<Keys>,
     /// Below this many free bytes the recording is saved and stopped.
     pub min_free: u64,
     /// A new section starts before a file gets larger than this.
     pub max_file: u64,
+}
+
+/// C10. Which pressed keys to save.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Keys {
+    /// Also the few that write nothing, such as Esc and F5, without Ctrl.
+    pub alone: bool,
+    /// Not these, such as "Ctrl+Alt+R": the ones that control Swoomo.
+    pub without: Vec<String>,
 }
 
 pub const DEFAULT_MIN_FREE: u64 = 500_000_000;
@@ -67,6 +79,8 @@ pub enum Warning {
     /// The camera stopped in the middle, and why.
     CameraStopped(String),
     NoClicks,
+    /// C10. Nobody has allowed it on this desktop.
+    NoKeys,
     LowDisk { free: u64 },
 }
 
@@ -141,6 +155,9 @@ impl Recorder {
             (true, Backend::Portal) => ClickSource::Helper,
             (true, _) => ClickSource::X11,
         };
+        recording.keys = o.keys.as_ref().is_some_and(|k| capture.hear_keys(k.alone));
+        let no_keys = o.keys.is_some() && !recording.keys;
+        let without = o.keys.map(|k| k.without).unwrap_or_default();
         project.save(&recording)?;
 
         let status = Arc::new(Mutex::new(Status {
@@ -151,7 +168,7 @@ impl Recorder {
             microphone: None,
             system: None,
             camera: None,
-            warnings: if has_clicks { vec![] } else { vec![Warning::NoClicks] },
+            warnings: [(!has_clicks).then_some(Warning::NoClicks), no_keys.then_some(Warning::NoKeys)].into_iter().flatten().collect(),
             ended: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -180,7 +197,7 @@ impl Recorder {
         };
 
         let limits = (o.min_free, o.max_file);
-        let writer = writer::Writer::new(project.clone(), recording, tracks.clone(), camera, status.clone(), limits)?;
+        let writer = writer::Writer::new(project.clone(), recording, tracks.clone(), camera, status.clone(), limits, without)?;
         let (writer_stop, name) = (stop.clone(), |n: &str| std::thread::Builder::new().name(n.into()));
         let writer = name("writer").spawn(move || {
             writer.run(&inbox);

@@ -5,6 +5,7 @@ use super::camera;
 use super::item::{self, Items};
 use super::note;
 use super::chosen::{Chosen, Thing};
+use super::press;
 use super::panel::{Ask, Panel, body, thing_head};
 use super::sound;
 use super::timeline::{clock, length, times};
@@ -14,6 +15,7 @@ use crate::icons::Icon;
 use crate::theme::{TIMES, Unit, button, colors, dim, segments, slider};
 use crate::words::editor as w;
 use eframe::egui::{self, Ui, vec2};
+use swoomo_export::{Press, Shortcut};
 use swoomo_project::{Cuts, Edit, Kind, NoteKind, SPEEDS};
 
 /// What the settings need to know about the video.
@@ -23,6 +25,9 @@ pub struct About<'a> {
     /// E18, E19. Where the texts and shapes are, and what their settings need.
     pub written: &'a Items,
     pub note: note::About<'a>,
+    /// C10. Where the shortcuts are, and what was pressed.
+    pub keys: &'a [Shortcut],
+    pub presses: &'a [Press],
     /// It is higher than wide.
     pub upright: bool,
     /// Width and height of the whole recorded picture.
@@ -34,7 +39,7 @@ pub struct About<'a> {
 }
 
 pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cuts: &mut Cuts, about: &About) -> Option<Ask> {
-    let (c, &About { zooms, items, written, ref note, upright, shape, sound, pointer }) = (colors(), about);
+    let (c, &About { zooms, items, written, ref note, keys, presses, upright, shape, sound, pointer }) = (colors(), about);
     match chosen.only() {
         Some(Thing::Clip(i)) if i < cuts.clips().len() => {
             let (clip, (n, count)) = (cuts.clips()[i].clone(), cuts.number(i));
@@ -111,6 +116,7 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cu
             });
             ask.or(more)
         }
+        Some(Thing::Key(i)) if keys.iter().any(|k| k.number == i) => press::one(ui, edit, keys, presses, i),
         Some(Thing::Part(i)) if i < edit.camera.parts.len() => {
             let ask = thing_head(ui, Icon::Camera, c.camera, &(w().camera_part)(i + 1, edit.camera.parts.len()), Some(w().hide_camera_there), chosen.can_go(edit, cuts));
             body(ui, ("part", i), |ui| {
@@ -153,8 +159,8 @@ fn marker(ui: &mut Ui, panel: &mut Panel, edit: &mut Edit, cuts: &Cuts, i: usize
 
 /// E17. For several things at once.
 fn several(ui: &mut Ui, edit: &Edit, cuts: &mut Cuts, chosen: &Chosen, sound: bool) -> Option<Ask> {
-    let only_parts = chosen.numbers(Thing::Part).len() == chosen.len();
-    let bin = if only_parts { w().hide_camera_there } else { w().delete_these };
+    let only = |kind| chosen.numbers(kind).len() == chosen.len();
+    let bin = if only(Thing::Part) { w().hide_camera_there } else if only(Thing::Key) { w().hide_these } else { w().delete_these };
     let can = chosen.can_go(edit, cuts);
     let mut ask = thing_head(ui, Icon::Area, colors().text, &(w().several)(chosen.len()), None, can);
     body(ui, "several", |ui| {

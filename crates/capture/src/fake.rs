@@ -15,11 +15,13 @@ pub struct Fake {
     pub resize: Option<(u32, u32, u32)>,
     /// Fills the picture with noise, which H.264 cannot encode in time.
     pub noise: bool,
+    /// C10. Presses Ctrl+S and others in turn, one in a second.
+    pub keys: bool,
 }
 
 impl Default for Fake {
     fn default() -> Self {
-        Self { width: 640, height: 360, fps: 60, still: 0, resize: None, noise: false }
+        Self { width: 640, height: 360, fps: 60, still: 0, resize: None, noise: false, keys: false }
     }
 }
 
@@ -63,6 +65,11 @@ impl CaptureBackend for Fake {
         true
     }
 
+    fn hear_keys(&mut self, _: bool) -> bool {
+        self.keys = true;
+        true
+    }
+
     fn run(&mut self, out: &mut dyn FnMut(Captured), stop: &AtomicBool) -> anyhow::Result<End> {
         let most = self.resize.map_or((0, 0), |(_, w, h)| (w, h));
         let size = (self.width * self.height).max(most.0 * most.1) as usize * 4;
@@ -94,6 +101,10 @@ impl CaptureBackend for Fake {
             }
             if number % 60 == 30 {
                 out(Captured::Click { t, button: 1 });
+            }
+            if self.keys && number % 60 == 45 {
+                let all: [&[&str]; 4] = [&["Ctrl", "S"], &["Ctrl", "Shift", "P"], &["Alt", "Tab"], &["Ctrl", "C"]];
+                out(Captured::Keys { t, keys: all[number as usize / 60 % 4].iter().map(|k| (*k).to_owned()).collect() });
             }
             number += 1;
             tick.wait();

@@ -19,6 +19,8 @@ pub enum Thing {
     Item(usize),
     /// E18, E19. A text or a shape.
     Note(usize),
+    /// C10. A pressed shortcut: its number among all presses.
+    Key(usize),
 }
 
 /// One of the kinds above, such as `Thing::Clip`.
@@ -29,7 +31,7 @@ type Say = fn(usize) -> String;
 impl Thing {
     fn number(self) -> usize {
         match self {
-            Self::Clip(i) | Self::Marker(i) | Self::Part(i) | Self::Zoom(i) | Self::Item(i) | Self::Note(i) => i,
+            Self::Clip(i) | Self::Marker(i) | Self::Part(i) | Self::Zoom(i) | Self::Item(i) | Self::Note(i) | Self::Key(i) => i,
         }
     }
 
@@ -42,6 +44,7 @@ impl Thing {
             Self::Zoom(_) => Some(Lane::Zoom),
             Self::Item(_) => Some(Lane::Items),
             Self::Note(_) => Some(Lane::Notes),
+            Self::Key(_) => Some(Lane::Keys),
         }
     }
 }
@@ -70,6 +73,10 @@ impl Chosen {
 
     pub fn last(&self) -> Option<Thing> {
         self.0.last().copied()
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = Thing> {
+        self.0.iter().copied()
     }
 
     /// The numbers of all of this kind. The highest comes first, so taking one
@@ -125,12 +132,13 @@ impl Chosen {
         self.0.iter().any(|t| match *t {
             Thing::Clip(i) => cuts.clips().get(i).is_some_and(|c| c.is_card() || cuts.segments() > 1),
             Thing::Part(i) => edit.camera.parts.get(i).is_some_and(|p| p.view != View::Screen),
-            Thing::Marker(_) | Thing::Zoom(_) | Thing::Item(_) | Thing::Note(_) => true,
+            Thing::Marker(_) | Thing::Zoom(_) | Thing::Item(_) | Thing::Note(_) | Thing::Key(_) => true,
         })
     }
 
     /// Deletes everything that is chosen. A camera part stays, but without the
-    /// camera. False if no segment would be left: then nothing happens.
+    /// camera. Shortcuts stay too, and the editor hides them. False if no segment
+    /// would be left: then nothing happens.
     pub fn delete(&self, edit: &mut Edit, cuts: &mut Cuts, zooms: &Zooms) -> bool {
         let (clips, mut left) = (self.numbers(Thing::Clip), cuts.clone());
         if !clips.is_empty() && !left.remove_all(&clips) {
@@ -171,7 +179,7 @@ impl Chosen {
         let clips = self.numbers(Thing::Clip);
         let cards = clips.iter().filter(|i| cuts.clips().get(**i).is_some_and(Clip::is_card)).count();
         let count = |kind: Kind| self.numbers(kind).len();
-        let all: [(usize, Say); 7] = [(clips.len() - cards, w().segments), (cards, w().titles), (count(Thing::Zoom), w().zooms), (count(Thing::Note), w().notes), (count(Thing::Item), w().items), (count(Thing::Marker), w().markers), (count(Thing::Part), w().camera_parts)];
+        let all: [(usize, Say); 8] = [(clips.len() - cards, w().segments), (cards, w().titles), (count(Thing::Zoom), w().zooms), (count(Thing::Note), w().notes), (count(Thing::Item), w().items), (count(Thing::Key), w().shortcuts), (count(Thing::Marker), w().markers), (count(Thing::Part), w().camera_parts)];
         let all: Vec<String> = all.into_iter().filter(|(n, _)| *n > 0).map(|(n, say)| say(n)).collect();
         crate::words::numbers().list(&all)
     }

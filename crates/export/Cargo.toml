@@ -16,6 +16,7 @@ rgb = "0.8"
 rustix = { workspace = true, features = ["process"] }
 swoomo-audio = { path = "../audio" }
 swoomo-cursors = { path = "../cursors" }
+swoomo-keys = { path = "../keys" }
 swoomo-media = { path = "../media" }
 swoomo-motion = { path = "../motion" }
 swoomo-notes = { path = "../notes" }

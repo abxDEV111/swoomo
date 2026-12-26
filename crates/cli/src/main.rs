@@ -1,3 +1,4 @@
+mod allow;
 mod record;
 
 use anyhow::{Context, bail, ensure};
@@ -25,6 +26,9 @@ Swoomo, a screen recorder with smooth zooms
       --system                   also record desktop sound
       --camera, --camera-name NAME
                                  also record a camera
+      --keys                     also save shortcuts such as Ctrl+S, never typed text
+      --keys-alone               and Esc, Enter, Tab, Delete, arrows and F1 to F12
+      --without-keys Ctrl+Alt+R  but not these. Can be given several times
       --seconds N                stop after N seconds
       --delay N                  wait N seconds first
       --folder PATH, --name TEXT where to save
@@ -46,6 +50,8 @@ Swoomo, a screen recorder with smooth zooms
   swoomo zooms PROJECT           list the automatic zooms
   swoomo recover [PATH]          repair recordings after a crash
   swoomo info PROJECT            show what a project contains
+  sudo swoomo allow-keys [--undo]
+                                 let Swoomo see shortcuts on Wayland
 
 Swoomo is free software under the GNU AGPL, version 3 or later. It comes with
 no warranty.
@@ -83,6 +89,7 @@ fn run() -> anyhow::Result<()> {
             }
             return record::record(record_args(args)?);
         }
+        "allow-keys" => return allow::allow_keys(args),
         "export" => return export(args),
         "import" => return import(args),
         "zooms" => return zooms(&path(args)?.context("which project?")?),
@@ -298,7 +305,7 @@ fn zooms(path: &Path) -> anyhow::Result<()> {
 }
 
 fn record_args(mut args: lexopt::Parser) -> anyhow::Result<record::Args> {
-    let mut a = record::Args::default();
+    let (mut a, mut without) = (record::Args::default(), vec![]);
     while let Some(arg) = args.next()? {
         match arg {
             Long("monitor") => a.monitor = Some(args.value()?.string()?),
@@ -311,6 +318,9 @@ fn record_args(mut args: lexopt::Parser) -> anyhow::Result<record::Args> {
             Long("system") => a.system = true,
             Long("camera") => a.camera = Some(None),
             Long("camera-name") => a.camera = Some(Some(args.value()?.string()?)),
+            Long("keys") => drop(a.keys.get_or_insert_default()),
+            Long("keys-alone") => a.keys.get_or_insert_default().alone = true,
+            Long("without-keys") => without.push(args.value()?.string()?),
             Long("seconds") => a.seconds = Some(args.value()?.parse()?),
             Long("delay") => a.delay = args.value()?.parse()?,
             Long("armed") => a.armed = true,
@@ -322,6 +332,9 @@ fn record_args(mut args: lexopt::Parser) -> anyhow::Result<record::Args> {
     }
     if a.name.as_ref().is_some_and(|n| n.is_empty() || n.starts_with('.') || n.contains('/')) {
         bail!("that name cannot be used for a folder");
+    }
+    if let Some(k) = &mut a.keys {
+        k.without = without;
     }
     Ok(a)
 }
@@ -414,5 +427,9 @@ fn info(path: &Path) -> anyhow::Result<()> {
     let events: Vec<_> = p.events()?.collect();
     let clicks = events.iter().filter(|e| matches!(e, swoomo_project::Event::Click { .. })).count();
     println!("{} events, {clicks} clicks ({:?})", events.len(), r.clicks);
+    let keys = events.iter().filter(|e| matches!(e, swoomo_project::Event::Keys { .. })).count();
+    if r.keys {
+        println!("{keys} shortcuts");
+    }
     Ok(())
 }

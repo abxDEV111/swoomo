@@ -47,9 +47,10 @@ CANCEL = ["Cancel", "Abbrechen", "Annuler", "Annulla", "Отмена", "取消"]
 OPEN_VIDEO = ["Open a video", "Video öffnen", "Ouvrir une vidéo", "Apri un video", "Открыть видео", "打开视频"]
 PROJECTS = ["Projects", "Projekte", "Projets", "Progetti", "Проекты", "项目"]
 KEEP = ["Keep", "Behalten", "Garder", "Conserva", "Оставить", "保留"]
+SAVE_KEYS = "Save the shortcuts that I press"
 PAGES = ["General", "Recording", "Editor", "Shortcuts", "Storage", "About"]
 # Names are the same everywhere, and so is what a person has written.
-SAME = r"Swoomo|Recording \d|English|Deutsch|Français|Italiano|Ctrl|Shift|Esc$|Inter|/|x264|FFmpeg|egui|wgpu|MIT|BSD|GPL|OFL|OpenH264|cosmic-text|libjpeg|Made-up camera|Your (text|title)|(Twitter|YouTube|Instagram)$|^GIF$"
+SAME = r"Swoomo|Recording \d|English|Deutsch|Français|Italiano|Ctrl|Shift|Alt(\+|$)|Tab$|Esc$|Inter|/|x264|FFmpeg|egui|wgpu|MIT|BSD|GPL|OFL|OpenH264|cosmic-text|libjpeg|Made-up camera|Your (text|title)|(Twitter|YouTube|Instagram)$|^GIF$"
 
 
 def film(path, seconds, picture="testsrc2=s=1280x720:r=30"):
@@ -72,7 +73,11 @@ class Walk:
         self.home = Path(tempfile.mkdtemp())
         self.file = f"{self.home}/places{ending}"
         self.app, self.shown, self.before = None, 0, None
+        # Whether the rows of the timeline have been moved up.
+        self.scrolled = False
         os.environ.update(HOME=str(self.home), SWOOMO_PLACES=f"{self.home}/places", SWOOMO_WINDOW="usual")
+        # C10. Nobody has allowed the keyboard, so the settings say how.
+        os.environ["SWOOMO_KEYS"] = "/nowhere"
         for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
             os.environ.pop(name, None)
         self.settings = self.home / ".config/swoomo/settings.json"
@@ -176,6 +181,9 @@ class Walk:
                 time.sleep(0.5)
             for line in self.lines(".cut"):
                 what, text, other, window = line.split("\t")
+                if self.scrolled and what == "behind" and re.fullmatch(r"[\d.,]+\s\w+", text):
+                    # The length of a segment, which has gone under the ruler.
+                    continue
                 self.wrong(f"{state} in {language}: {what} “{text}”", f"({other})" if other else "", "" if window == "root" else f"in “{window}”")
             texts[language] = set(self.lines(".texts")) | set(self.controls()) | self.others(language)
             if os.environ.get("PICTURES"):
@@ -202,11 +210,11 @@ class Editor(Walk):
         self.id = None
         # Narrower than possible, so it is as narrow as possible.
         self.set(setup_seen=True, panel_width=1 if self.height > 1000 and self.width < 1100 else None)
-        self.open("Recording 1", 8)
+        self.open("Recording 1", 8, "--keys")
 
-    def open(self, name, seconds):
+    def open(self, name, seconds, *keys):
         """Makes a recording and opens it."""
-        self.edit(name, "record", "--fake", "--mic", "--system", "--camera", "--seconds", str(seconds), "--name", name)
+        self.edit(name, "record", "--fake", "--mic", "--system", "--camera", *keys, "--seconds", str(seconds), "--name", name)
 
     def edit(self, name, *make):
         """Opens what a command of Swoomo makes."""
@@ -266,12 +274,25 @@ class Editor(Walk):
 
     def change(self, what, row):
         """The buttons of a row. In a small window they are in a menu."""
-        if self.count(f"{row}: row"):
+        if self.has_menu(row):
             self.press(f"{row}: row")
             self.press(what)
             self.key("Escape")
         else:
             self.press(f"{what}: {row}")
+
+    def has_menu(self, row):
+        """Whether this row has a menu. One that is too low to be seen is not there at
+        all, so this turns the wheel until it is."""
+        here = lambda: [l.split("\t") for l in self.lines("") if ": row\t" in l]
+        for turn in [None] + [5] * 4 + [4] * 8:
+            if any(l[6] == f"{row}: row" for l in here()) or not here():
+                break
+            if turn:
+                self.scrolled = True
+                x, y = [int(v) for v in here()[0][:2]]
+                self.x("mousemove", *self.window(), x + 10, y + 10, "sleep", 0.05, "click", turn, "sleep", 0.3)
+        return any(l[6] == f"{row}: row" for l in here())
 
     def menu(self, name):
         """The arrow beside the recording's name opens it. A small window has one button."""
@@ -287,6 +308,25 @@ class Editor(Walk):
             if group == "Clicks":
                 self.press("Ripple")
             self.show(group.lower())
+        # C10. The names of the keys are the same everywhere, as on the keys.
+        self.press("Pressed keys: settings")
+        self.show("pressed-keys")
+        self.press("Label")
+        for place in ("Top left", "Bottom, in the middle", "Bottom right"):
+            self.press(place)
+            self.show(f"label-{place}")
+        self.press("Hide every Ctrl+C")
+        self.show("a-hidden-kind")
+        self.press("Ctrl+Shift+P at")
+        self.show("a-shortcut")
+        self.press("Hide this one")
+        self.show("a-hidden-shortcut")
+        self.press("Hide every Ctrl+Shift+P")
+        self.show("a-shortcut-of-a-hidden-kind")
+        self.key("Escape")
+        self.press("Show pressed keys")
+        self.show("without-pressed-keys")
+        self.key(*["ctrl+z"] * 8)
         self.press("Sound: settings")
         for voice in ("Off", "Podcast", "Loud"):
             self.press(f"Voice: {voice}")
@@ -416,7 +456,7 @@ class Editor(Walk):
             self.show("more-tools")
             self.key("Escape")
         for row in ("Video", "Zoom", "Computer sound"):
-            if self.count(f"{row}: row"):
+            if self.has_menu(row):
                 self.press(f"{row}: row")
                 self.show(f"row-{row}")
                 self.key("Escape")
@@ -429,6 +469,11 @@ class Editor(Walk):
         for page in PAGES:
             self.press(page)
             self.show(f"settings-{page}")
+        self.press("Recording")
+        self.press(SAVE_KEYS)
+        self.until(lambda: self.count("Copy$"))
+        self.show("settings-permission")
+        self.press(SAVE_KEYS)
         self.key("Escape")
         self.key("F2")
         self.show("rename")
@@ -473,6 +518,8 @@ class Editor(Walk):
         self.press("Sound: settings")
         self.press("Unmute")
         self.show("no-voice")
+        self.press("Pressed keys: settings")
+        self.show("no-saved-keys")
         self.stop()
         # R17. A video of another program: nobody knows about any pointer, and its
         # sound is not a microphone.
@@ -570,6 +617,10 @@ class Bar(Walk):
         for page in PAGES[1:]:
             self.press(page)
             self.show(f"settings-{page}")
+        self.press("Recording")
+        self.press(SAVE_KEYS)
+        self.until(lambda: self.count("Copy$"))
+        self.show("settings-permission")
         self.press("General")
         self.press("Language: ")
         self.show("languages")

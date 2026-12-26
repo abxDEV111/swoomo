@@ -1,7 +1,7 @@
 //! `project.json`: how the finished video looks. The recording itself never
 //! changes, so every setting can be changed again later.
 
-use crate::{CameraLook, Clip, Item, Note, Project, Rows, Sound, Title, Wall, ZoomPart, write_atomic};
+use crate::{CameraLook, Clip, Item, KeyLook, Note, Pressed, Project, Rows, Sound, Title, Wall, ZoomPart, write_atomic};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
@@ -23,7 +23,9 @@ use swoomo_motion::{Smoothing, Style};
 /// 12: `sound`, and `volume` in `clips`. Version 11 sounds as it was recorded.
 /// 13: `shape_for`. A video of another shape shows all of the recording, unless
 /// `fill` says something else. Before, it was the other way round.
-pub const EDIT_SCHEMA: u32 = 14;
+/// 14: magnifying glasses in `items`. Version 13 is the same without them.
+/// 15: `keys`, `pressed` and `rows.keys`. Version 14 is the same without them.
+pub const EDIT_SCHEMA: u32 = 15;
 
 const EDIT: &str = "project.json";
 
@@ -79,6 +81,9 @@ pub struct Edit {
     pub items: Vec<Item>,
     /// E18, E19. Texts and shapes. A later one lies above the ones before.
     pub notes: Vec<Note>,
+    /// C10. How pressed shortcuts look, and which of them do not show.
+    pub keys: KeyLook,
+    pub pressed: Pressed,
     /// U1. What is hidden or locked on the timeline.
     pub rows: Rows,
     /// A1, A2.
@@ -166,6 +171,8 @@ impl Default for Edit {
             camera: CameraLook::default(),
             items: vec![],
             notes: vec![],
+            keys: KeyLook::default(),
+            pressed: Pressed::default(),
             rows: Rows::default(),
             sound: Sound::default(),
         }
@@ -261,6 +268,8 @@ impl Edit {
         }
         self.items.retain_mut(Item::repair);
         self.notes.retain_mut(Note::repair);
+        self.keys.repair();
+        self.pressed.repair();
         self.clips.iter_mut().filter_map(|c| c.title.as_mut()).for_each(Title::repair);
         // `Cuts::new` looks after the rest of them, because it knows the length.
     }
@@ -382,6 +391,14 @@ mod tests {
         let i = p.load_edit().unwrap().items;
         assert_eq!(i.iter().map(|i| (i.kind, i.x, i.width, i.height)).collect::<Vec<_>>(), [(Kind::Blur, 0.0, 1.0, 1.0), (Kind::Highlight, 0.5, 0.5, Item::SMALLEST)]);
         assert_eq!((i[0].blocks, i[1].dim, i[1].form), (*Item::BLOCKS.start(), 1.0, Form::Circle));
+        // C10. How they look goes to another video, and which ones show does not.
+        write(r#"{"schema_version": 14}"#);
+        let old = p.load_edit().unwrap();
+        assert_eq!((old.keys, old.pressed), (KeyLook::default(), Pressed::default()));
+        write(r#"{"schema_version": 15, "keys": {"style": "label", "dark": true, "size": 99, "place": "top_left"}, "pressed": {"hidden": [["Ctrl", "C"]], "parts": [{"t": 9, "hidden": true}, {"t": 3, "end": 8}]}}"#);
+        let e = p.load_edit().unwrap();
+        assert_eq!(e.keys, KeyLook { style: crate::KeyStyle::Label, dark: true, size: 2.0, place: crate::KeyPlace::TopLeft, ..KeyLook::default() });
+        assert_eq!((e.pressed.parts[0].t, e.look().keys, e.look().pressed), (3, e.keys, Pressed::default()));
         // Z5. A glass may stand at the very edge, because its place is its middle.
         write(r#"{"schema_version": 14, "items": [{"end": 9, "kind": "magnify", "x": 1.0, "y": -3, "level": 99, "size": 0, "line": 1e99, "shadow": -1, "follow": true}]}"#);
         let i = p.load_edit().unwrap().items[0];

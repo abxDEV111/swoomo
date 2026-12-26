@@ -3,7 +3,7 @@
 //! ```text
 //! My recording.swoomo/
 //!   recording.json       sources, sizes and sections (this crate: `Recording`)
-//!   events.jsonl         cursor, clicks and clock readings (`Event`)
+//!   events.jsonl         cursor, clicks, shortcuts and clock readings (`Event`)
 //!   project.json         how the finished video looks (`Edit`)
 //!   media/               one file per track and section
 //!   cursors/<id>.png     each cursor image once
@@ -18,6 +18,7 @@ mod cuts;
 mod edit;
 mod events;
 mod item;
+mod keys;
 mod look;
 mod note;
 mod recording;
@@ -31,6 +32,7 @@ pub use cuts::{Clip, Cuts, LEAST, SPEEDS};
 pub use edit::{ClickEffect, Color, Crop, Edit, Effect, Frame, Marker};
 pub use events::{Event, EventReader, EventWriter, Track};
 pub use item::{Comes, Form, Item, Kind};
+pub use keys::{KeyLook, KeyPart, KeyPlace, KeyStyle, Pressed};
 pub use look::{Look, Wall};
 pub use note::{Motion, Note, NoteKind, TextStyle};
 pub use recording::*;

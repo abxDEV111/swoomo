@@ -19,3 +19,4 @@ swoomo-project = { path = "../project" }
 [dev-dependencies]
 rustix.workspace = true
 tempfile = "3"
+x11rb = { version = "0.14", features = ["xtest"] }

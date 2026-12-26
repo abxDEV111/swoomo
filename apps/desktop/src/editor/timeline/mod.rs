@@ -20,7 +20,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
-use swoomo_export::Wave;
+use swoomo_export::{Press, Shortcut, Wave};
 use swoomo_project::{CameraPart, Cuts, Item, Marker, Note, Row, Rows, Sound, ZoomPart};
 
 const RULER: f32 = 26.0;
@@ -50,6 +50,8 @@ pub enum Lane {
     Notes,
     /// Highlights and masks.
     Items,
+    /// C10. Pressed shortcuts.
+    Keys,
     Camera,
     Microphone,
     /// R17. The sound that a video of another program brought along. It lies where
@@ -65,6 +67,7 @@ impl Lane {
             Self::Zoom => w().row_zoom,
             Self::Notes => w().row_notes,
             Self::Items => w().row_items,
+            Self::Keys => w().row_keys,
             Self::Camera => w().row_camera,
             Self::Microphone => w().row_microphone,
             Self::Own => w().sound,
@@ -78,6 +81,7 @@ impl Lane {
             Self::Zoom => Icon::Zoom,
             Self::Notes => Icon::Text,
             Self::Items => Icon::Light,
+            Self::Keys => Icon::Press,
             Self::Camera => Icon::Camera,
             Self::Microphone => Icon::Microphone,
             Self::Own | Self::Sound => Icon::Speaker,
@@ -90,6 +94,7 @@ impl Lane {
             Self::Zoom => colors().zoom,
             Self::Notes => colors().notes,
             Self::Items => colors().items,
+            Self::Keys => colors().keys,
             Self::Camera => colors().camera,
             Self::Microphone => colors().microphone,
             Self::Own | Self::Sound => colors().sound,
@@ -106,6 +111,7 @@ impl Lane {
             Self::Zoom => rows.zoom,
             Self::Notes => rows.notes,
             Self::Items => rows.items,
+            Self::Keys => rows.keys,
             Self::Camera => rows.camera,
             Self::Microphone | Self::Own => rows.microphone,
             Self::Sound => rows.system,
@@ -118,6 +124,7 @@ impl Lane {
             Self::Zoom => &mut rows.zoom,
             Self::Notes => &mut rows.notes,
             Self::Items => &mut rows.items,
+            Self::Keys => &mut rows.keys,
             Self::Camera => &mut rows.camera,
             Self::Microphone | Self::Own => &mut rows.microphone,
             Self::Sound => &mut rows.system,
@@ -128,7 +135,7 @@ impl Lane {
         let all = |lines: usize| lines.max(1) as f32 * (BAR + GAP) - GAP;
         match self {
             Self::Video => video,
-            Self::Zoom | Self::Camera => BAR,
+            Self::Zoom | Self::Keys | Self::Camera => BAR,
             Self::Notes => all(lines.0),
             Self::Items => all(lines.1),
             Self::Microphone | Self::Own | Self::Sound => 30.0,
@@ -141,9 +148,9 @@ pub type Lines = (usize, usize);
 
 /// The rows that there is something for. The zooms always have one, because
 /// zooms can be added there. `import` is whether another program made the video.
-pub fn lanes(notes: bool, items: bool, camera: bool, microphone: bool, sound: bool, import: bool) -> Vec<Lane> {
+pub fn lanes(notes: bool, items: bool, keys: bool, camera: bool, microphone: bool, sound: bool, import: bool) -> Vec<Lane> {
     let voice = if import { Lane::Own } else { Lane::Microphone };
-    let all = [(Lane::Video, true), (Lane::Zoom, true), (Lane::Notes, notes), (Lane::Items, items), (Lane::Camera, camera), (voice, microphone), (Lane::Sound, sound)];
+    let all = [(Lane::Video, true), (Lane::Zoom, true), (Lane::Notes, notes), (Lane::Items, items), (Lane::Keys, keys), (Lane::Camera, camera), (voice, microphone), (Lane::Sound, sound)];
     all.into_iter().filter(|l| l.1).map(|l| l.0).collect()
 }
 
@@ -188,6 +195,8 @@ pub enum Act {
     Item(usize, Range<i64>),
     /// E18, E19. The same for a text or a shape.
     Note(usize, Range<i64>),
+    /// C10. The same for a pressed shortcut.
+    Key(usize, Range<i64>),
     /// U1. The eye or the lock of a row was clicked.
     Row(Lane, Row),
     /// Z1. All automatic zooms away, or back.
@@ -211,6 +220,9 @@ pub struct Given<'a> {
     /// E18, E19. Where the texts and shapes are, and what they are.
     pub written: &'a Items,
     pub notes: &'a [Note],
+    /// C10. Where the shortcuts are, also hidden ones, and what was pressed.
+    pub keys: &'a [Shortcut],
+    pub presses: &'a [Press],
     /// In recording time.
     pub clicks: &'a [i64],
     pub markers: &'a [Marker],
@@ -240,7 +252,7 @@ impl Given<'_> {
 
     /// Everything in the row of `like`, see `in_row`.
     fn row(&self, like: Thing) -> Vec<(Thing, Range<i64>)> {
-        in_row(like, self.cuts, self.zooms, [self.written, self.items], self.markers, self.parts())
+        in_row(like, self.cuts, self.zooms, [self.written, self.items], self.keys, self.markers, self.parts())
     }
 
     fn parts(&self) -> &[CameraPart] {
@@ -275,7 +287,7 @@ fn spans(parts: &[CameraPart], cuts: &Cuts) -> Vec<(usize, Range<i64>)> {
 
 /// E17. Everything in the row of `like` that shows, in order, and from when to
 /// when. `parts` is empty without a camera.
-pub fn in_row(like: Thing, cuts: &Cuts, zooms: &Zooms, [notes, items]: [&Items; 2], markers: &[Marker], parts: &[CameraPart]) -> Vec<(Thing, Range<i64>)> {
+pub fn in_row(like: Thing, cuts: &Cuts, zooms: &Zooms, [notes, items]: [&Items; 2], keys: &[Shortcut], markers: &[Marker], parts: &[CameraPart]) -> Vec<(Thing, Range<i64>)> {
     let all = |of: &Items, thing: fn(usize) -> Thing| {
         let mut all: Vec<_> = of.shown.iter().map(|(i, r, _)| (thing(*i), r.clone())).collect();
         all.sort_by_key(|i| i.1.start);
@@ -288,6 +300,8 @@ pub fn in_row(like: Thing, cuts: &Cuts, zooms: &Zooms, [notes, items]: [&Items; 
         Thing::Zoom(_) => zooms.shown.iter().map(|(i, r)| (Thing::Zoom(*i), r.clone())).collect(),
         Thing::Item(_) => all(items, Thing::Item),
         Thing::Note(_) => all(notes, Thing::Note),
+        // They come in order.
+        Thing::Key(_) => keys.iter().filter(|k| !k.hidden).map(|k| (Thing::Key(k.number), k.place.clone())).collect(),
     }
 }
 
@@ -572,7 +586,7 @@ impl Timeline {
             let box_ = Rect::from_two_pos(pos2(n.s.x(b.t), rows.top() - self.down + b.y), at);
             self.chosen = b.before.clone();
             let flags = Rect::from_x_y_ranges(field.x_range(), all.top()..=rows.top());
-            for (row, like) in [(flags, Thing::Marker(0)), (row(Lane::Video), Thing::Clip(0)), (row(Lane::Zoom), Thing::Zoom(0)), (row(Lane::Notes), Thing::Note(0)), (row(Lane::Items), Thing::Item(0)), (row(Lane::Camera), Thing::Part(0))] {
+            for (row, like) in [(flags, Thing::Marker(0)), (row(Lane::Video), Thing::Clip(0)), (row(Lane::Zoom), Thing::Zoom(0)), (row(Lane::Notes), Thing::Note(0)), (row(Lane::Items), Thing::Item(0)), (row(Lane::Keys), Thing::Key(0)), (row(Lane::Camera), Thing::Part(0))] {
                 let locked = like.lane().is_some_and(|l| g.locked(l));
                 // A flag stands to the right of its moment.
                 let wide = if row == flags { ruler::FLAG } else { 0.0 };
@@ -603,6 +617,9 @@ impl Timeline {
         act = self.zooms(body, row(Lane::Zoom), &n).or(act);
         for lane in [Lane::Notes, Lane::Items].into_iter().filter(|l| g.lanes.contains(l)) {
             act = self.stack(body, lane, row(lane), &n).or(act);
+        }
+        if g.lanes.contains(&Lane::Keys) {
+            act = self.shortcuts(body, row(Lane::Keys), &n).or(act);
         }
         if let Some(track) = &g.camera {
             act = self.parts(body, row(Lane::Camera), &n, track).or(act);
@@ -757,18 +774,18 @@ mod tests {
 
     #[test]
     fn u1_only_rows_with_something_in_them_show() {
-        assert_eq!(lanes(false, false, false, false, false, false), [Lane::Video, Lane::Zoom]);
-        assert_eq!(lanes(false, false, false, true, false, true), [Lane::Video, Lane::Zoom, Lane::Own]);
-        let all = lanes(true, true, true, true, true, false);
-        assert_eq!(all, [Lane::Video, Lane::Zoom, Lane::Notes, Lane::Items, Lane::Camera, Lane::Microphone, Lane::Sound]);
+        assert_eq!(lanes(false, false, false, false, false, false, false), [Lane::Video, Lane::Zoom]);
+        assert_eq!(lanes(false, false, false, false, true, false, true), [Lane::Video, Lane::Zoom, Lane::Own]);
+        let all = lanes(true, true, true, true, true, true, false);
+        assert_eq!(all, [Lane::Video, Lane::Zoom, Lane::Notes, Lane::Items, Lane::Keys, Lane::Camera, Lane::Microphone, Lane::Sound]);
         // Every one of them can be hidden and locked by itself.
         for l in all {
             let mut rows = Rows::default();
             *l.of_mut(&mut rows) = Row { hidden: true, locked: true };
-            let on = [Lane::Video, Lane::Zoom, Lane::Notes, Lane::Items, Lane::Camera, Lane::Microphone, Lane::Sound].into_iter().filter(|o| o.of(&rows).locked).collect::<Vec<_>>();
+            let on = [Lane::Video, Lane::Zoom, Lane::Notes, Lane::Items, Lane::Keys, Lane::Camera, Lane::Microphone, Lane::Sound].into_iter().filter(|o| o.of(&rows).locked).collect::<Vec<_>>();
             assert_eq!(on, [l]);
         }
-        let [least, usual, most] = heights(&lanes(true, true, true, true, true, false), (1, 1), false);
-        assert!(least < usual && usual < most && usual < 290.0, "{least} {usual} {most}");
+        let [least, usual, most] = heights(&lanes(true, true, true, true, true, true, false), (1, 1), false);
+        assert!(least < usual && usual < most && usual < 320.0, "{least} {usual} {most}");
     }
 }

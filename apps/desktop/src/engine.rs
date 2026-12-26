@@ -441,6 +441,13 @@ fn arguments(s: &Settings, window: Option<u32>, ask: bool, x11: bool, fake: bool
         Some(name) => add(&["--camera-name", name]),
         None => add(&["--camera"]),
     }
+    // C10. Our own shortcuts would only be in the way.
+    if s.keys {
+        add(&["--keys", "--without-keys", &s.toggle_key, "--without-keys", &s.pause_key]);
+        if s.keys_alone {
+            add(&["--keys-alone"]);
+        }
+    }
     Ok(a)
 }
 
@@ -1111,6 +1118,11 @@ mod tests {
         assert!(args(&s, None, true).ends_with("--mic-name usb mic --camera"));
         s.camera_name = Some("HD Webcam".into());
         assert!(args(&s, None, true).ends_with("--mic-name usb mic --camera-name HD Webcam"));
+        s.camera = false;
+        s.keys_alone = true;
+        assert!(args(&s, None, true).ends_with("--mic-name usb mic"), "C10: off as a whole");
+        s.keys = true;
+        assert!(args(&s, None, true).ends_with("--keys --without-keys Ctrl+Alt+R --without-keys Ctrl+Alt+P --keys-alone"));
     }
 
     #[test]

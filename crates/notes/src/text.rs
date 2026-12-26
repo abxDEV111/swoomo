@@ -142,6 +142,16 @@ impl Painter {
     }
 
     /// For the digits in a circle, which stand higher than the line they are on.
+    /// One line in the size and colour of `n`, with the middle of a large letter at
+    /// zero. So all keys beside each other have their letters at one height.
+    pub(crate) fn line_of_capitals(&mut self, to: &mut Pixmap, n: &Note, at: Transform) {
+        let set = self.set(&Note { words: "H".into(), ..n.clone() }, 0.0);
+        let h = set.glyphs.first().and_then(|g| Some((self.outline(g.key)?.bounds(), g.y)));
+        let down = h.map_or(0.0, |(b, y)| -(b.top() + b.bottom()) / 2.0 - y);
+        let set = self.set(n, 0.0);
+        self.glyphs(to, &set, n.color, 1.0, at.pre_translate(0.0, down), None);
+    }
+
     pub(crate) fn letters_in_the_middle(&mut self, to: &mut Pixmap, n: &Note, at: Transform) {
         let set = self.set(n, 0.0);
         let (mut top, mut bottom) = (f32::MAX, f32::MIN);

@@ -10,7 +10,10 @@ anyhow.workspace = true
 ashpd = { version = "0.14", features = ["screencast"] }
 rustix.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread"] }
+swoomo-keys = { path = "../keys" }
+wayland-client = { version = "0.31", features = ["dlopen", "system"] }
 x11rb = { version = "0.14", features = ["composite", "randr", "shm", "xfixes", "xinput"] }
+xkbcommon-dl = "0.4"
 
 [dev-dependencies]
 png = "0.18"

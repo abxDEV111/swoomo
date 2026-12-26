@@ -18,6 +18,9 @@ pub enum Event {
     CursorImage { image: u32, width: u32, height: u32, hot_x: i32, hot_y: i32 },
     /// The moment apps received the click, not when a finger touched.
     Click { t: i64, button: u8 },
+    /// C10. A shortcut, such as ["Ctrl", "S"]. Never anything that was typed:
+    /// see `swoomo-keys`.
+    Keys { t: i64, keys: Vec<String> },
     /// Sample number `sample` of the section's file was heard at `t`. Used to
     /// place the sound and fix drift. Negative: before the file starts.
     Clock { t: i64, track: Track, section: u32, sample: i64 },
@@ -114,6 +117,7 @@ mod tests {
             Event::CursorImage { image: 1, width: 24, height: 24, hot_x: 3, hot_y: 4 },
             Event::Cursor { t: 5, x: 1.5, y: 2.0, image: 1 },
             Event::Click { t: 6, button: 1 },
+            Event::Keys { t: 7, keys: vec!["Ctrl".into(), "S".into()] },
             Event::CursorHidden { t: 7 },
             Event::Clock { t: 8, track: Track::System, section: 0, sample: 48_000 },
         ]

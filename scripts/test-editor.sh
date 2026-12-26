@@ -14,7 +14,7 @@ if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms items glass notes shapes titles several design settings looks sound fast film keyboard; do jobs+=(x11-$part gnome-$part); done
+    for part in tools camera zooms items glass keys notes shapes titles several design settings looks sound fast film keyboard; do jobs+=(x11-$part gnome-$part); done
     jobs+=(x11-screen x11-small x11-notebook x11-middle x11-tall x11-large)
   fi
   for j in "${jobs[@]}"; do
@@ -123,6 +123,7 @@ when = lambda n: (round(N[n]["start"] / 1e9, 1), round(N[n]["end"] / 1e9, 1))
 T = [i["title"] for i in e["clips"] if i.get("title")]
 F = e.get("frame") or {}
 S = e.get("sound", {})
+K, P = e.get("keys", {}), e.get("pressed", {})
 long = [round(i["length"] / 1e9, 1) for i in T]
 try:
     print(eval(sys.argv[2]))
@@ -143,7 +144,7 @@ for l in open(sys.argv[1]):
 P
 }
 
-if [[ $part = camera || $part = small || $part = notebook || $part = middle || $part = tall || $part = large ]]; then what=(--camera --mic --seconds 8); elif [ $part = sound ]; then what=(--mic --seconds 12); else what=(--seconds 12); fi
+if [[ $part = camera || $part = small || $part = notebook || $part = middle || $part = tall || $part = large ]]; then what=(--camera --mic --keys --seconds 8); elif [ $part = sound ]; then what=(--mic --seconds 12); elif [ $part = keys ]; then what=(--keys --seconds 12); else what=(--seconds 12); fi
 p=$home/demo.swoomo film=$home/films/demo.mp4
 if [ $part = film ]; then
   # R17. From another program: white, and black after 6 s. Only its first picture
@@ -409,6 +410,52 @@ target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/l
 is "and it can be exported" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$home/out.mp4" | cut -d. -f1)" 12
 press "Magnifying glass 2 from"; press "Delete magnifying glass"; saved "its bin takes it away" '[i["kind"] for i in I]' "['magnify', 'cover']"
 often 40 ctrl+z; saved "all of it can be undone" 'I, c' "([], [])"
+
+elif [ $part = keys ]; then
+# C10. One shortcut in every second: Ctrl+S, Ctrl+Shift+P, Alt+Tab and Ctrl+C in turn.
+row=$(high "$video") second=$(($(s 1 12.02) - $(s 0 12.02))) kinds="Hide every "
+all() { count '(Ctrl|Alt)\+.* at '; }
+is "every shortcut has its bar" "$(all), $(count 'Ctrl\+S at'), $(count 'Ctrl\+Shift\+P at'), $(count 'Alt\+Tab at')" "12, 3, 3, 3"
+click "$(s 4 12.02)" $row; key Escape; press "Pressed keys: settings"; sleep .3; shot 110-keys
+is "the list has every kind once" "$(count "$kinds"), $(places text '3×' | wc -w)" "4, 4"
+press Label; saved "a label is dark at first" 'K["style"], K["dark"]' "('label', True)"
+press Light; saved "and can be light" 'K["style"], K["dark"]' "('label', False)"; sleep .3; shot 111-label
+press "Drawn keys"; saved "drawn keys are light again" 'K["style"], K["dark"]' "('drawn', False)"
+press Dark; saved "and can be dark" 'K["style"], K["dark"]' "('drawn', True)"
+by Size 40 0; saved "larger" 'K["size"] > 1.2' True
+by "Stays for" 30 0; saved "they stay longer" 'K["stays"] > 1.8' True
+press "Top right"; saved "in another place" 'K["place"]' top_right; sleep .3; shot 112-changed
+
+# All of a kind.
+press "Hide every Ctrl+C"; saved "the eye hides all of a kind" 'P["hidden"], P["parts"]' "([['Ctrl', 'C']], [])"
+is "their bars say so" "$(count 'Ctrl\+C at .*, hidden'), $(count '.* at .*, hidden')" "3, 3"
+press "Show every Ctrl+C"; saved "and shows them again" 'P["hidden"]' "[]"
+
+# One of them.
+press "Alt+Tab at"; is "a bar opens its settings" "$(count 'Hide this one'), $(count 'Hide every Alt\+Tab')" "1, 1"; sleep .2; shot 113-one
+press "Hide this one"; saved "one can be hidden" 'P["hidden"], [i["hidden"] for i in P["parts"]]' "([], [True])"
+is "only that one" "$(count 'Alt\+Tab at .*, hidden'), $(count '.* at .*, hidden')" "1, 1"
+press "Show this one"; saved "and shown again" 'P["parts"]' "[]"
+key x; saved "X hides it as well" '[i["hidden"] for i in P["parts"]]' "[True]"; key ctrl+z
+press "Alt+Tab at"; press "Hide every Alt+Tab"; saved "or all like it" 'P["hidden"]' "[['Alt', 'Tab']]"; key ctrl+z
+key Escape; press "Ctrl+S at"; by "Start of shortcut 1" $((-second / 2)) 0
+saved "a start can be pulled" 'len(P["parts"]), P["parts"][0]["start"] < P["parts"][0]["t"] - 3e8' "(1, True)"
+key ctrl+z; saved "one pull is one step" 'P["parts"]' "[]"
+
+# Cuts take them along, and a hidden row takes all of them out of the video.
+key Escape; click "$(s 3.3 12.02)" $row; key c; click "$(s 1 12.02)" $row; key x
+saved "cuts leave the shortcuts as they are" 'len(c), P["parts"]' "(1, [])"
+is "what was cut out has no bars" "$(all)" 9
+key ctrl+z ctrl+z Escape
+press "Pressed keys: settings"; press "Show pressed keys"; saved "the switch hides all" 'row("keys")["hidden"]' True
+press Export; sleep .6; is "the export says so" "$(count 'Not in this video, because the row is hidden: Pressed keys')" 1; key Escape
+press "Show pressed keys"; saved "and brings them back" 'row("keys")["hidden"]' False
+change Lock "Pressed keys"; saved "the lock holds them" 'row("keys")["locked"]' True
+is "then nothing can be pulled" "$(count 'Start of shortcut')" 0; change Unlock "Pressed keys"
+key Home space; sleep 5; key space; kill -0 $app && is "it still runs with them" yes yes
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
+is "and it can be exported" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$home/out.mp4" | cut -d. -f1)" 12
+often 40 ctrl+z; saved "all of it can be undone" 'K["style"], K["size"], K["place"], P' "('drawn', 1.0, 'bottom', {'hidden': [], 'parts': []})"
 
 elif [ $part = notes ] || [ $part = shapes ]; then
 # At 4 s, there is hardly any zoom.
@@ -1203,11 +1250,12 @@ seen() { # a name for it
 }
 for size in $sizes; do
   W=${size%x*} H=${size#*x}; size $W $H
-  for g in Background Cursor Clicks Zoom Camera Sound Looks; do press "$g: settings"; seen "all of $g can be reached"; done
+  for g in Background Cursor Clicks "Pressed keys" Zoom Camera Sound Looks; do press "$g: settings"; seen "all of $g can be reached"; done
   shot "60-$size"
   press "Zoom 2 from"; press "Stay at a spot"; seen "all of a zoom"; key Escape ctrl+z
   key shift+z Home; sleep .4; key h; seen "all of a highlight"; key b; seen "all of a blur"; press Cover; seen "all of a cover"; shot "64-$size-items"; key Escape ctrl+z ctrl+z ctrl+z
   key g; seen "all of a magnifying glass"; press "Stays at a spot"; seen "all of one at a spot"; shot "64-$size-glass"; key Escape ctrl+z ctrl+z ctrl+z
+  press "Ctrl+Shift+P at"; seen "all of a shortcut"; key Escape
   key t; sleep .3; key Escape; seen "all of a text"; shot "65-$size-text"; key Escape
   key Home shift+t; sleep .3; key Escape; seen "all of a title card"; shot "66-$size-title"; key Escape ctrl+z
   shapes; press Box; seen "all of a shape"; key Escape ctrl+z ctrl+z

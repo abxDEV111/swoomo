@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 NAMES = ["Spring launch", "How to sign in", "Search in the new editor", "Welcome tour", "Short for phones", "Install from the terminal", "Checkout, second try", "Weekly numbers", "Fixing the build", "New sign-in page", "Night build", "Für Köln"]
-SCHEMA = 14
+SCHEMA = 15
 COLOURS = [((75, 63, 214), (239, 127, 139)), ((255, 154, 90), (217, 70, 143)), ((15, 143, 140), (29, 63, 143)), ((42, 127, 98), (165, 201, 87)), ((29, 111, 209), (87, 199, 217)), ((43, 45, 56), (90, 95, 115))]
 
 recording, folder = Path(sys.argv[1]), Path(sys.argv[2])

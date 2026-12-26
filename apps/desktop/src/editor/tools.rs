@@ -154,9 +154,20 @@ impl Editor {
             self.message = Some(Message::note(if cuts.segments() == 1 { w().only_segment } else { w().one_stays }));
             return;
         }
-        // A camera part is still there, only hidden. A key can bring it back.
-        self.timeline.chosen.retain(|t| matches!(t, Thing::Part(_)));
+        // A camera part is still there, only hidden. A key can bring it back. So is
+        // a shortcut.
+        self.timeline.chosen.retain(|t| matches!(t, Thing::Part(_) | Thing::Key(_)));
+        what.numbers(Thing::Key).into_iter().for_each(|i| self.hide_key(i, true));
         self.set_cuts(cuts);
+    }
+
+    /// C10. Hides a shortcut, or shows it again, with all presses that show as one.
+    pub(super) fn hide_key(&mut self, number: usize, hidden: bool) {
+        let all = self.pressed();
+        let (Some(o), Some(k)) = (&self.open, all.iter().find(|k| k.number == number)) else { return };
+        for (i, _) in &k.presses {
+            self.edit.pressed.change(o.movie.presses()[*i].t, |k| k.hidden = hidden);
+        }
     }
 
     /// E17. All segments, or all in the row of what was chosen last.
@@ -167,7 +178,7 @@ impl Editor {
         }
         let (zooms, Some(o)) = (self.zooms(), &self.open) else { return };
         let parts = if o.movie.has_camera() { &self.edit.camera.parts[..] } else { &[] };
-        let row = in_row(like, &o.cuts, &zooms, [&self.written(), &self.items()], &self.edit.markers, parts);
+        let row = in_row(like, &o.cuts, &zooms, [&self.written(), &self.items()], &self.pressed(), &self.edit.markers, parts);
         self.timeline.chosen.clear();
         self.timeline.chosen.add(row.into_iter().map(|r| r.0));
     }
@@ -401,7 +412,7 @@ impl Editor {
 
     /// Undo and redo.
     pub(super) fn step(&mut self, back: bool) {
-        let kinds = [Thing::Clip(0), Thing::Marker(0), Thing::Zoom(0), Thing::Part(0), Thing::Item(0), Thing::Note(0)];
+        let kinds = [Thing::Clip(0), Thing::Marker(0), Thing::Zoom(0), Thing::Part(0), Thing::Item(0), Thing::Note(0), Thing::Key(0)];
         let before = kinds.map(|k| self.many(k));
         if if back { self.history.undo(&mut self.edit) } else { self.history.redo(&mut self.edit) } {
             if let Some(cuts) = self.open.as_ref().map(|o| o.movie.cuts(&self.edit)) {
@@ -423,16 +434,18 @@ impl Editor {
             Thing::Part(_) => self.edit.camera.parts.len(),
             Thing::Item(_) => self.edit.items.len(),
             Thing::Note(_) => self.edit.notes.len(),
+            // Always the same ones, and hidden ones stay.
+            Thing::Key(_) => 0,
         }
     }
 
     /// Goes to the cut or marker before or after the white line.
     fn next_edge(&mut self, back: bool) {
-        let (zooms, items, written, Some(o)) = (self.zooms(), self.items(), self.written(), &self.open) else { return };
+        let (zooms, items, written, keys, Some(o)) = (self.zooms(), self.items(), self.written(), self.pressed(), &self.open) else { return };
         let c = &o.cuts;
         let all = (0..c.clips().len()).map(|i| c.place(i).end).chain([0]).chain(self.edit.markers.iter().filter_map(|m| c.video(m.t)));
         let parts = self.edit.camera.parts.iter().filter(|_| o.movie.has_camera()).filter_map(|v| c.video(v.start));
-        let all = all.chain(parts).chain(zooms.shown.iter().map(|z| z.1.start)).chain(items.shown.iter().chain(&written.shown).map(|i| i.1.start));
+        let all = all.chain(parts).chain(zooms.shown.iter().map(|z| z.1.start)).chain(items.shown.iter().chain(&written.shown).map(|i| i.1.start)).chain(keys.iter().filter(|k| !k.hidden).map(|k| k.place.start));
         if let Some(t) = beside(all, o.transport.now(), o.transport.playing(), back) {
             self.jump(t);
         }

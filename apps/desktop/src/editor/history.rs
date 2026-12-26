@@ -180,6 +180,11 @@ mod tests {
                     (0, Some(t)) => c.set_title(i, Title { length: 500_000_000 + random(9_000_000_000), ..t }),
                     _ => drop(c.move_title(i, random(c.length()))),
                 },
+                26 => edit.pressed.change(random(9) * 1_000_000_000, |k| (k.hidden, k.end) = (!k.hidden, Some(LENGTH))),
+                27 => {
+                    let kind = vec!["Ctrl".into(), format!("{}", random(5))];
+                    edit.pressed.hide(&kind, !edit.pressed.hides(&kind));
+                }
                 10 => edit.hide_idle = (random(2) > 0).then_some(random(10) as f32),
                 _ => {
                     // A slider that is still held is not a step yet.

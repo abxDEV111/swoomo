@@ -3,10 +3,12 @@
 //!
 //! Lengths are in pixels of a video of 1080 lines, and grow with it.
 
+mod keys;
 mod own;
 mod shapes;
 mod text;
 
+pub use keys::Caps;
 pub use own::{Added, add_picture, behind, behind_of, clean, clear, keep};
 
 use cosmic_text::fontdb::{Database, Source};

@@ -10,7 +10,7 @@ use swoomo_cursors::{Shape, Style, draw};
 use swoomo_export::{Glance, Look, Mixer, Movie, Quality, Settings, Small, Sounds, Wave, in_video};
 use swoomo_motion::Smoothing;
 use swoomo_media::{Codec, H264Encoder, H264Settings, Image, JpegEncoder, MkvReader, MkvWriter, Packet};
-use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Comes, Crop, Cuts, Effect, Edit, Event, Form, Item, Kind, Motion, Note, NoteKind, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, TextStyle, Title, Track, View, ZoomPart};
+use swoomo_project::{Backend, BoxShape, CameraLook, CameraPart, ClickEffect, ClickSource, Clip, Comes, Crop, Cuts, Effect, Edit, Event, Form, Item, KeyLook, KeyPlace, KeyStyle, Kind, Motion, Note, NoteKind, Project, Recording, Rect, Row, Rows, Section, Source, SourceKind, State, TextStyle, Title, Track, View, ZoomPart};
 use swoomo_render::{Cpu, Format, Renderer};
 use swoomo_recorder::{DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Options, Recorder, Sound};
 
@@ -86,6 +86,10 @@ fn record(dir: &Path, fake: Fake, crop: Option<Rect>, parts: &[u64]) -> Project 
 }
 
 fn record_with(dir: &Path, fake: Fake, crop: Option<Rect>, parts: &[u64], camera: Option<swoomo_recorder::Camera>) -> Project {
+    record_all(dir, fake, crop, parts, camera, None)
+}
+
+fn record_all(dir: &Path, fake: Fake, crop: Option<Rect>, parts: &[u64], camera: Option<swoomo_recorder::Camera>, keys: Option<swoomo_recorder::Keys>) -> Project {
     let r = Recorder::arm(Options {
         parent: dir.to_owned(),
         name: "Test".into(),
@@ -95,6 +99,7 @@ fn record_with(dir: &Path, fake: Fake, crop: Option<Rect>, parts: &[u64], camera
         microphone: Some(Sound::Fake { fast_ppm: 0 }),
         system: None,
         camera,
+        keys,
         min_free: DEFAULT_MIN_FREE,
         max_file: DEFAULT_MAX_FILE,
     })
@@ -1019,7 +1024,7 @@ fn u1_hidden_rows_are_missing_in_the_video() {
     };
     let with = |rows: Rows| Edit { rows, ..all.clone() };
     let locked = Row { hidden: false, locked: true };
-    assert!(same(&all, &with(Rows { video: locked, zoom: locked, notes: locked, items: locked, camera: locked, microphone: hidden, system: hidden })), "a lock changes nothing");
+    assert!(same(&all, &with(Rows { video: locked, zoom: locked, notes: locked, items: locked, keys: locked, camera: locked, microphone: hidden, system: hidden })), "a lock changes nothing");
     let (zoom, film) = (with(Rows { zoom: hidden, ..Rows::default() }), with(Rows { camera: hidden, ..Rows::default() }));
     assert!(same(&zoom, &Edit { zooms: Some(vec![]), ..all.clone() }) && !same(&zoom, &all));
     assert!(same(&film, &Edit { camera: CameraLook::hidden(), ..all.clone() }) && !same(&film, &all));
@@ -1407,6 +1412,48 @@ fn e18_e19_hidden_cut_and_missing_ones() {
     // The first second is cut out: it shows earlier, and without its start.
     let cut = Edit { clips: vec![Clip::new(ms(1000), ms(2000), 1.0)], ..edit };
     assert_eq!([count(&cut, 250), count(&cut, 600)], [2, 0]);
+}
+
+/// C10. Shortcuts stand whole in the video, in every place, size and shape, and
+/// zooms leave them alone.
+#[test]
+fn c10_pressed_keys_stand_whole_in_the_video() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let p = record_all(dir.path(), Fake::default(), None, &[2600], None, Some(swoomo_recorder::Keys { alone: false, without: vec![] }));
+    let movie = Movie::open(&p).unwrap();
+    assert!(movie.has_keys() && movie.presses().len() >= 2, "{:?}", movie.presses());
+    let first = movie.presses()[0].t;
+    let zooms = Some(vec![ZoomPart { start: 0, end: first + 700_000_000, level: 3.0, x: 0.1, y: 0.1, stay: true, ..ZoomPart::default() }]);
+    let mut checked = 0;
+    for (place, i) in KeyPlace::ALL.into_iter().zip(0..) {
+        for (style, size, shape) in [(KeyStyle::Drawn, 1.0, None), (KeyStyle::Label, 2.0, Some((9, 16))), (KeyStyle::Drawn, 2.0, Some((9, 16))), (KeyStyle::Label, 0.5, None)] {
+            let edit = Edit { keys: KeyLook { style, size, place, dark: style.is_dark(), ..KeyLook::default() }, shape, zooms: zooms.clone(), ..Edit::default() };
+            let look = Look::new(&movie, &edit).unwrap();
+            let size = movie.size(&edit, Some(720));
+            assert_eq!(look.scene(first - 50_000_000, size).notes.len(), 0);
+            for t in [first + 60_000_000, first + 500_000_000] {
+                let s = look.scene(t, size);
+                let [n] = &s.notes[..] else { panic!("{} at once", s.notes.len()) };
+                let (im, a) = (&n.image, n.area);
+                let k = (a.width / im.width as f32, a.height / im.height as f32);
+                let (mut l, mut t0, mut r, mut b) = (f32::MAX, f32::MAX, 0f32, 0f32);
+                for (j, _) in im.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 200) {
+                    let (x, y) = (a.x + (j as u32 % im.width) as f32 * k.0, a.y + (j as u32 / im.width) as f32 * k.1);
+                    (l, t0, r, b) = (l.min(x), t0.min(y), r.max(x), b.max(y));
+                }
+                let (w, h) = (size.0 as f32, size.1 as f32);
+                assert!(n.above && l > 0.02 * w && t0 > 0.02 * h && r < 0.98 * w && b < 0.98 * h, "{place:?} {style:?}: {l} {t0} {r} {b} in {size:?}");
+                // It is where it was asked to be.
+                let (x, y) = ((l + r) / 2.0 / w, (t0 + b) / 2.0 / h);
+                assert!((y < 0.5) == (i < 3) && (i % 3 != 1 || (x - 0.5).abs() < 0.01) && (i % 3 != 0 || x <= 0.51) && (i % 3 != 2 || x >= 0.49), "{place:?}: {x} {y}");
+                checked += 1;
+            }
+            let hidden = Edit { rows: Rows { keys: Row { hidden: true, locked: false }, ..Rows::default() }, ..edit.clone() };
+            assert_eq!(Look::new(&movie, &hidden).unwrap().scene(first + 500_000_000, size).notes.len(), 0);
+        }
+    }
+    assert_eq!(checked, 48);
 }
 
 /// E20: a thousand cards come, move and go, and everything else in the video is

@@ -18,6 +18,7 @@ fn switches_to_jpeg_when_h264_is_too_slow() {
         microphone: None,
         system: None,
         camera: None,
+        keys: None,
         min_free: DEFAULT_MIN_FREE,
         max_file: DEFAULT_MAX_FILE,
     })

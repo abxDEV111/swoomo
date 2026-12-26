@@ -18,6 +18,9 @@ pub struct Recording {
     pub start_ns: i64,
     pub cursor: CursorSource,
     pub clicks: ClickSource,
+    /// C10. Shortcuts were saved too. Nobody may have pressed one.
+    #[serde(default)]
+    pub keys: bool,
     /// One entry between pauses, or whenever the picture size changes.
     pub sections: Vec<Section>,
     /// R17. Set if nobody recorded this: it is a video from this computer, in one
@@ -147,6 +150,7 @@ impl Recording {
             start_ns,
             cursor: CursorSource::Separate,
             clicks: ClickSource::None,
+            keys: false,
             sections: vec![],
             import: None,
         }

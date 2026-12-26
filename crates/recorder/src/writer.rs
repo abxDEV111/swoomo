@@ -42,6 +42,8 @@ pub struct Writer {
     disk: Disk,
     min_free: u64,
     max_file: u64,
+    /// C10. Shortcuts that are not saved, such as "Ctrl+Alt+R".
+    without: Vec<String>,
 
     /// Set between `begin` and the next pause, also before the first picture.
     running_since: Option<i64>,
@@ -82,6 +84,7 @@ impl Writer {
         camera: Option<Filmed>,
         status: Arc<Mutex<Status>>,
         (min_free, max_file): (u64, u64),
+        without: Vec<String>,
     ) -> anyhow::Result<Self> {
         let disk = Disk::new(project.clone())?;
         let events = project.event_writer()?;
@@ -95,6 +98,7 @@ impl Writer {
             status,
             min_free,
             max_file,
+            without,
             running_since: None,
             video: None,
             jpeg: None,
@@ -213,6 +217,11 @@ impl Writer {
             Captured::Click { t, button } => {
                 if in_section(t) {
                     self.event(Event::Click { t, button });
+                }
+            }
+            Captured::Keys { t, keys } => {
+                if in_section(t) && !self.without.contains(&keys.join("+")) {
+                    self.event(Event::Keys { t, keys });
                 }
             }
         }

@@ -100,9 +100,15 @@ if [ "$box" = wayland ]; then
   # process to come back.
   again() { rm -f "$home/places.bar"; target/release/swoomo-app --fake >/dev/null; for _ in $(seq 60); do [ ! -s "$home/places.bar" ] || break; sleep .1; done; sleep 1.5; }
   echo '{"setup_seen":true,"countdown":0}' >"$settings"
+  export SWOOMO_KEYS=$home/swoomo-keys
   start --fake; is "no camera at first" "$(light)" ""
   press Settings; press Light; is "the settings open in the bar's own window" "$(key theme)" light
   press Recording; is "and have their pages" "$(has 'Time to get ready before recording starts.')" yes; shot settings
+  # C10. The keyboard needs a permission here. The made-up helper is there later.
+  is "without shortcuts, nobody asks for a permission" "$(has 'This desktop needs your permission')" no
+  press "Save the shortcuts that I press" 1; is "shortcuts need one on this desktop" "$(key keys) $(has 'This desktop needs your permission') $(has Copy)" "True yes yes"; shot permission
+  printf '#!/bin/sh\necho ready 1\ncat >/dev/null\n' >"$SWOOMO_KEYS.new"; chmod +x "$SWOOMO_KEYS.new"; mv "$SWOOMO_KEYS.new" "$SWOOMO_KEYS"; sleep 3
+  is "the question goes away by itself once somebody has allowed it" "$(has 'This desktop needs your permission')" no; shot permitted
   press General; press "Like the system"; x key Escape; sleep .5
   is "Escape closes them" "$(has 'Time to get ready before recording starts.')$(key theme)" nosystem
   press Camera 2; is "camera on" "$(light)" "camera on"
@@ -263,6 +269,11 @@ is "a folder that cannot be written is not taken" "$(has "Swoomo cannot save any
 portal folder; press Change 1.5; is "choosing nothing changes nothing" "$(grep -c cancelled "$home/portal") $(key folder)" "1 $home/My videos"
 press "Automatic zooms in new recordings"; is "automatic zooms off" "$(key auto_zoom)" False
 
+# C10. Off at first. X11 needs no permission. The keys of the recorder itself are
+# not saved, and no letter ever is.
+press Recording .6 Swoomo; is "nobody saves shortcuts at first" "$(key keys) $(key keys_alone)" "False False"
+press "Save the shortcuts that I press"; press "Also keys that are pressed alone" 1; is "both can be switched on" "$(key keys) $(key keys_alone) $(has 'This desktop needs your permission') $(panel)" "True True no $at"; shot keys
+
 press Shortcuts .6 Swoomo
 press Ctrl+Alt+R; x key ctrl+alt+r; sleep .8
 is "someone who presses new keys can press the old ones too" "$(key toggle_key) $(recording)" "Ctrl+Alt+R 0"
@@ -271,8 +282,9 @@ press Ctrl+Alt+P; x key ctrl+shift+j; sleep .8; is "but not the same ones for bo
 press Ctrl+Alt+P; x key Escape; sleep .5; is "Escape keeps the keys, and the settings open" "$(key pause_key) $(panel)" "Ctrl+Alt+P $at"
 x key Escape; sleep .5; is "the next Escape closes them" "$(panel)" ""
 x key ctrl+alt+r; sleep 1; is "the old keys do nothing" "$(recording)" 0
-x key ctrl+shift+j; sleep 4; is "the new ones record" "$(recording)" 1; x key ctrl+shift+j; sleep 2.5
+x key ctrl+shift+j; sleep 3; x key ctrl+s; x type --delay 40 "My secret word"; x key Escape; sleep .6; is "the new ones record" "$(recording)" 1; x key ctrl+shift+j; sleep 2.5
 is "into the new folder" "$(find "$home/My videos" -name recording.json | wc -l) $(ls "$videos")" "1 "
+is "with the shortcuts only" "$(cat "$home/My videos/"*.swoomo/events.jsonl | python3 -c "import json, sys; print(['+'.join(e['keys']) for e in map(json.loads, sys.stdin) if e.get('keys')])")" "['Ctrl+S', 'Esc']"
 is "without automatic zooms" "$(python3 -c "import glob, json; print(json.load(open(glob.glob('$home/My videos/*.swoomo/project.json')[0]))['auto_zoom'])")" False
 target/release/swoomo-app >/dev/null; sleep 1.5; press Settings; press Storage .8 Swoomo
 is "Storage counts it" "$(has "1 recording, ")" yes; press "Open folder"; is "and opens its folder" "$(cat "$home/opened" 2>/dev/null)" "$home/My videos"

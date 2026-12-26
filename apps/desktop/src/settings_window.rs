@@ -10,7 +10,7 @@ use crate::shelf::Shelf;
 use crate::shortcuts::{self, Keys, Way, gnome};
 use crate::theme::{button, choice, colors, dim, entry, focus_ring, heading, icon_button, labelled, list_of, medium, mix, named, opener, primary, segments, sheet, small_button, strong, title, toggle};
 use crate::words::{self, bar, numbers, settings as w, why};
-use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Key, Label, Layout, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Key, Label, Layout, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -65,6 +65,7 @@ pub struct SettingsWindow {
     keys: GlobalKeys,
     choosing: Choosing,
     kept: Option<Shared<Option<Found>>>,
+    permission: Permission,
     /// Something the user has to know about the last change.
     wrong: Option<String>,
     /// The one of the texts that are kept here.
@@ -73,7 +74,7 @@ pub struct SettingsWindow {
 
 impl SettingsWindow {
     pub fn new(page: Page) -> Self {
-        Self { page, room: SIZE, round: 0, checks: Checks::default(), keys: GlobalKeys::default(), choosing: Choosing::No, kept: None, wrong: None, language: words::number() }
+        Self { page, room: SIZE, round: 0, checks: Checks::default(), keys: GlobalKeys::default(), choosing: Choosing::No, kept: None, permission: Permission::default(), wrong: None, language: words::number() }
     }
 
     pub fn page(&self) -> Page {
@@ -338,6 +339,19 @@ impl SettingsWindow {
         ui.label(dim(w().countdown_about));
         if now != before {
             self.change(settings, |s| s.countdown = now);
+        }
+        line(ui);
+        heading(ui, w().keys);
+        let (before, alone) = { let s = lock(settings); (s.keys, s.keys_alone) };
+        let (mut keys, mut all) = (before, alone);
+        row(ui, w().keys_save, w().keys_save_about, |ui| toggle(ui, &mut keys, w().keys_save));
+        ui.add_space(6.0);
+        ui.add_enabled_ui(keys, |ui| row(ui, w().keys_alone, w().keys_alone_about, |ui| toggle(ui, &mut all, w().keys_alone)));
+        if (keys, all) != (before, alone) {
+            self.change(settings, |s| (s.keys, s.keys_alone) = (keys, all));
+        }
+        if keys {
+            self.permission.show(ui);
         }
     }
 
@@ -613,6 +627,59 @@ impl Folders {
 pub enum Clicked {
     Folder(PathBuf),
     File(PathBuf),
+}
+
+/// C10. On Wayland, somebody has to allow it first that shortcuts are seen.
+#[derive(Default)]
+struct Permission {
+    asked: Option<Instant>,
+    there: Shared<Option<bool>>,
+}
+
+impl Permission {
+    /// Says how, and goes away by itself once that has been done.
+    fn show(&mut self, ui: &mut Ui) {
+        const AGAIN: Duration = Duration::from_secs(2);
+        let there = *lock(&self.there);
+        if there == Some(true) {
+            return;
+        }
+        if self.asked.is_none_or(|a| a.elapsed() >= AGAIN) {
+            self.asked = Some(Instant::now());
+            let (out, ctx) = (self.there.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let found = Some(desktop::keys_work());
+                if std::mem::replace(&mut *lock(&out), found) != found {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        ui.ctx().request_repaint_after(AGAIN);
+        if there.is_none() {
+            return;
+        }
+        ui.add_space(4.0);
+        let c = colors();
+        egui::Frame::new().fill(c.field).stroke(Stroke::new(1.0, c.line)).corner_radius(11.0).inner_margin(13.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(Label::new(RichText::new(w().keys_permission).font(medium(12.5))).wrap());
+            ui.add(Label::new(dim(w().keys_permission_about)).wrap());
+            let command = desktop::allow_keys();
+            // Whoever runs this can read all of it, also when it has a long path.
+            let copy = ui.painter().layout_no_wrap(w().copy.into(), TextStyle::Button.resolve(ui.style()), c.text).size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
+            let mut job = egui::text::LayoutJob::simple(command.clone(), FontId::monospace(11.5), c.text, ui.available_width() - copy - 20.0);
+            job.wrap.break_anywhere = true;
+            let text = ui.painter().layout_job(job);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), text.size().y + 18.0), Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, w().copy).clicked() {
+                    ui.ctx().copy_text(command);
+                }
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y + 18.0), Sense::hover());
+                ui.painter().rect_filled(r, 7.0, c.raised);
+                ui.painter().galley(r.left_center() + vec2(10.0, -text.size().y / 2.0), text, c.text);
+            });
+        });
+    }
 }
 
 /// What works on this desktop. Finding out takes a moment.

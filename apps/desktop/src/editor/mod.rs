@@ -17,6 +17,7 @@ mod note;
 mod own;
 mod panel;
 mod play;
+mod press;
 mod preview;
 mod rail;
 mod sizes;
@@ -56,7 +57,7 @@ use rail::{Go, Group};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_export::{Held, Hold, Movie, Sounds, Wave, title_whole};
+use swoomo_export::{Held, Hold, Movie, Shortcut, Sounds, Wave, title_whole};
 use swoomo_project::{CameraLook, ClickEffect, Clip, Crop, Cuts, Edit, Effect, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Sound, Title, Track as Heard, View, Wall, ZoomPart};
 use swoomo_render::Area;
 use timeline::{Act, Given, Lane, Timeline, Track};
@@ -266,7 +267,7 @@ impl Stats {
 /// everything. L3: also what a video of another shape leaves out.
 fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
     let hidden = |r: Row| Row { hidden: r.hidden, locked: false };
-    let rows = Rows { zoom: hidden(e.rows.zoom), camera: hidden(e.rows.camera), items: hidden(e.rows.items), notes: hidden(e.rows.notes), ..Rows::default() };
+    let rows = Rows { zoom: hidden(e.rows.zoom), camera: hidden(e.rows.camera), items: hidden(e.rows.items), notes: hidden(e.rows.notes), keys: hidden(e.rows.keys), ..Rows::default() };
     let shape = e.shape.filter(|_| !(cropping || aiming && e.fill));
     let clips = e.clips.iter().map(|c| Clip { volume: 1.0, ..c.clone() }).collect();
     let e = Edit { rows, shape, clips, sound: Sound::default(), markers: vec![], zooms: if cropping || aiming { Some(vec![]) } else { e.zooms.clone() }, ..e.clone() };
@@ -275,7 +276,8 @@ fn shown(e: &Edit, cropping: bool, aiming: bool) -> Edit {
     }
     // E20. Without the title cards, the video counts in running time.
     let (camera, clips) = (CameraLook::hidden(), e.clips.iter().filter(|c| !c.is_card()).cloned().collect::<Vec<Clip>>());
-    Edit { crop: None, frame: None, camera, clips, items: vec![], notes: vec![], click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
+    let rows = Rows { keys: Row { hidden: true, locked: false }, ..e.rows };
+    Edit { rows, crop: None, frame: None, camera, clips, items: vec![], notes: vec![], click: ClickEffect { kind: Effect::None, ..e.click }, ..e }
 }
 
 /// U1. What stands between two parts of the window. It can be pulled, and shows
@@ -309,7 +311,7 @@ impl Editor {
         let (lanes, import) = project.load().map_or((vec![], false), |r| {
             let has = |what: fn(&Section) -> bool| r.sections.iter().any(what);
             let import = r.import.is_some();
-            (timeline::lanes(notes, items, has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()), import), import)
+            (timeline::lanes(notes, items, r.keys, has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()), import), import)
         });
         let card = cc.wgpu_render_state.as_ref().map(|g| (g.device.clone(), g.queue.clone()));
         let preview = Preview::start(project.clone(), card.clone(), cc.egui_ctx.clone());
@@ -547,6 +549,24 @@ impl Editor {
         self.open.as_ref().map_or_else(Items::default, |o| Items::of(self.edit.notes.iter().map(|n| (n.start, n.end)), &o.cuts))
     }
 
+    /// C10. Where the pressed shortcuts stand in the video, also hidden ones.
+    fn pressed(&self) -> Vec<Shortcut> {
+        self.open.as_ref().map_or_else(Vec::new, |o| swoomo_export::shortcuts(o.movie.presses(), &self.edit, &o.cuts))
+    }
+
+    /// C10. Presses that show as one can become two, or the other way round. What
+    /// is chosen follows.
+    fn follow_keys(&mut self, all: &[Shortcut]) {
+        let now = |i: usize| all.iter().find(|k| k.presses.iter().any(|p| p.0 == i)).map(|k| k.number);
+        let is = |i: usize| all.iter().any(|k| k.number == i);
+        if self.timeline.chosen.numbers(Thing::Key).into_iter().all(is) {
+            return;
+        }
+        let was = std::mem::take(&mut self.timeline.chosen);
+        let follow = |t| if let Thing::Key(i) = t { now(i).map(Thing::Key) } else { Some(t) };
+        self.timeline.chosen.add(was.all().filter_map(follow));
+    }
+
     /// U1. They have a row as soon as there is one.
     fn follow_items(&mut self) {
         // The highlights first, so that the texts come above them.
@@ -673,11 +693,13 @@ impl Editor {
     /// and of those that are muted.
     fn left_out(&mut self) -> [Vec<String>; 2] {
         let (zooms, items, notes) = (!self.zooms().shown.is_empty(), !self.items().shown.is_empty(), !self.written().shown.is_empty());
+        let keys = self.pressed().iter().any(|k| !k.hidden);
         let e = &self.edit;
         let there = |l: &Lane| match l {
             Lane::Zoom => zooms,
             Lane::Items => items,
             Lane::Notes => notes,
+            Lane::Keys => keys,
             Lane::Camera => e.camera.parts.iter().any(|p| p.view != View::Screen),
             _ => true,
         };
@@ -706,7 +728,7 @@ impl Editor {
 
         let copy = lock(&self.settings).small_copy;
         let o = self.open.get_or_insert_with(|| {
-            self.lanes = timeline::lanes(!self.edit.notes.is_empty(), !self.edit.items.is_empty(), movie.has_camera(), movie.has_sound(Heard::Microphone), movie.has_sound(Heard::System), movie.is_import());
+            self.lanes = timeline::lanes(!self.edit.notes.is_empty(), !self.edit.items.is_empty(), !movie.presses().is_empty(), movie.has_camera(), movie.has_sound(Heard::Microphone), movie.has_sound(Heard::System), movie.is_import());
             let background = Background::start(movie.clone(), copy, ui.ctx().clone());
             // E18. Looking for all fonts takes a moment.
             let notes = movie.notes().clone();
@@ -848,12 +870,13 @@ impl Editor {
         // The buttons may have changed something.
         self.follow_items();
         let (zooms, items, written) = (self.zooms(), self.items(), self.written());
-        let automatic = self.has_automatic();
+        let (automatic, pressed) = (self.has_automatic(), self.pressed());
+        self.follow_keys(&pressed);
         let Some(o) = &self.open else { return };
         let (cuts, now, frozen) = (o.cuts.clone(), o.transport.now(), self.cropping.is_some());
         let filmed = movie.filmed(i64::from(self.edit.camera.delay) * 1_000_000);
         let camera = movie.has_camera().then_some(Track { parts: &self.edit.camera.parts, filmed: &filmed });
-        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, items: &items, kinds: &self.edit.items, written: &written, notes: &self.edit.notes, clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.waves(&self.edit), sound: self.edit.sound, small: !fit.names, frozen };
+        let given = Given { cuts: &cuts, now: now.min(cuts.length()), playing, zooms: &zooms, items: &items, kinds: &self.edit.items, written: &written, notes: &self.edit.notes, keys: &pressed, presses: movie.presses(), clicks: movie.clicks(), markers: &self.edit.markers, camera, lanes: &self.lanes, rows: self.edit.rows, automatic, little: o.little.as_ref(), shape: movie.shape(self.edit.crop), waves: o.waves(&self.edit), sound: self.edit.sound, small: !fit.names, frozen };
         let act = ui.scope_builder(egui::UiBuilder::new().max_rect(all.with_min_y(tools.bottom() + 1.0)), |ui| self.timeline.show(ui, &given)).inner;
         if let Some(l) = &o.little {
             l.finish(self.edit.crop);
@@ -896,6 +919,18 @@ impl Editor {
                     if to.end != was.end {
                         n.end = cuts.recording_end(to.end);
                     }
+                }
+            }
+            Some(Act::Key(i, to)) => {
+                if let Some(was) = pressed.iter().find(|k| k.number == i).map(|k| &k.place) {
+                    self.edit.pressed.change(movie.presses()[i].t, |k| {
+                        if to.start != was.start {
+                            k.start = Some(cuts.recording_start(to.start));
+                        }
+                        if to.end != was.end {
+                            k.end = Some(cuts.recording_end(to.end));
+                        }
+                    });
                 }
             }
             Some(Act::Row(lane, row)) => self.set_row(lane, row),
@@ -949,7 +984,7 @@ impl Editor {
 
     /// U1. The settings: of what is chosen, or else one group of them.
     fn side(&mut self, ui: &mut Ui) {
-        let (zooms, items, written) = (self.zooms(), self.items(), self.written());
+        let (zooms, items, written, pressed) = (self.zooms(), self.items(), self.written(), self.pressed());
         let (part, keys) = (self.part_shown, !self.covered(ui.ctx()));
         let new_look = lock(&self.settings).new_look.clone();
         let Some(o) = &mut self.open else { return };
@@ -966,14 +1001,14 @@ impl Editor {
         let upright = width < height;
         if self.timeline.chosen.is_empty() {
             let (w, h) = o.movie.shape(self.edit.crop);
-            let video = Video { cuts: &o.cuts, part, upright, own: w / h, new_look: &new_look, hearing: &o.hearing, lanes: &self.lanes };
+            let video = Video { movie: &o.movie, cuts: &o.cuts, part, upright, own: w / h, new_look: &new_look, hearing: &o.hearing, lanes: &self.lanes };
             if let Some(ask) = o.panel.group(ui, self.group, &mut self.edit, &video) {
                 self.answer(ui.ctx(), ask);
             }
             return;
         }
         let (mut cuts, parts) = ((*o.cuts).clone(), self.edit.camera.parts.len());
-        let about = thing::About { zooms: &zooms, items: &items, written: &written, note: note::About { notes: o.movie.notes(), held: self.held.as_ref(), drawing: self.pen.is_some() }, upright, shape: o.movie.shape(None), pointer: o.movie.has_pointer(), sound: self.lanes.iter().any(|l| l.is_sound()) };
+        let about = thing::About { zooms: &zooms, items: &items, written: &written, keys: &pressed, presses: o.movie.presses(), note: note::About { notes: o.movie.notes(), held: self.held.as_ref(), drawing: self.pen.is_some() }, upright, shape: o.movie.shape(None), pointer: o.movie.has_pointer(), sound: self.lanes.iter().any(|l| l.is_sound()) };
         let ask = thing::show(ui, &mut o.panel, &self.timeline.chosen, &mut self.edit, &mut cuts, &about);
         // The numbers are others now.
         if self.edit.camera.parts.len() != parts {
@@ -998,6 +1033,8 @@ impl Editor {
             Ask::Cut(t) => self.cut_there(&[t]),
             Ask::CutAtMarkers => self.cut_at_markers(),
             Ask::Draw(on) => self.draw(on),
+            Ask::HideKey(i, hidden) => self.hide_key(i, hidden),
+            Ask::Settings(page) => self.settings_window = Some(SettingsWindow::new(page)),
             Ask::Zoom(i, new) => self.change_zoom(i, new),
             Ask::ChooseBehind | Ask::OpenLook => {
                 let what = if matches!(ask, Ask::OpenLook) { Purpose::Look } else { Purpose::Behind };

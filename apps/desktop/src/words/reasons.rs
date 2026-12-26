@@ -222,7 +222,8 @@ mod tests {
     #[test]
     fn u5_every_reason_has_a_translation() {
         let rows = ALL[1].reasons;
-        let missing: Vec<_> = all_errors().into_iter().filter(|(t, _)| !ENGLISH_ONLY.contains(&t.as_str()) && !rows.iter().any(|(e, _)| holes(e, t).is_some())).collect();
+        // C10. Only a terminal ever shows what goes wrong in this one.
+        let missing: Vec<_> = all_errors().into_iter().filter(|(_, file)| !file.ends_with("cli/src/allow.rs")).filter(|(t, _)| !ENGLISH_ONLY.contains(&t.as_str()) && !rows.iter().any(|(e, _)| holes(e, t).is_some())).collect();
         assert!(missing.is_empty(), "{missing:#?}");
     }
 

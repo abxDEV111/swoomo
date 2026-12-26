@@ -17,6 +17,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 - Licence is `AGPL-3.0-or-later`, because x264 is GPL. Dependencies must fit it; `deny.toml` has the list. Do not copy code from Recordly or Cap.
 - Everyone who gets a package must be able to get its source: `scripts/package.sh` makes the source archive too. Publish it beside the packages.
 - Never record typed characters. Input tests handle pointer devices only.
+- What counts as a shortcut (C10) is decided only in `crates/keys/src/lib.rs`, for X11 and for Wayland. Never start `swoomo-keys` on the owner's desktop. Tests name a made-up helper with `SWOOMO_KEYS=PROGRAM`: it prints `ready 1`, and then lines such as `keys <ns> 29 31`.
 - Never open the real camera without the owner's yes. Tests use a made-up one: `SWOOMO_FAKE_CAMERA=1`, which the box scripts set, or `unplug:60` to pull its plug after 60 pictures.
 - Must run on old distributions: build for glibc 2.17, and load libpipewire, libinput and similar at runtime.
 - All timestamps are `CLOCK_MONOTONIC` nanoseconds.
@@ -65,6 +66,7 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 - `cargo run --release -p swoomo-cursors --example sheet -- out.png` draws every cursor in every style. `-p swoomo-notes --example notes-sheet` does it for texts and shapes.
 - Texts and shapes (E18, E19) are finished pictures from `crates/notes`, placed by `crates/export/src/note.rs`. The card (`notes.wgsl`) and the processor (`cpu.rs`) must place them with the same formulas.
 - A magnifying glass (Z5) is an `Item` of its own kind, and `Lens` in `crates/render`. It reads the original recording, so masks are already in it. `glasses` in `scene.wgsl` and in `cpu.rs` must stay the same.
+- Pressed keys (C10): `crates/export/src/keys.rs` says when each one shows, and `crates/notes/src/keys.rs` draws them. `swoomo record --fake --keys` presses four made-up ones in turn.
 - Title cards (E20) are segments without a recording in them. The top of `crates/project/src/cuts.rs` explains the three kinds of time. What moves by itself goes by running time. Ask `Cuts` for every time, and never add up its parts elsewhere.
 - The shape of the video (L3) is `Edit::shape`. Ask `Movie::canvas` for its size, never the recording. How far the picture may move is `Reach` and `Room` in `crates/motion/src/camera.rs`.
 - Looks, favourites and the look of the last video lie in the folder of the settings (`apps/desktop/src/shelf.rs`). Measurements and tests need another `HOME`, or they change the owner's. A new field of `Edit` must be sorted into look or not in `Edit::wear`; without that, nothing builds.

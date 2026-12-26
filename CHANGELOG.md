@@ -10,6 +10,15 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.20.0 (26 December 2026)
+
+### New
+
+- Shortcuts that you press, such as Ctrl+S, can be shown in the video. Switch that on in the settings, under Recording. What you type is never saved.
+- In the editor they have a row of their own. You choose drawn keys or a plain label, light or dark, their size, their place, and how long they stay. You can hide one, or all of a kind.
+- Esc, Enter, Tab, Delete, the arrows and F1 to F12 can be shown too when they are pressed alone. That is a second switch.
+- On Wayland, the desktop needs your permission for this once. The settings show the command for it.
+
 ## 0.19.0 (26 December 2026)
 
 ### New

@@ -1,10 +1,11 @@
-//! Captures a screen or window, its cursor and clicks.
+//! Captures a screen or window, its cursor, clicks and shortcuts.
 //!
 //! Every backend sends the same `Captured` values, stamped with
 //! `CLOCK_MONOTONIC` nanoseconds. The cursor is never part of the picture.
 
 mod fake;
 mod frame;
+mod keymap;
 pub mod portal;
 pub mod x11;
 
@@ -26,6 +27,8 @@ pub enum Captured {
     /// Sent before the first `Cursor` that uses it.
     CursorImage(CursorImage),
     Click { t: i64, button: u8 },
+    /// C10. A shortcut, such as "Ctrl" and "S". Never what somebody types.
+    Keys { t: i64, keys: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +54,12 @@ pub enum End {
 pub trait CaptureBackend: Send {
     /// Whether clicks will be reported.
     fn has_clicks(&self) -> bool;
+
+    /// C10. From now on, `run` reports shortcuts, and with `alone` also the few
+    /// keys that write nothing. False if that does not work here.
+    fn hear_keys(&mut self, _alone: bool) -> bool {
+        false
+    }
 
     /// Captures until `stop` is set or the source disappears. `out` runs on
     /// the capture thread, so it must return quickly.

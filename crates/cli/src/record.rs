@@ -10,7 +10,7 @@ use swoomo_capture::x11::{self, Target, X11};
 use swoomo_capture::{CaptureBackend, Fake};
 use swoomo_control::{Report, Request, Server, Who, config_folder, missing_folder, recordings_folder, write_report};
 use swoomo_project::{Backend, Rect, Source, SourceKind, Track};
-use swoomo_recorder::{Camera, DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Ended, Options, Recorder, Sound, State, Status, Warning};
+use swoomo_recorder::{Camera, Keys, DEFAULT_MAX_FILE, DEFAULT_MIN_FREE, Ended, Options, Recorder, Sound, State, Status, Warning};
 
 #[derive(Default)]
 pub struct Args {
@@ -27,6 +27,8 @@ pub struct Args {
     pub system: bool,
     /// R5. `Some(None)` is the first camera.
     pub camera: Option<Option<String>>,
+    /// C10.
+    pub keys: Option<Keys>,
     pub seconds: Option<f64>,
     pub delay: f64,
     /// Wait for the `begin` command instead of starting after `delay`.
@@ -138,6 +140,7 @@ fn run(a: &Args, server: &Server) -> anyhow::Result<Report> {
             Some(name) => Camera::Name(name),
             None => Camera::First,
         }),
+        keys: a.keys.clone(),
         min_free: DEFAULT_MIN_FREE,
         max_file: DEFAULT_MAX_FILE,
     })?;
@@ -237,6 +240,7 @@ fn explain(w: &Warning) -> String {
         Warning::NoCamera(why) => format!("recording without camera: {why}"),
         Warning::CameraStopped(why) => format!("{why}. The rest is not affected"),
         Warning::NoClicks => "clicks cannot be recorded here, so zooms will be estimated".into(),
+        Warning::NoKeys => "shortcuts cannot be recorded here. Settings, Recording says how to allow it".into(),
         Warning::LowDisk { free } => format!("only {} MB of disk space left", free / 1_000_000),
     }
 }
@@ -249,7 +253,7 @@ fn describe(s: &Status, dir: &std::path::Path) -> Value {
         State::Finished => "finished",
     };
     // The newest first, and last what was known from the start.
-    let (known, new): (Vec<_>, Vec<_>) = s.warnings.iter().rev().partition(|w| **w == Warning::NoClicks);
+    let (known, new): (Vec<_>, Vec<_>) = s.warnings.iter().rev().partition(|w| matches!(w, Warning::NoClicks | Warning::NoKeys));
     json!({
         "state": state,
         "seconds": s.recorded_ns as f64 / 1e9,

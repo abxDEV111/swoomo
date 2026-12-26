@@ -22,6 +22,8 @@ pub struct Rows {
     pub notes: Row,
     /// E9, E10. Highlights and masks.
     pub items: Row,
+    /// C10. Pressed shortcuts.
+    pub keys: Row,
     pub camera: Row,
     pub microphone: Row,
     pub system: Row,

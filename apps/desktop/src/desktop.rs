@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
-use swoomo_control::program;
+use swoomo_control::{lasting_command, program};
 use futures_util::StreamExt;
 use zbus::{Connection, Message, Proxy, block_on};
 use zbus::Variant;
@@ -391,6 +391,19 @@ fn clicks_work() -> bool {
     let _ = c.kill();
     let _ = c.wait();
     ready
+}
+
+/// C10. Whether shortcuts can be recorded here. Takes a moment.
+pub fn keys_work() -> bool {
+    // A test with a made-up helper wants to see what Wayland shows.
+    (on_x11() && std::env::var_os("SWOOMO_KEYS").is_none()) || swoomo_capture::portal::may_hear_keys()
+}
+
+/// C10. What allows it. A package puts `swoomo` where everybody finds it.
+pub fn allow_keys() -> String {
+    let swoomo = lasting_command();
+    let name = if swoomo.starts_with("/usr/bin") { "swoomo".into() } else { format!("'{}'", swoomo.display()) };
+    format!("sudo {name} allow-keys")
 }
 
 /// Takes a moment, so call it off the drawing thread.

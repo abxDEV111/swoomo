@@ -10,6 +10,7 @@ use crate::theme::{colors, medium, mix, named, pulled_along, taken};
 use crate::words::editor as w;
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::ops::Range;
+use swoomo_export::Shortcut;
 use swoomo_project::{CameraLook, Item, View, ZoomPart};
 
 const CORNERS: f32 = 7.0;
@@ -62,6 +63,22 @@ fn moved(n: &Now, was: &Range<i64>, t: i64, room: &Range<i64>) -> Range<i64> {
     let by = [n.near_run(t).map(|v| v - t), n.near_run(t + long).map(|v| v - t - long)].into_iter().flatten().min_by_key(|v| v.abs()).unwrap_or(0);
     let start = (t + by).clamp(room.start, room.end - long);
     start..start + long
+}
+
+/// C10. The longest part of a hidden shortcut's place where no other one stands.
+/// It may be empty. Hidden ones come last in `all`.
+fn free(all: &[Shortcut], i: usize) -> Range<i64> {
+    let place = &all[i].place;
+    let end = all.get(i + 1).map_or(place.end, |n| place.end.min(n.place.start)).max(place.start);
+    let (mut best, mut from) = (place.start..place.start, place.start);
+    for s in all.iter().filter(|s| !s.hidden).map(|s| &s.place).chain([&(end..end)]) {
+        let to = s.start.clamp(from, end);
+        if to - from > best.end - best.start {
+            best = from..to;
+        }
+        from = from.max(s.end).min(end);
+    }
+    best
 }
 
 /// E6. How loud a sound is, and where it plays.
@@ -290,6 +307,72 @@ impl Timeline {
         act
     }
 
+    /// C10. The pressed shortcuts. Only their ends can be pulled: when somebody
+    /// pressed them stays as it is. Hidden ones are faint, and stand where the
+    /// others leave room. Without any, a small mark is left to click on.
+    pub(super) fn shortcuts(&mut self, ui: &Ui, row: Rect, n: &Now) -> Option<Act> {
+        let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
+        let whole = g.cuts.run(g.cuts.length());
+        let locked = g.locked(Lane::Keys);
+        let (mut act, mut busy) = (None, false);
+        for (i, k) in g.keys.iter().enumerate() {
+            const MARK: f32 = 23.0;
+            let (place, number) = (&k.place, k.number);
+            let mut b = Rect::from_x_y_ranges(s.x(place.start) + 0.5..=s.x(place.end) - 0.5, row.y_range());
+            if k.hidden {
+                let r = free(g.keys, i);
+                let left = s.x(if r.is_empty() { place.start } else { r.start }) + 0.5;
+                let least = b.width().min(MARK);
+                b = Rect::from_x_y_ranges(left..=(s.x(r.end) - 0.5).max(left + least), row.y_range());
+            }
+            if !b.intersects(ui.clip_rect()) {
+                continue;
+            }
+            let keys = g.presses[number].keys.join("+");
+            let chosen = self.chosen.has(Thing::Key(number));
+            let mut lit = chosen;
+            let r = ui.interact(b, id(("key", number)), if locked { Sense::hover() } else { Sense::click() });
+            named(&r, &(w().key_say)(&keys, &clock(place.start), k.hidden), Some(chosen));
+            lit |= !locked && (r.hovered() || r.has_focus());
+            if r.clicked() && self.choose(ui, g, Thing::Key(number)) {
+                act = Some(n.show(r.interact_pointer_pos().unwrap_or(b.center())));
+            }
+            let width = 9.0f32.min(b.width() / 4.0);
+            for start in [true, false].into_iter().filter(|_| !locked && !k.hidden) {
+                let x = if start { b.left() + width / 2.0 } else { b.right() - width / 2.0 };
+                let grip = Rect::from_center_size(pos2(x, b.center().y), vec2(width, b.height()));
+                if !grip.intersects(ui.clip_rect()) {
+                    continue;
+                }
+                let r = ui.interact(grip, id(("key end", number, start)), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                let name = if start { w().key_start } else { w().key_end }(i + 1);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &name));
+                lit |= r.hovered() || r.dragged();
+                if taken(&r) {
+                    self.held_item = Some((Lane::Keys, g.cuts.run_of(place)));
+                }
+                busy |= r.dragged();
+                if let (Some(at), Some((_, was))) = (pulled_along(&r, s.x(if start { place.start } else { place.end })), &self.held_item) {
+                    let t = g.cuts.run(s.t(at));
+                    let t = n.near_run(t).unwrap_or(t);
+                    let least = Item::LEAST.min(was.end - was.start);
+                    let to = if start { t.clamp(0, was.end - least)..was.end } else { was.start..t.clamp(was.start + least, whole) };
+                    self.chosen.set(Thing::Key(number));
+                    act = Some(Act::Key(number, g.cuts.place_of(&to)));
+                }
+            }
+            let ink = bar(p, b, c.keys, State { chosen, lit, faint: g.rows.keys.hidden || k.hidden });
+            if lit && !k.hidden {
+                grips(p, b, 12.0, c.ink);
+            }
+            label(p, b.intersect(ui.clip_rect()), if lit { 12.0 } else { 9.0 }, &keys, ink, |at, c| icon(p, if k.hidden { Icon::EyeOff } else { Icon::Press }, at, 14.0, c), 14.0);
+        }
+        if !busy && self.held_item.as_ref().is_some_and(|h| h.0 == Lane::Keys) {
+            self.held_item = None;
+        }
+        act
+    }
+
     /// L5. What the camera shows, from when to when.
     pub(super) fn parts(&mut self, ui: &Ui, row: Rect, n: &Now, track: &Track) -> Option<Act> {
         let (g, s, p, c) = (n.g, &n.s, ui.painter(), colors());
@@ -362,5 +445,18 @@ impl Timeline {
             }
         }
         act
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c10_hidden_shortcuts_stand_where_there_is_room() {
+        let all: Vec<Shortcut> = [(0..30, false), (50..80, false), (10..40, true), (35..90, true), (60..75, true)].into_iter().enumerate().map(|(number, (place, hidden))| Shortcut { number, place, presses: vec![], hidden }).collect();
+        // Up to the next hidden one, before one that shows, and nowhere at all.
+        assert_eq!((free(&all, 2), free(&all, 3)), (30..35, 35..50));
+        assert!(free(&all, 4).is_empty());
     }
 }

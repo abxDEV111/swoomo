@@ -159,7 +159,7 @@ words! { Bar {
     screen_asks: "Ready. Your desktop asks what to share the first time.",
     screen_none: "This desktop offers no way to record the screen.",
     clicks_good: "Ready. Zooms can follow your clicks.",
-    clicks_wayland: "Ready. Swoomo reads mice and touchpads only, never the keyboard.",
+    clicks_wayland: "Ready. For your clicks, Swoomo reads mice and touchpads only.",
     clicks_missing: "Swoomo may not see your clicks, so zooms have to guess. This command allows it for mice and touchpads, never for the keyboard. Your other programs could then see clicks too.",
     sound_good: "Microphone and desktop sound are ready.",
     sound_no_microphone: "Desktop sound is ready. No microphone was found.",

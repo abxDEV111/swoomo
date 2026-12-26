@@ -45,6 +45,14 @@ words! { Settings {
     copy: "Copy",
     copy_command: "Copy the command",
 
+    keys: "Pressed keys",
+    keys_save: "Save the shortcuts that I press",
+    keys_save_about: "Such as Ctrl+S, so that you can show them in the video. What you type is never saved.",
+    keys_alone: "Also keys that are pressed alone",
+    keys_alone_about: "Only Esc, Enter, Tab, Delete, the arrows and F1 to F12. Never a letter or a number.",
+    keys_permission: "This desktop needs your permission",
+    keys_permission_about: "On Wayland, no program may see the keyboard. This command allows it for Swoomo’s small helper. It passes on shortcuts and nothing else.",
+
     // Editor
     small_copy: "Small copy for fast editing (proxy)",
     small_copy_about: "Swoomo makes it when you open a recording. Off: it takes no time and no room, but jumping to another moment is slower, and 4K may not play smoothly.",

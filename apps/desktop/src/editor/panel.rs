@@ -5,11 +5,13 @@ use super::behind::Behind;
 use super::camera;
 use super::hearing::Hearing;
 use super::looks::Looks;
+use super::press;
 use super::rail::Group;
 use super::sound;
 use super::timeline::{Lane, clock};
 use crate::icons::{Icon, icon};
 use crate::settings::NewLook;
+use crate::settings_window::Page;
 use crate::shelf::Shelf;
 use crate::theme::{PERCENT, PIXELS, SECONDS, TIMES, Unit, button, colors, cut_off, dim, fitted, gradient, heading, named, segments, slider, small_button, strong, switch, toggle};
 use crate::words::editor as w;
@@ -60,6 +62,10 @@ pub enum Ask {
     CutAtMarkers,
     /// E19. Start or stop drawing with the mouse.
     Draw(bool),
+    /// C10. Hide the shortcut with this number, or show it again.
+    HideKey(usize, bool),
+    /// U3. Open the settings of the app.
+    Settings(Page),
     /// Z3. This zoom gets these settings.
     Zoom(usize, ZoomPart),
     /// L1. Choose a picture for behind the recording.
@@ -76,6 +82,7 @@ pub enum Ask {
 
 /// What the groups of settings need to know about the video.
 pub struct Video<'a> {
+    pub movie: &'a Movie,
     pub cuts: &'a Cuts,
     /// L5. The camera part to show.
     pub part: Option<usize>,
@@ -247,6 +254,11 @@ impl Panel {
                     edit.frame = on.then(|| self.frame.clone());
                 }
             }
+            if group == Group::Keys && !video.movie.presses().is_empty() {
+                let mut on = !edit.rows.keys.hidden;
+                toggle(ui, &mut on, w().keys_switch);
+                edit.rows.keys.hidden = !on;
+            }
         });
         let mut ask = None;
         body(ui, group, |ui| match group {
@@ -254,6 +266,7 @@ impl Panel {
             Group::Looks => ask = self.looks.show(ui, edit, &mut self.behind, video.own, video.new_look),
             Group::Cursor => self.cursor(ui, edit),
             Group::Clicks => clicks(ui, edit),
+            Group::Keys => ask = press::settings(ui, edit, video.movie, video.cuts),
             Group::Zoom => self.zoom(ui, edit),
             Group::Sound => sound::settings(ui, edit, video.hearing, video.lanes),
             Group::Camera => {

@@ -5,8 +5,8 @@ use crate::item::{COMES, in_video_between};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use swoomo_notes::{Added, Extent, Letters, Painter, Scale};
-use swoomo_project::{Cuts, Edit, Motion, Note, NoteKind, Wall};
+use swoomo_notes::{Added, Caps, Extent, Letters, Painter, Scale};
+use swoomo_project::{Cuts, Edit, KeyStyle, Motion, Note, NoteKind, Wall};
 use swoomo_render::{Area, NoteAt, NoteImage};
 
 /// Typing takes this long for each letter, and never more than this part of the
@@ -32,6 +32,8 @@ struct Room {
     painter: Painter,
     pictures: Vec<Kept>,
     known: Vec<Known>,
+    /// C10. The last ones come last.
+    caps: Vec<KeptCaps>,
     turn: u64,
 }
 
@@ -44,6 +46,26 @@ struct Kept {
     level: f32,
     image: Arc<NoteImage>,
     used: u64,
+}
+
+struct KeptCaps {
+    keys: Vec<String>,
+    look: (KeyStyle, bool),
+    size: (f32, f32),
+    /// The editor and an export may need it in two sizes.
+    drawn: Vec<DrawnCaps>,
+}
+
+/// C10. A picture of pressed keys.
+#[derive(Clone)]
+pub(crate) struct DrawnCaps {
+    pub image: Arc<NoteImage>,
+    /// Its corner, from that of the keys without their shadow.
+    pub left: f32,
+    pub top: f32,
+    /// The keys on the canvas, and pixels for each one of it.
+    pub size: (f32, f32),
+    pub pixels: f32,
 }
 
 struct Known {
@@ -69,7 +91,7 @@ impl Notes {
         work(room.get_or_insert_with(|| {
             let painter = Painter::new(self.folder.clone());
             let _ = self.fonts.set(painter.names());
-            Room { painter, pictures: vec![], known: vec![], turn: 0 }
+            Room { painter, pictures: vec![], known: vec![], caps: vec![], turn: 0 }
         }))
     }
 
@@ -97,6 +119,35 @@ impl Notes {
     /// Copies a picture into the project.
     pub fn add_picture(&self, from: &Path) -> anyhow::Result<Added> {
         swoomo_notes::add_picture(from, &self.folder)
+    }
+
+    /// C10. Pressed keys. `pixels` says how large to draw them, for this width.
+    pub(crate) fn caps(&self, c: &Caps, pixels: impl Fn(f32) -> f32) -> Option<DrawnCaps> {
+        self.with(|r| {
+            let look = (c.style, c.dark);
+            let mut k = match r.caps.iter().position(|k| k.keys == c.keys && k.look == look) {
+                Some(i) => r.caps.remove(i),
+                None => KeptCaps { keys: c.keys.to_vec(), look, size: r.painter.caps_size(c), drawn: vec![] },
+            };
+            let pixels = pixels(k.size.0);
+            let found = match k.drawn.iter().find(|d| d.pixels == pixels) {
+                Some(d) => Some(d.clone()),
+                None => r.painter.caps(c, pixels).map(|d| {
+                    let image = Arc::new(NoteImage { width: d.width, height: d.height, rgba: d.rgba });
+                    let d = DrawnCaps { image, left: d.left as f32, top: d.top as f32, size: k.size, pixels };
+                    if k.drawn.len() > 1 {
+                        k.drawn.remove(0);
+                    }
+                    k.drawn.push(d.clone());
+                    d
+                }),
+            };
+            if r.caps.len() >= 24 {
+                r.caps.remove(0);
+            }
+            r.caps.push(k);
+            found
+        })
     }
 
     /// Whether no font of this computer has some of its letters.

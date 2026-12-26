@@ -90,6 +90,9 @@ pub struct Settings {
     /// R8. In seconds, 0 for none.
     #[serde(deserialize_with = "seconds")]
     pub countdown: u32,
+    /// C10. Save pressed shortcuts, and also the few keys that write nothing.
+    pub keys: bool,
+    pub keys_alone: bool,
     pub toggle_key: String,
     pub pause_key: String,
     pub setup_seen: bool,
@@ -145,6 +148,8 @@ impl Default for Settings {
             camera: false,
             camera_name: None,
             countdown: 3,
+            keys: false,
+            keys_alone: false,
             toggle_key: "Ctrl+Alt+R".into(),
             pause_key: "Ctrl+Alt+P".into(),
             setup_seen: false,
