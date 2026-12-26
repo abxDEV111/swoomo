@@ -15,6 +15,7 @@ pub use cpu::Cpu;
 pub use gpu::Gpu;
 
 use anyhow::ensure;
+use std::ops::Range;
 use std::sync::Arc;
 use swoomo_media::{Frame, Image};
 
@@ -69,6 +70,9 @@ pub struct Scene {
     pub dim: f32,
     /// At most `MOST_LIGHTS` are drawn.
     pub lights: Vec<Light>,
+    /// Z5. Over the recording and its background, below the texts. At most
+    /// `MOST_LENSES` are drawn.
+    pub lenses: Vec<Lens>,
     /// Around clicks, below the pointer. At most `MOST_RINGS` are drawn.
     pub rings: Vec<Ring>,
     pub cursor: Option<CursorAt>,
@@ -153,6 +157,9 @@ impl NoteImage {
 
 pub const MOST_RINGS: usize = 8;
 pub const MOST_LIGHTS: usize = 8;
+pub const MOST_LENSES: usize = 4;
+/// How bright the line at the very edge of a glass is.
+const RIM: f32 = 0.55;
 
 /// E10. A part of the recording that stays as bright as it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -165,6 +172,40 @@ pub struct Light {
     pub part: f32,
     /// The width of the bright line around it, and how much that shows.
     pub edge: (f32, f32),
+}
+
+/// Z5. A round magnifying glass. What lies in its middle stays there, and all
+/// around it is larger. It shows the recording without its highlights, and what
+/// lies behind the recording.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lens {
+    pub x: f32,
+    pub y: f32,
+    /// To the outer edge.
+    pub radius: f32,
+    /// How many times larger, 1.0 or more.
+    pub level: f32,
+    /// The width of the white line, inside of the edge.
+    pub line: f32,
+    /// The width of a thin grey line at its very edge. Without it, nobody would
+    /// see the glass on a white page.
+    pub rim: f32,
+    pub shadow: Shadow,
+    /// 0.0 to 1.0.
+    pub alpha: f32,
+}
+
+impl Lens {
+    /// How far from its middle it changes something.
+    fn reach(&self, zoom: f32) -> f32 {
+        let shadow = if self.shadow.strength > 0.0 { self.shadow.blur + self.shadow.down.abs() } else { 0.0 };
+        self.radius + shadow + 1.0 / zoom
+    }
+
+    fn is_valid(&self) -> bool {
+        let all = [self.x, self.y, self.radius, self.level, self.line, self.rim, self.shadow.strength, self.shadow.blur, self.shadow.down, self.alpha];
+        all.iter().all(|v| v.is_finite()) && self.radius > 0.0 && self.level >= 1.0
+    }
 }
 
 /// A ring, or a dot when it is twice as wide as its radius.
@@ -324,6 +365,7 @@ fn check(scene: &Scene, recording: &Frame, cursors: usize) -> anyhow::Result<()>
     let fine = |l: &Light| l.area.is_valid() && [l.corner, l.soft, l.part, l.edge.0, l.edge.1].iter().all(|v| v.is_finite());
     ensure!(scene.wall.as_ref().is_none_or(|w| w.is_whole()), "the background has no picture");
     ensure!(scene.dim.is_finite() && scene.lights.iter().all(fine), "a highlight has no place");
+    ensure!(scene.lenses.iter().all(Lens::is_valid), "a magnifying glass has no place");
     for n in &scene.notes {
         let i = &n.image;
         let clip = n.clip.is_none_or(|(a, corner)| a.is_valid() && corner.is_finite());
@@ -346,27 +388,41 @@ struct Plan {
     picture_corner: f32,
     columns: taps::Taps,
     rows: taps::Taps,
+    /// From where to where the recording may be read, across and down.
+    part: (Range<u32>, Range<u32>),
+}
+
+/// The part of the recording along one axis: nothing outside the chosen part may
+/// show, not even blended in.
+fn part(from: f32, size: f32, whole: u32) -> Range<u32> {
+    let first = from.floor().max(0.0) as u32;
+    let last = (from + size).ceil().min(whole as f32) as u32;
+    first..last.max(first + 1).min(whole)
+}
+
+/// Along one axis, for `out` pixels from the canvas position `left` on. The card
+/// shows `source` at `at`: both a start and a size.
+fn axis(out: u32, left: f64, zoom: f64, at: (f32, f32), source: (f32, f32), part: Range<u32>) -> taps::Taps {
+    // Recording pixels for each output pixel, and where the first one lands.
+    let step = f64::from(source.1) / (f64::from(at.1) * zoom);
+    let start = f64::from(source.0) + (left - f64::from(at.0)) / f64::from(at.1) * f64::from(source.1);
+    taps::Taps::new(out, start, step, part)
 }
 
 impl Plan {
     fn new(s: &Scene, width: u32, height: u32, recording: (u32, u32)) -> Self {
         let picture = s.card.shrink(s.inset);
         let zoom = width as f32 / s.view.width;
-        let axis = |out: u32, view: f32, at: f32, size: f32, from: f32, part: f32, whole: u32| {
-            // Recording pixels for each output pixel, and where the first one lands.
-            let step = f64::from(part) / (f64::from(size) * f64::from(zoom));
-            let start = f64::from(from) + (f64::from(view) - f64::from(at)) / f64::from(size) * f64::from(part);
-            // Nothing outside the chosen part may show, not even blended in.
-            let first = (f64::from(from).floor().max(0.0)) as u32;
-            let last = (f64::from(from + part).ceil().min(f64::from(whole))) as u32;
-            taps::Taps::new(out, start, step, first..last.max(first + 1).min(whole))
-        };
+        let (p, from) = (&picture, &s.source);
+        let part = (part(from.x, from.width, recording.0), part(from.y, from.height, recording.1));
+        let z = f64::from(zoom);
         Self {
             zoom,
             picture,
             picture_corner: (s.corner - s.inset).max(0.0),
-            columns: axis(width, s.view.x, picture.x, picture.width, s.source.x, s.source.width, recording.0),
-            rows: axis(height, s.view.y, picture.y, picture.height, s.source.y, s.source.height, recording.1),
+            columns: axis(width, f64::from(s.view.x), z, (p.x, p.width), (from.x, from.width), part.0.clone()),
+            rows: axis(height, f64::from(s.view.y), z, (p.y, p.height), (from.y, from.height), part.1.clone()),
+            part,
         }
     }
 }

@@ -767,7 +767,7 @@ fn sizes_and_shapes() {
     }
 }
 
-/// L5, L6: the preview and the finished video show the same in every view and
+/// L5, L6, Z5: the preview and the finished video show the same in every view and
 /// on the way from one to the next, and each view shows what it should.
 #[test]
 fn l5_the_preview_matches_the_export_in_every_view() {
@@ -787,7 +787,11 @@ fn l5_the_preview_matches_the_export_in_every_view() {
         Note { moves: false, comes: Motion::Typed, style: TextStyle::Accent, color: Note::ACCENT, ..text("Нажмите", 0.8, 1300) },
         Note { comes: Motion::Slide, goes: Motion::Pop, ..Note { start: 400_000_000, end: 5_000_000_000, ..Note::new(NoteKind::Arrow, 16.0 / 9.0) } },
     ];
-    let edit = Edit { camera: look, notes, ..Edit::default() };
+    // Z5. A glass at the mouse, one at a spot, and a mask that both show.
+    let item = |start: i64, end: i64| Item { start: start * 1_000_000, end: end * 1_000_000, ..Item::default() };
+    let glass = Item { kind: Kind::Magnify, comes: Comes::Grow, ..item(400, 2700) };
+    let items = vec![Item { follow: true, ..glass }, Item { x: 0.7, y: 0.3, size: 0.5, level: 3.0, ..glass }, Item { kind: Kind::Pixels, ..item(0, 5000) }, Item { comes: Comes::Fade, x: 0.0, y: 0.9, ..Item { kind: Kind::Magnify, ..item(3000, 5200) } }];
+    let edit = Edit { camera: look, notes, items, ..Edit::default() };
     let settings = Settings { lines: Some(360), fps: 60, quality: Quality::High };
     let out = dir.path().join("views.mp4");
     swoomo_export::export(&p, &edit, &settings, &out, |_| true).unwrap();
@@ -1099,6 +1103,7 @@ fn e9_a_secret_under_a_mask_never_shows() {
     // The mask is exactly as large and as long as the secret.
     let mask = |kind| Item { start: FROM, end: TO, x: 301.0 / 1280.0, y: 203.0 / 720.0, width: 400.0 / 1280.0, height: 120.0 / 720.0, kind, ..Item::default() };
     let zoom = |start: i64, end: i64, x, y, level| ZoomPart { start: start * S / 10, end: end * S / 10, x, y, level, stay: true, ..ZoomPart::default() };
+    let glass = |x, y, level| Item { start: 0, end: 3 * S, x, y, level, size: 0.4, kind: Kind::Magnify, ..Item::default() };
     // One zoom looks at a corner of it, one is still moving at its end.
     let zooms = Some(vec![zoom(3, 11, 0.24, 0.29, 4.0), zoom(12, 18, 0.54, 0.44, 2.3)]);
     let clip = |start: i64, end: i64, speed| Clip::new(start * S / 10, end * S / 10, speed);
@@ -1110,12 +1115,14 @@ fn e9_a_secret_under_a_mask_never_shows() {
         ("zoomed", Edit { zooms: zooms.clone(), ..grey.clone() }),
         ("cropped", Edit { zooms, crop: Some(Crop { x: 0.3, y: 0.1, width: 0.5, height: 0.4 }), ..grey.clone() }),
         ("cut and fast", Edit { clips: vec![clip(3, 10, 1.7), clip(11, 19, 0.5)], ..grey.clone() }),
+        // Z5. One glass in the middle of the secret, and one over its corner.
+        ("under glasses", Edit { items: vec![glass(0.39, 0.365, 4.0), glass(0.236, 0.283, 2.0)], ..grey.clone() }),
     ];
     let copy = Arc::new(Small::open(&movie, Some(cache.path())).unwrap());
     copy.make(&movie, || 0, || true);
     let kinds = [None, Some(Kind::Cover), Some(Kind::Pixels), Some(Kind::Blur)];
     let see = |plain: &Edit, kind: Option<Kind>| {
-        let look = Look::new(&movie, &Edit { items: kind.map(mask).into_iter().collect(), ..plain.clone() }).unwrap();
+        let look = Look::new(&movie, &Edit { items: kind.map(mask).into_iter().chain(plain.items.clone()).collect(), ..plain.clone() }).unwrap();
         let (mut player, mut jumps) = (movie.player(), movie.player());
         jumps.use_small(copy.clone());
         let mut drawers = [Renderer::new(SIZE.0, SIZE.1, Format::Bgrx, look.cursors(SIZE)).unwrap(), Renderer::Cpu(Cpu::new(SIZE.0, SIZE.1, Format::Bgrx, look.cursors(SIZE)).unwrap())];
@@ -1248,6 +1255,66 @@ fn e10_the_light_stands_where_it_was_put() {
     }
     println!("{checked} pictures checked");
     assert!(checked > 800);
+}
+
+/// Z5: the glass makes the right spot larger, in zooms, crops, shapes and beside
+/// the camera. At the pointer, it always has the same size, and at a spot, it
+/// always shows the same.
+#[test]
+fn z5_the_glass_stands_where_it_was_put() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let camera = swoomo_recorder::Camera::Fake(swoomo_camera::Fake { width: 256, height: 144, ..Default::default() });
+    let p = record_with(dir.path(), Fake::default(), None, &[3000], Some(camera));
+    let movie = Movie::open(&p).unwrap();
+    assert!(movie.has_pointer());
+    let ms = |v: i64| v * 1_000_000;
+    let glass = Item { start: ms(500), end: ms(2500), x: 0.5, y: 0.45, kind: Kind::Magnify, comes: Comes::AtOnce, ..Item::default() };
+    let zooms = Some(vec![ZoomPart { start: ms(1000), end: ms(2200), level: 2.0, x: 0.5, y: 0.4, stay: true, ..ZoomPart::default() }]);
+    let crop = Some(Crop { x: 0.1, y: 0.2, width: 0.7, height: 0.7 });
+    let (mut checked, mut gone, whole) = (0, 0, movie.shape(None));
+    let shapes = [None, Some((9, 16)), Some((3, 1))];
+    for (crop, view, shape) in [(None, View::Screen), (crop, View::Small), (None, View::Split), (crop, View::Split)].iter().flat_map(|(c, v)| shapes.map(|s| (*c, *v, s))) {
+        for follow in [false, true] {
+            let edit = Edit { crop, shape, camera: views(&[(0, view)]), zooms: zooms.clone(), items: vec![Item { follow, ..glass }], ..Edit::default() };
+            let look = Look::new(&movie, &edit).unwrap();
+            let size = movie.size(&edit, None);
+            let mut shown: Vec<f32> = vec![];
+            for n in 0..movie.length() * 60 / 1_000_000_000 {
+                let t = n * 1_000_000_000 / 60;
+                let s = look.scene(t, size);
+                if !(ms(500)..ms(2500)).contains(&t) {
+                    assert_eq!(s.lenses.len(), 0);
+                    continue;
+                }
+                let held = look.held(t).unwrap();
+                let at = if follow { held.mouse.unwrap() } else { (0.5, 0.45) };
+                // Its middle was cropped away, or lies behind the edge of its place.
+                let Some(l) = s.lenses.first() else {
+                    gone += 1;
+                    continue;
+                };
+                let picture = s.card.shrink(s.inset);
+                let k = s.source.width / picture.width;
+                let own = ((l.x - picture.x) * k + s.source.x, (l.y - picture.y) * k + s.source.y);
+                assert!((own.0 - at.0 * whole.0).abs() < 0.6 && (own.1 - at.1 * whole.1).abs() < 0.6, "{view:?} {shape:?} {follow} {t}: {own:?} {at:?}");
+                if let (true, Some(c)) = (follow, s.cursor) {
+                    assert!((l.x - c.x).abs() < 1.0 && (l.y - c.y).abs() < 1.0);
+                }
+                // From side to side in the video, and of the recording.
+                let zoom = size.0 as f32 / s.view.width;
+                shown.push(if follow { l.radius * zoom } else { l.radius * k });
+                // The circle in the editor lies on it.
+                let by = if follow { held.level / held.close } else { held.level };
+                assert!((size.0.min(size.1) as f32 * 0.15 * by - l.radius * zoom).abs() < 0.6, "{view:?} {shape:?} {follow} {t}: {l:?} {held:?}");
+                checked += 1;
+            }
+            let (least, most) = shown.iter().fold((f32::MAX, 0f32), |(a, b), v| (a.min(*v), b.max(*v)));
+            assert!(shown.is_empty() || most - least < 0.02 * most, "{view:?} {shape:?} {follow}: {least} to {most}");
+        }
+    }
+    println!("{checked} pictures checked, in {gone} its middle was not there");
+    assert!(checked > 1500);
 }
 
 /// E18, E19: texts and shapes stay within one pixel of their place in every
@@ -1426,7 +1493,9 @@ fn close(a: &swoomo_render::Scene, b: &swoomo_render::Scene) -> bool {
     };
     let notes = a.notes.len() == b.notes.len() && a.notes.iter().zip(&b.notes).all(|(a, b)| near(a.area, b.area) && (a.alpha - b.alpha).abs() < 1e-3 && a.above == b.above);
     let lights = a.lights.len() == b.lights.len() && (a.dim - b.dim).abs() < 1e-3 && a.lights.iter().zip(&b.lights).all(|(a, b)| near(a.area, b.area));
-    near(a.view, b.view) && near(a.card, b.card) && near(a.source, b.source) && a.rings.len() == b.rings.len() && camera && cursor && notes && lights
+    let glass = |l: &swoomo_render::Lens| swoomo_render::Area::new(l.x, l.y, l.radius, l.alpha);
+    let lenses = a.lenses.len() == b.lenses.len() && a.lenses.iter().zip(&b.lenses).all(|(a, b)| near(glass(a), glass(b)) && (a.level - b.level).abs() < 0.01);
+    near(a.view, b.view) && near(a.card, b.card) && near(a.source, b.source) && a.rings.len() == b.rings.len() && camera && cursor && notes && lights && lenses
 }
 
 /// E20: the finished file and the editor show the same card, drawn by the

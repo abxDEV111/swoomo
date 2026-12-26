@@ -224,7 +224,14 @@ impl Timeline {
             if !b.intersects(ui.clip_rect()) {
                 continue;
             }
-            let (sign, name) = if notes { note::look(&g.notes[*i]) } else { let l = item::look(g.kinds[*i].kind); (l.0, l.1.to_owned()) };
+            // On the bar stands less than what a screen reader says.
+            let (sign, name, short) = if notes {
+                let l = note::look(&g.notes[*i]);
+                (l.0, l.1.clone(), l.1)
+            } else {
+                let l = item::look(g.kinds[*i].kind);
+                (l.0, l.1.to_owned(), item::on_bar(&g.kinds[*i]))
+            };
             let chosen = self.chosen.has(thing(*i));
             let mut lit = chosen;
             let r = ui.interact(b, id((lane, i)), if locked { Sense::hover() } else { Sense::click_and_drag() });
@@ -275,7 +282,7 @@ impl Timeline {
             if lit {
                 grips(p, b, 12.0, c.ink);
             }
-            label(p, b.intersect(ui.clip_rect()), if lit { 12.0 } else { 9.0 }, &name, ink, |at, c| icon(p, sign, at, 14.0, c), 14.0);
+            label(p, b.intersect(ui.clip_rect()), if lit { 12.0 } else { 9.0 }, &short, ink, |at, c| icon(p, sign, at, 14.0, c), 14.0);
         }
         if !busy && self.held_item.as_ref().is_some_and(|h| h.0 == lane) {
             self.held_item = None;

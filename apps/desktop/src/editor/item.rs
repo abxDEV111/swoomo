@@ -1,10 +1,11 @@
-//! E9, E10. Highlights and masks in the editor: where they stand on the
+//! E9, E10, Z5. Highlights, masks and magnifying glasses in the editor: where they stand on the
 //! timeline, the settings of one, and choosing its place in the picture.
 
-use super::crop::{fitted, handles, squares};
+use super::crop::{fitted, handles, square, squares};
 use super::panel::{COLORS, swatches};
+use super::timeline::times;
 use crate::icons::Icon;
-use crate::theme::{PERCENT, PIXELS, colors, dim, heading, named, pulled, segments, slider, switch};
+use crate::theme::{PERCENT, PIXELS, TIMES, colors, dim, heading, named, pulled, segments, slider, switch};
 use crate::words::editor as w;
 use eframe::egui::{self, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
 use std::ops::Range;
@@ -17,7 +18,13 @@ pub fn look(kind: Kind) -> (Icon, &'static str) {
         Kind::Blur => (Icon::Dots, w().blur),
         Kind::Pixels => (Icon::Pixels, w().pixels),
         Kind::Cover => (Icon::Cover, w().cover),
+        Kind::Magnify => (Icon::Lens, w().magnifying_glass),
     }
+}
+
+/// What stands on its bar. Of a glass, how much larger it makes things.
+pub fn on_bar(i: &Item) -> String {
+    if i.kind == Kind::Magnify { times((i.level * 10.0).round() / 10.0) } else { look(i.kind).1.into() }
 }
 
 /// Those that are left after the cuts.
@@ -80,7 +87,11 @@ pub fn new_place(kind: Kind, now: i64, cuts: &Cuts) -> New {
 }
 
 /// The settings of one. `shape` is the recorded picture's width and height.
-pub fn settings(ui: &mut Ui, i: &mut Item, shape: (f32, f32)) {
+/// `pointer` says whether it is known where the mouse was.
+pub fn settings(ui: &mut Ui, i: &mut Item, shape: (f32, f32), pointer: bool) {
+    if i.kind == Kind::Magnify {
+        return glass_settings(ui, i, pointer);
+    }
     segments(ui, &mut i.kind, &[Kind::Highlight, Kind::Blur, Kind::Pixels, Kind::Cover].map(|k| (k, look(k).1)));
     if i.kind.hides() {
         ui.label(dim(w().mask_hint));
@@ -105,10 +116,64 @@ pub fn settings(ui: &mut Ui, i: &mut Item, shape: (f32, f32)) {
     }
     slider(ui, w().soft_edge, &mut i.soft, Item::SOFT, PIXELS, None);
     switch(ui, &mut i.edge, w().bright_edge);
-    heading(ui, w().comes);
-    segments(ui, &mut i.comes, &[(Comes::Fade, w().fade), (Comes::Grow, w().grow), (Comes::AtOnce, w().comes_at_once)]);
+    comes(ui, i);
     switch(ui, &mut i.follow, w().follows);
     ui.label(dim(if i.follow { w().follows_hint } else { w().light_hint }));
+}
+
+fn comes(ui: &mut Ui, i: &mut Item) {
+    heading(ui, w().comes);
+    segments(ui, &mut i.comes, &[(Comes::Fade, w().fade), (Comes::Grow, w().grow), (Comes::AtOnce, w().comes_at_once)]);
+}
+
+/// Z5. A new one, with its middle at a spot of the recorded picture.
+pub fn glass((x, y): (f32, f32), follow: bool) -> Item {
+    Item { kind: Kind::Magnify, x, y, follow, comes: Comes::Grow, ..Item::default() }
+}
+
+fn glass_settings(ui: &mut Ui, i: &mut Item, pointer: bool) {
+    if pointer {
+        segments(ui, &mut i.follow, &[(true, w().follows), (false, w().stays_at_spot)]);
+    }
+    slider(ui, w().strength, &mut i.level, Item::LEVELS, TIMES, None);
+    slider(ui, w().size, &mut i.size, Item::SIZES, PERCENT, None);
+    slider(ui, w().edge, &mut i.line, Item::LINES, PIXELS, None);
+    slider(ui, w().shadow, &mut i.shadow, 0.0..=1.0, PERCENT, None);
+    comes(ui, i);
+    ui.label(dim(if pointer && i.follow { w().glass_mouse_hint } else { w().glass_spot_hint }));
+}
+
+/// Z5. The circle around a glass. Each side can be pulled, and one that stays at
+/// a spot can be moved.
+fn glass_over(ui: &mut Ui, place: Rect, whole: Rect, held: &Held, i: &mut Item) {
+    let mouse = held.mouse.filter(|_| i.follow);
+    let by = place.width().min(place.height()) / 2.0 * if mouse.is_some() { held.level / held.close } else { held.level };
+    let middle = |i: &Item| { let (x, y) = mouse.unwrap_or((i.x, i.y)); whole.min + vec2(x, y) * whole.size() };
+    let (at, radius) = (middle(i), i.size * by);
+    // First the inside, so that the handles get the mouse before it.
+    let body = ui.interact(Rect::from_center_size(at, vec2(2.0, 2.0) * radius), ui.scope_id().with("glass"), if mouse.is_some() { Sense::hover() } else { Sense::click_and_drag() });
+    named(&body, w().glass_frame, None);
+    if mouse.is_none() {
+        let body = body.on_hover_cursor(CursorIcon::Move);
+        if let Some(p) = pulled(&body, at) {
+            let to = (p - whole.min) / whole.size();
+            (i.x, i.y) = (to.x.clamp(0.0, 1.0), to.y.clamp(0.0, 1.0));
+        }
+    }
+    let sides = [vec2(0.0, -1.0), vec2(0.0, 1.0), vec2(-1.0, 0.0), vec2(1.0, 0.0)];
+    for (n, side) in sides.into_iter().enumerate() {
+        let look = if n < 2 { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal };
+        let r = ui.interact(Rect::from_center_size(at + side * radius, vec2(22.0, 22.0)), ui.scope_id().with(("side", n)), Sense::drag()).on_hover_cursor(look);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, w().glass_edge));
+        if let Some(p) = pulled(&r, at + side * radius) {
+            i.size = ((p - at).dot(side) / by).clamp(*Item::SIZES.start(), *Item::SIZES.end());
+        }
+    }
+    let (p, at, radius) = (ui.painter(), middle(i), i.size * by);
+    p.circle_stroke(at, radius, Stroke::new(1.5, colors().accent));
+    for side in sides {
+        square(p, at + side * radius);
+    }
 }
 
 fn area(i: &Item) -> Crop {
@@ -127,6 +192,9 @@ pub fn over(ui: &mut Ui, place: Rect, held: &Held, shape: (f32, f32), i: &mut It
     let whole = Rect::from_min_max(part(h.x, h.y), part(h.x + h.width, h.y + h.height));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place).id_salt("item"));
     ui.shrink_clip_rect(place);
+    if i.kind == Kind::Magnify {
+        return glass_over(&mut ui, place, whole, held, i);
+    }
     let form = (i.kind == Kind::Highlight && i.form == Form::Circle).then_some(shape.1 / shape.0);
     let now = match held.mouse.filter(|_| i.follow && !i.kind.hides()) {
         Some(m) => around_mouse(&mut ui, whole, m, form, i),

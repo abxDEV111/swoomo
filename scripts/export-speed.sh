@@ -5,7 +5,8 @@
 # other down.
 #
 # Usage: scripts/export-speed.sh [seconds of video] [clips] [ways]
-# NOTES=20 in front adds that many texts and shapes.
+# NOTES=20 in front adds that many texts and shapes, and GLASS=0.3 a magnifying
+# glass as large as that part of the height.
 #   ways: gpu:x264 gpu:openh264 cpu:x264, or gpu:vaapi for the card's own encoder
 set -euo pipefail
 cd "$(dirname "$0")/.."

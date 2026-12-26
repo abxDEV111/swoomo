@@ -2,9 +2,10 @@
 
 use crate::film::FilmPlan;
 use crate::taps::Taps;
-use crate::{Area, CameraAt, CursorImage, FilmOf, Format, LARGEST, MOST_LIGHTS, MOST_RINGS, NoteImage, Plan, Scene, check};
+use crate::{Area, CameraAt, CursorImage, FilmOf, Format, LARGEST, Lens, MOST_LENSES, MOST_LIGHTS, MOST_RINGS, NoteImage, Plan, RIM, Scene, axis, check};
 use anyhow::Context;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 use swoomo_media::{Frame, Image, Picture, Yuv, bgrx_to_yuv};
 
@@ -89,9 +90,10 @@ impl Cpu {
         };
         let (width, height) = (self.width as usize, self.height as usize);
         let plan = Plan::new(scene, self.width, self.height, recording.size());
+        let lenses = scene.lenses.iter().take(MOST_LENSES).map(|l| LensPlan::new(scene, &plan, l, (self.width, self.height))).collect::<Vec<_>>();
         let film = scene.camera.zip(film).and_then(|(c, (image, _))| Some((c, image, FilmPlan::new(&c, (self.width, self.height), (image.width, image.height))?)));
-        let painter = Painter { film: film.as_ref(), s: scene, plan: &plan, recording: picture, width, height, cursors: &self.cursors };
-        let paint = |first: usize, out: &mut [u8], lines: &mut [Lines; 2]| {
+        let painter = Painter { film: film.as_ref(), lenses: &lenses, s: scene, plan: &plan, recording: picture, width, height, cursors: &self.cursors };
+        let paint = |first: usize, out: &mut [u8], lines: &mut Room| {
             for (y, row) in out.chunks_exact_mut(width * 4).enumerate() {
                 painter.row(first + y, row, lines);
             }
@@ -101,7 +103,7 @@ impl Cpu {
         match self.format {
             Format::Bgrx => {
                 out.resize(width * height * 4, 0);
-                share(out.chunks_mut(band * width * 4).enumerate(), <[Lines; 2]>::default, |lines, (i, rows)| {
+                share(out.chunks_mut(band * width * 4).enumerate(), Room::default, |lines, (i, rows)| {
                     paint(i * band, rows, lines);
                     Ok(())
                 })?;
@@ -110,7 +112,7 @@ impl Cpu {
                 out.resize(Yuv::len(self.width, self.height), 0);
                 let (light, color) = out.split_at_mut(width * height);
                 let pieces = light.chunks_mut(band * width).zip(color.chunks_mut(band / 2 * width)).enumerate();
-                share(pieces, <([Lines; 2], Vec<u8>, Vec<u8>)>::default, |(lines, rows, spare), (i, (light, color))| {
+                share(pieces, <(Room, Vec<u8>, Vec<u8>)>::default, |(lines, rows, spare), (i, (light, color))| {
                     rows.resize(light.len() * 4, 0);
                     paint(i * band, rows, lines);
                     let p = Picture { data: rows, stride: width * 4, width: width as u32, height: (light.len() / width) as u32 };
@@ -139,9 +141,42 @@ struct Lines {
     sum: Vec<[f32; 4]>,
 }
 
+/// What each thread works in: for the recording, the camera and the glasses.
+#[derive(Default)]
+struct Room {
+    screen: Lines,
+    film: Lines,
+    lenses: [Lines; MOST_LENSES],
+}
+
+/// Z5. The output pixels of a magnifying glass, and what they show of the
+/// recording.
+struct LensPlan {
+    x: Range<usize>,
+    y: Range<usize>,
+    columns: Taps,
+    rows: Taps,
+}
+
+impl LensPlan {
+    fn new(s: &Scene, plan: &Plan, l: &Lens, out: (u32, u32)) -> Self {
+        let (zoom, p, from) = (plan.zoom, &plan.picture, &s.source);
+        let one = |middle: f32, view: f32, most: u32, at: (f32, f32), source: (f32, f32), part: &Range<u32>| {
+            let pixel = |canvas: f32| ((canvas - view) * zoom).clamp(0.0, most as f32);
+            let (a, b) = (pixel(middle - l.radius - 1.0 / zoom).floor() as usize, pixel(middle + l.radius + 1.0 / zoom).ceil() as usize);
+            let left = f64::from(view) + a as f64 / f64::from(zoom);
+            let left = f64::from(middle) + (left - f64::from(middle)) / f64::from(l.level);
+            (a..b, axis((b - a) as u32, left, f64::from(zoom) * f64::from(l.level), at, source, part.clone()))
+        };
+        let (x, columns) = one(l.x, s.view.x, out.0, (p.x, p.width), (from.x, from.width), &plan.part.0);
+        let (y, rows) = one(l.y, s.view.y, out.1, (p.y, p.height), (from.y, from.height), &plan.part.1);
+        Self { x, y, columns, rows }
+    }
+}
+
 impl Lines {
     /// Scales one row of a picture into `sum`, from 0 to 255.
-    fn scale(&mut self, image: &Image, (across, down): (&Taps, &Taps), y: usize, columns: std::ops::Range<usize>) {
+    fn scale(&mut self, image: &Image, (across, down): (&Taps, &Taps), y: usize, columns: Range<usize>) {
         let (first, weights) = down.of(y);
         let (slots, width) = (weights.len(), across.first.len());
         if self.held.len() != slots {
@@ -191,6 +226,7 @@ struct Painter<'a> {
     height: usize,
     cursors: &'a [CursorImage],
     film: Option<&'a (CameraAt, &'a Image, FilmPlan)>,
+    lenses: &'a [LensPlan],
 }
 
 /// Distance to the edge of a rounded rectangle. Negative inside.
@@ -220,10 +256,9 @@ fn wall_at(w: &NoteImage, x: f32, y: f32) -> [f32; 3] {
 }
 
 impl Painter<'_> {
-    fn row(&self, y: usize, out: &mut [u8], [lines, film]: &mut [Lines; 2]) {
+    fn row(&self, y: usize, out: &mut [u8], Room { screen: lines, film, lenses }: &mut Room) {
         let (s, zoom) = (self.s, self.plan.zoom);
         let cy = s.view.y + (y as f32 + 0.5) / zoom;
-        let canvas = (s.view.width * zoom, s.view.height * zoom);
         let at = |x: usize| s.view.x + (x as f32 + 0.5) / zoom;
 
         // Output columns that the picture touches, and those it fully covers.
@@ -256,19 +291,7 @@ impl Painter<'_> {
                 continue;
             }
             let cx = at(x);
-            let t = ((cx / canvas.0 + cy / canvas.1) * 0.5).clamp(0.0, 1.0);
-            let mut c = match &s.wall {
-                Some(w) => wall_at(w, cx / canvas.0, cy / canvas.1),
-                None => mix(s.background[0], s.background[1], t),
-            };
-            if s.shadow.strength > 0.0 {
-                let d = edge(cx, cy - s.shadow.down, &s.card, s.corner);
-                let v = (0.5 - d / (2.0 * s.shadow.blur)).clamp(0.0, 1.0);
-                let keep = 1.0 - s.shadow.strength * v * v * (3.0 - 2.0 * v);
-                c = c.map(|v| v * keep);
-            }
-            let card = (0.5 - edge(cx, cy, &s.card, s.corner) * zoom).clamp(0.0, 1.0);
-            c = mix(c, s.inset_color, card);
+            let mut c = self.behind(cx, cy, zoom);
             let picture = (0.5 - edge(cx, cy, r, self.plan.picture_corner) * zoom).clamp(0.0, 1.0);
             if picture > 0.0 && covers && touched.contains(&x) {
                 let [b, g, r, _] = lines.sum[x];
@@ -278,6 +301,7 @@ impl Painter<'_> {
             out[x * 4..][..4].copy_from_slice(&[b, g, r, 255]);
             x += 1;
         }
+        self.glasses(y, out, lenses);
         self.notes(y, out, false);
         self.rings(y, out);
         self.cursor(y, out);
@@ -285,8 +309,70 @@ impl Painter<'_> {
         self.notes(y, out, true);
     }
 
+    /// Everything behind the recording. One pixel is 1 / zoom wide.
+    fn behind(&self, cx: f32, cy: f32, zoom: f32) -> [f32; 3] {
+        let s = self.s;
+        let canvas = (s.view.width * self.plan.zoom, s.view.height * self.plan.zoom);
+        let t = ((cx / canvas.0 + cy / canvas.1) * 0.5).clamp(0.0, 1.0);
+        let mut c = match &s.wall {
+            Some(w) => wall_at(w, cx / canvas.0, cy / canvas.1),
+            None => mix(s.background[0], s.background[1], t),
+        };
+        if s.shadow.strength > 0.0 {
+            let d = edge(cx, cy - s.shadow.down, &s.card, s.corner);
+            let v = (0.5 - d / (2.0 * s.shadow.blur)).clamp(0.0, 1.0);
+            let keep = 1.0 - s.shadow.strength * v * v * (3.0 - 2.0 * v);
+            c = c.map(|v| v * keep);
+        }
+        let card = (0.5 - edge(cx, cy, &s.card, s.corner) * zoom).clamp(0.0, 1.0);
+        mix(c, s.inset_color, card)
+    }
+
+    /// Z5. The magnifying glasses over the recording.
+    fn glasses(&self, y: usize, out: &mut [u8], lines: &mut [Lines]) {
+        let zoom = self.plan.zoom;
+        for ((l, plan), lines) in self.s.lenses.iter().zip(self.lenses).zip(lines) {
+            let (reach, dy) = (l.reach(zoom), self.canvas(0, y).1 - l.y);
+            if dy.abs() > reach {
+                continue;
+            }
+            let covers = plan.y.contains(&y) && !plan.x.is_empty();
+            if covers {
+                lines.scale(self.recording, (&plan.columns, &plan.rows), y - plan.y.start, 0..plan.x.len());
+            }
+            for x in self.columns(l.x - reach, l.x + reach) {
+                let dx = self.canvas(x, y).0 - l.x;
+                let d = (dx * dx + dy * dy).sqrt() - l.radius;
+                let below = dy - l.shadow.down;
+                let v = (0.5 - ((dx * dx + below * below).sqrt() - l.radius) / (2.0 * l.shadow.blur.max(0.01))).clamp(0.0, 1.0);
+                let shade = l.shadow.strength * v * v * (3.0 - 2.0 * v);
+                let part = (0.5 - d * zoom).clamp(0.0, 1.0);
+                let mut glass = [0.0; 3];
+                if part > 0.0 && covers && plan.x.contains(&x) {
+                    let (zoom, qx, qy) = (zoom * l.level, l.x + dx / l.level, l.y + dy / l.level);
+                    let picture = (0.5 - edge(qx, qy, &self.plan.picture, self.plan.picture_corner) * zoom).clamp(0.0, 1.0);
+                    if picture < 1.0 {
+                        glass = self.behind(qx, qy, zoom);
+                    }
+                    let [b, g, r, _] = lines.sum[x - plan.x.start];
+                    glass = mix(glass, [r / 255.0, g / 255.0, b / 255.0], picture);
+                    if l.line > 0.0 {
+                        glass = mix(glass, [1.0; 3], (0.5 + (d + l.line) * self.plan.zoom).clamp(0.0, 1.0));
+                    }
+                    if l.rim > 0.0 {
+                        glass = mix(glass, [RIM; 3], (0.5 + (d + l.rim) * self.plan.zoom).clamp(0.0, 1.0));
+                    }
+                }
+                let keep = 1.0 - (part + (1.0 - part) * shade) * l.alpha;
+                for (o, v) in out[x * 4..][..3].iter_mut().zip([glass[2], glass[1], glass[0]]) {
+                    *o = (f32::from(*o) * keep + v * 255.0 * part * l.alpha + 0.5) as u8;
+                }
+            }
+        }
+    }
+
     /// E10. Darkens the recording's pixels in one row, except in the lights.
-    fn light(&self, cy: f32, row: &mut [[f32; 4]], columns: std::ops::Range<usize>) {
+    fn light(&self, cy: f32, row: &mut [[f32; 4]], columns: Range<usize>) {
         let (s, zoom) = (self.s, self.plan.zoom);
         let lights = &s.lights[..s.lights.len().min(MOST_LIGHTS)];
         if lights.is_empty() {
@@ -377,7 +463,7 @@ impl Painter<'_> {
     }
 
     /// Output columns around a part of the canvas.
-    fn columns(&self, from: f32, to: f32) -> std::ops::Range<usize> {
+    fn columns(&self, from: f32, to: f32) -> Range<usize> {
         let column = |canvas: f32| ((canvas - self.s.view.x) * self.plan.zoom).clamp(-2.0, self.width as f32 + 2.0);
         column(from).floor().max(0.0) as usize..(column(to).ceil().max(0.0) as usize).min(self.width)
     }

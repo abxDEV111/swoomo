@@ -23,7 +23,7 @@ use swoomo_motion::{Smoothing, Style};
 /// 12: `sound`, and `volume` in `clips`. Version 11 sounds as it was recorded.
 /// 13: `shape_for`. A video of another shape shows all of the recording, unless
 /// `fill` says something else. Before, it was the other way round.
-pub const EDIT_SCHEMA: u32 = 13;
+pub const EDIT_SCHEMA: u32 = 14;
 
 const EDIT: &str = "project.json";
 
@@ -382,6 +382,11 @@ mod tests {
         let i = p.load_edit().unwrap().items;
         assert_eq!(i.iter().map(|i| (i.kind, i.x, i.width, i.height)).collect::<Vec<_>>(), [(Kind::Blur, 0.0, 1.0, 1.0), (Kind::Highlight, 0.5, 0.5, Item::SMALLEST)]);
         assert_eq!((i[0].blocks, i[1].dim, i[1].form), (*Item::BLOCKS.start(), 1.0, Form::Circle));
+        // Z5. A glass may stand at the very edge, because its place is its middle.
+        write(r#"{"schema_version": 14, "items": [{"end": 9, "kind": "magnify", "x": 1.0, "y": -3, "level": 99, "size": 0, "line": 1e99, "shadow": -1, "follow": true}]}"#);
+        let i = p.load_edit().unwrap().items[0];
+        assert!(!i.kind.hides() && i.follow);
+        assert_eq!((i.x, i.y, i.level, i.size, i.line, i.shadow), (1.0, 0.0, 5.0, 0.1, 6.0, 0.0));
         // E18, E19. Nothing outside of the project may be read, and broken
         // numbers do no harm.
         write(r#"{"schema_version": 9, "notes": [{"end": 9, "words": "a", "size": 1e9, "x": 1e99, "goes": "typed"}, {"end": 9, "kind": "picture", "file": "../../secret.png"},

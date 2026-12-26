@@ -854,6 +854,38 @@ The files were already in memory, and the recordings are short. The first start 
   - On an invisible Wayland desktop, the window lists all projects with their pictures, and a second start works. Nobody has clicked in it there.
   - Not tried: a trash on another disk, and the real screen, speakers and camera with this version.
 
+## Phase 4, step 2 of 5: magnifying glass
+
+A round glass that makes one spot larger (Z5). The owner approved three pictures of it first.
+
+- **It reads the recording's own pixels and scales them once,** instead of enlarging the finished picture. So it is as sharp as a zoom, and the masks are already in what it reads. In a finished video and in the editor, a secret under a mask stays hidden inside a glass over its middle and over its corner.
+- **At the mouse it keeps its size in every zoom.** Nearly every recording has automatic zooms, and a glass that grew with them would cover most of the picture. At a spot it grows with the zoom, so it always shows the same.
+- **Over the edge of the recording it shows the background larger too,** as a real one would.
+- **A highlight does not make it dark,** because whoever adds a glass wants to show something.
+- **At most four show at once.** Of more, the newest ones count.
+- **A thin grey line lies around the white edge,** or nobody would see the glass on a white page.
+- **Where nobody knows the mouse,** as in a video of another program, it stays at a spot, and the choice is not offered.
+
+On the owner’s laptop, on mains power:
+
+| | Without | Usual size (30%) | As high as the picture |
+| --- | --- | --- | --- |
+| Export, graphics card, pictures a second | 58 to 60 | 58 | 51 |
+| Export, processor alone | 34 | 31 | 22 |
+| Preview, pictures a second at most | 374 | 348 | 249 |
+
+Commands: `GLASS=0.3 scripts/export-speed.sh 8 scroll`, and the example `preview-speed` with a recording of 9 s.
+
+- **Checks of 0.19.0** (26 December 2026), all on invisible desktops:
+  - `scripts/check.sh x11`: licences, lints, build and the X11 tests pass. Of 354 tests one failed: a new message for programmers was not on the list of texts that stay English. It is now, and the 100 tests of the app pass.
+  - The card and the processor draw a glass at most 1 of 255 apart, in six cases. A finished video and the preview match at 38.2 dB or better, with three glasses and a mask, in all camera views.
+  - `scripts/test-editor.sh`: 1082 checks in 38 parts, with a new part for the glass.
+  - `scripts/test-bar.sh`: 263 checks. `scripts/test-projects.sh`: all 12 parts.
+  - `scripts/test-languages.py`: the editor with 77 to 81 states in five sizes and colours, in six languages.
+  - `scripts/editor-sync.sh x11`: the editor adds −33.5 to −7.6 ms, with title cards −31.7 to −5.9, with a film −23.8 to 23.7 (limit 40).
+  - `scripts/package.sh`: .deb 23 MB, AppImage 30 MB, source 75 MB. `scripts/old-systems.sh`: both packages pass on CentOS 7, Ubuntu 16.04, Ubuntu 18.04 and Debian 10.
+- Not tried: a glass on a real recording of the owner, and in a 4K video.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

@@ -1,4 +1,5 @@
-//! E9, E10. Which masks and highlights there are at each moment, and where.
+//! E9, E10, Z5. Which masks, highlights and magnifying glasses there are at each
+//! moment, and where.
 
 use std::ops::Range;
 use swoomo_media::{Hide, Mask};
@@ -11,7 +12,7 @@ const SPARE: i64 = 34_000_000;
 /// In pixels of the recording, on every side. A video smears colours this far
 /// when it smooths the borders of its blocks.
 const GROW: f32 = 4.0;
-/// How long a highlight takes to come in, or to go out.
+/// How long a highlight or a glass takes to come in, or to go out.
 pub const COMES: i64 = 250_000_000;
 /// The bright line, on the canvas.
 const EDGE: (f32, f32) = (2.5, 0.92);
@@ -34,6 +35,33 @@ pub struct Items {
     masks: Vec<Item>,
     /// And from when to when they show, in the video.
     lights: Vec<(Item, Range<i64>)>,
+    glasses: Vec<(Item, Range<i64>)>,
+}
+
+/// Z5. A magnifying glass at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glass {
+    /// Its middle, on the canvas.
+    pub x: f32,
+    pub y: f32,
+    /// From side to side, in parts of the video's shorter side.
+    pub size: f32,
+    pub level: f32,
+    /// How much of it can be seen.
+    pub alpha: f32,
+    /// It is at the pointer now.
+    pub follows: bool,
+    pub line: f32,
+    pub shadow: f32,
+}
+
+/// How much of something is there at `t`: it comes in softly, and goes out so.
+fn there(comes: Comes, r: &Range<i64>, t: i64) -> f32 {
+    if comes == Comes::AtOnce {
+        return 1.0;
+    }
+    let v = ((t - r.start).min(r.end - t) as f32 / COMES.min((r.end - r.start) / 3).max(1) as f32).clamp(0.0, 1.0);
+    v * v * (3.0 - 2.0 * v)
 }
 
 impl Items {
@@ -41,8 +69,9 @@ impl Items {
         if edit.rows.items.hidden {
             return Self::default();
         }
-        let (masks, lights): (Vec<Item>, Vec<Item>) = edit.items.iter().partition(|i| i.kind.hides());
-        Self { masks, lights: lights.into_iter().filter_map(|i| Some((i, item_in_video(&i, cuts)?))).collect() }
+        let masks = edit.items.iter().filter(|i| i.kind.hides()).copied().collect();
+        let of = |kind| edit.items.iter().filter(|i| i.kind == kind).filter_map(|i| Some((*i, item_in_video(i, cuts)?))).collect();
+        Self { masks, lights: of(Kind::Highlight), glasses: of(Kind::Magnify) }
     }
 
     /// The masks at a moment of the recording. `whole` is the recorded picture,
@@ -61,7 +90,7 @@ impl Items {
             let how = match i.kind {
                 Kind::Blur => Hide::Blur(blocks.0, blocks.1),
                 Kind::Pixels => Hide::Pixels(blocks.0, blocks.1),
-                Kind::Cover | Kind::Highlight => Hide::Cover(i.color),
+                Kind::Cover | Kind::Highlight | Kind::Magnify => Hide::Cover(i.color),
             };
             Mask { x, y, how }
         }).collect()
@@ -71,13 +100,7 @@ impl Items {
     /// `whole` is the recorded picture on the canvas, and `mouse` the pointer.
     pub fn lights(&self, t: i64, whole: Area, mouse: Option<(f32, f32)>) -> (f32, Vec<Light>) {
         let all: Vec<(f32, f32, Light)> = self.lights.iter().filter(|l| l.1.contains(&t)).map(|(i, r)| {
-            let on = match i.comes {
-                Comes::AtOnce => 1.0,
-                _ => {
-                    let v = ((t - r.start).min(r.end - t) as f32 / COMES.min((r.end - r.start) / 3).max(1) as f32).clamp(0.0, 1.0);
-                    v * v * (3.0 - 2.0 * v)
-                }
-            };
+            let on = there(i.comes, r, t);
             let (mut w, mut h) = (i.width * whole.width, i.height * whole.height);
             let own = (whole.x + i.x * whole.width + w / 2.0, whole.y + i.y * whole.height + h / 2.0);
             let (x, y) = mouse.filter(|_| i.follow).unwrap_or(own);
@@ -100,6 +123,20 @@ impl Items {
         let (on, dim) = (most(|l| l.0), most(|l| l.1));
         // Of two, the one that is still coming in is not as bright yet.
         (dim, all.into_iter().filter(|l| l.0 > 0.0).map(|l| Light { part: l.0 / on, ..l.2 }).collect())
+    }
+
+    /// Z5. The magnifying glasses at a moment of the video. A new one lies above
+    /// an older one.
+    pub fn glasses(&self, t: i64, whole: Area, mouse: Option<(f32, f32)>) -> Vec<Glass> {
+        let all = self.glasses.iter().filter(|g| g.1.contains(&t)).map(|(i, r)| {
+            let on = there(i.comes, r, t);
+            // It grows out of the picture, and so does what it shows.
+            let (size, level) = if i.comes == Comes::Grow { (i.size * (0.4 + 0.6 * on), 1.0 + (i.level - 1.0) * on) } else { (i.size, i.level) };
+            let mouse = mouse.filter(|_| i.follow);
+            let (x, y) = mouse.unwrap_or((whole.x + i.x * whole.width, whole.y + i.y * whole.height));
+            Glass { x, y, size, level, alpha: on, follows: mouse.is_some(), line: i.line, shadow: i.shadow }
+        });
+        all.filter(|g| g.alpha > 0.0).collect()
     }
 }
 
@@ -165,6 +202,25 @@ mod tests {
         assert_eq!((circle.area, circle.corner), (Area::new(-35.0, -85.0, 270.0, 270.0), 135.0));
         let grown = only(Item { comes: Comes::Grow, ..one }, 5 * S + COMES / 2, None).1[0].area;
         assert!((grown.width - 576.0 * 0.7).abs() < 0.1 && (grown.x + grown.width / 2.0 - 960.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn z5_a_glass_grows_out_of_its_middle_and_follows_the_pointer() {
+        let one = Item { start: 5 * S, end: 8 * S, x: 0.25, y: 1.0, kind: Kind::Magnify, comes: Comes::Grow, follow: true, ..Item::default() };
+        let at = |i: Item, t: i64, mouse| items(vec![i]).glasses(t, WHOLE, mouse);
+        assert_eq!((at(one, 5 * S - 1, None), at(one, 5 * S, None), at(one, 8 * S, None)), (vec![], vec![], vec![]));
+        let half = at(one, 5 * S + COMES / 2, None)[0];
+        assert!((half.size - 0.21).abs() < 1e-3 && (half.level - 1.5).abs() < 1e-3 && (half.alpha - 0.5).abs() < 1e-3);
+        // Without a pointer, it stays at its own spot.
+        assert_eq!((half.x, half.y, half.follows), (480.0, 1080.0, false));
+        let there = at(one, 6 * S, Some((100.0, 50.0)))[0];
+        assert_eq!((there.x, there.y, there.size, there.level, there.alpha, there.follows), (100.0, 50.0, 0.3, 2.0, 1.0, true));
+        let fades = at(Item { comes: Comes::Fade, follow: false, ..one }, 5 * S + COMES / 2, Some((100.0, 50.0)))[0];
+        assert_eq!((fades.x, fades.size, fades.level), (480.0, 0.3, 2.0));
+        assert_eq!(at(Item { comes: Comes::AtOnce, ..one }, 5 * S, None)[0].alpha, 1.0);
+        // It is neither a mask nor a highlight.
+        let i = items(vec![one]);
+        assert_eq!((i.masks(6 * S, WHOLE).len(), i.lights(6 * S, WHOLE, None)), (0, (0.0, vec![])));
     }
 
     #[test]

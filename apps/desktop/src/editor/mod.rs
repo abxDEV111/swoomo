@@ -973,7 +973,7 @@ impl Editor {
             return;
         }
         let (mut cuts, parts) = ((*o.cuts).clone(), self.edit.camera.parts.len());
-        let about = thing::About { zooms: &zooms, items: &items, written: &written, note: note::About { notes: o.movie.notes(), held: self.held.as_ref(), drawing: self.pen.is_some() }, upright, shape: o.movie.shape(None), sound: self.lanes.iter().any(|l| l.is_sound()) };
+        let about = thing::About { zooms: &zooms, items: &items, written: &written, note: note::About { notes: o.movie.notes(), held: self.held.as_ref(), drawing: self.pen.is_some() }, upright, shape: o.movie.shape(None), pointer: o.movie.has_pointer(), sound: self.lanes.iter().any(|l| l.is_sound()) };
         let ask = thing::show(ui, &mut o.panel, &self.timeline.chosen, &mut self.edit, &mut cuts, &about);
         // The numbers are others now.
         if self.edit.camera.parts.len() != parts {

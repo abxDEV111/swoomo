@@ -65,6 +65,7 @@ mod tests {
         "a GIF plays at least once",
         "a GIF shows 1 to {} pictures a second",
         "a highlight has no place",
+        "a magnifying glass has no place",
         "a part of the scene has no size",
         "a picture has the wrong size",
         "a piece is not complete",

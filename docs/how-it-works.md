@@ -123,14 +123,17 @@ From the bottom to the top:
 2. Shadow, and the edge around the recording
 3. The recording, cropped. Masks are already in its pixels
 4. Highlight, which makes the rest darker
-5. Texts and shapes that move with the picture
-6. Clicks and the pointer
-7. The camera
-8. Texts and shapes that keep their place
+5. Magnifying glasses, at most four at a time
+6. Texts and shapes that move with the picture
+7. Clicks and the pointer
+8. The camera
+9. Texts and shapes that keep their place
 
-Zooms move 1 to 6. The camera and the last texts stay where they are. While the camera stands beside the screen, a zoom moves only what is inside the frame of the recording.
+Zooms move 1 to 7. The camera and the last texts stay where they are. While the camera stands beside the screen, a zoom moves only what is inside the frame of the recording.
 
 - **Masks change the pixels of the recording itself,** in `Player::approach` (`crates/export/src/movie.rs`). So nothing shows at their edges, whatever happens later.
+- **A magnifying glass (Z5) shows 1 to 3 once more, larger around its middle.** It reads the recording's own pixels, where the masks already are, and scales them only once, so it is as sharp as a zoom. The highlight does not make it dark. Texts, clicks and the pointer lie above it, in their own size.
+- **At the mouse, a glass has the same size in every zoom,** because the picture is larger there already. At a spot, it grows with the zoom, and so it always shows the same.
 - **The graphics card and the processor use the same formulas,** in `scene.wgsl` and `cpu.rs`, and in `notes.wgsl` for texts. Change both together. A test compares them.
 - **Pictures stay in the video's own colours (YUV)** from the recording to the encoder. Converting them back and forth took 14 ms for each one.
 
@@ -242,6 +245,7 @@ Code, tests and commits name features by these IDs. Some numbers are missing: th
 | Z2 | Zoom at one spot | The zoom stays there, and does not follow the mouse |
 | Z3 | Zooms by hand | Add, move, stretch, change and delete. At least 0.1 s long |
 | Z4 | Zoom at once | Jumps there without a movement |
+| Z5 | Magnifying glass | Makes one spot larger. It follows the mouse, or stays at a spot |
 | Z6 | Movement of the camera | Focused or Smooth |
 | Z7 | Blur by movement | Of the pointer |
 | C1 | Pointer drawn anew | Recorded beside the picture |

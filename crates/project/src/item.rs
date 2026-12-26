@@ -2,8 +2,8 @@ use crate::Color;
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
-/// E9, E10. Something at a place in the picture, for some time: a light on it,
-/// or a mask that hides it.
+/// E9, E10, Z5. Something at a place in the picture, for some time: a light on
+/// it, a mask that hides it, or a magnifying glass over it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Item {
@@ -11,7 +11,8 @@ pub struct Item {
     pub start: i64,
     pub end: i64,
     /// Its place: parts of the recorded picture, from 0.0 to 1.0. They count
-    /// before any crop, so another crop or frame does not move it.
+    /// before any crop, so another crop or frame does not move it. Of a glass,
+    /// `x` and `y` are its middle, and `size` counts instead of the rest.
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -21,7 +22,7 @@ pub struct Item {
     pub blocks: f32,
     /// The colour of a cover.
     pub color: Color,
-    // The rest is for a highlight.
+    // The rest is for a highlight, and the last two also for a glass.
     pub form: Form,
     /// How dark the rest gets, from 0.0 to 1.0.
     pub dim: f32,
@@ -31,8 +32,17 @@ pub struct Item {
     /// A bright line around it.
     pub edge: bool,
     pub comes: Comes,
-    /// The light goes along with the pointer. Only its size counts then.
+    /// It goes along with the pointer. Only its size counts then.
     pub follow: bool,
+    // Z5. Only for a glass.
+    /// How many times larger everything in it is.
+    pub level: f32,
+    /// From side to side, in parts of the video's shorter side.
+    pub size: f32,
+    /// The white line around it, as wide as in a video of 1080 lines.
+    pub line: f32,
+    /// How dark its shadow is, from 0.0 to 1.0.
+    pub shadow: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -44,6 +54,8 @@ pub enum Kind {
     Pixels,
     /// One colour. Nothing at all is left of what was there.
     Cover,
+    /// Z5. A round glass that makes a spot larger.
+    Magnify,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +66,7 @@ pub enum Form {
     Circle,
 }
 
-/// How a highlight comes in, and goes out again.
+/// How a highlight or a glass comes in, and goes out again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Comes {
@@ -66,7 +78,7 @@ pub enum Comes {
 impl Kind {
     /// It keeps something secret.
     pub fn hides(self) -> bool {
-        self != Self::Highlight
+        matches!(self, Self::Blur | Self::Pixels | Self::Cover)
     }
 }
 
@@ -89,6 +101,10 @@ impl Default for Item {
             edge: true,
             comes: Comes::Fade,
             follow: false,
+            level: 2.0,
+            size: 0.3,
+            line: 6.0,
+            shadow: 0.5,
         }
     }
 }
@@ -100,6 +116,10 @@ impl Item {
     pub const BLOCKS: RangeInclusive<f32> = 12.0..=80.0;
     pub const CORNERS: RangeInclusive<f32> = 0.0..=100.0;
     pub const SOFT: RangeInclusive<f32> = 0.0..=100.0;
+    /// Z5. How many times larger a glass can make things, its size and its line.
+    pub const LEVELS: RangeInclusive<f32> = 1.2..=5.0;
+    pub const SIZES: RangeInclusive<f32> = 0.1..=1.0;
+    pub const LINES: RangeInclusive<f32> = 0.0..=20.0;
     /// The shortest one.
     pub const LEAST: i64 = 100_000_000;
     /// A new one.
@@ -114,13 +134,18 @@ impl Item {
         }
         self.width = self.width.clamp(Self::SMALLEST, 1.0);
         self.height = self.height.clamp(Self::SMALLEST, 1.0);
-        self.x = self.x.clamp(0.0, 1.0 - self.width);
-        self.y = self.y.clamp(0.0, 1.0 - self.height);
+        // Of a glass, it is the middle.
+        let of = |size: f32| if self.kind == Kind::Magnify { 1.0 } else { 1.0 - size };
+        (self.x, self.y) = (self.x.clamp(0.0, of(self.width)), self.y.clamp(0.0, of(self.height)));
         let within = |v: &mut f32, r: RangeInclusive<f32>, usual: f32| *v = if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { usual };
         within(&mut self.blocks, Self::BLOCKS, usual.blocks);
         within(&mut self.dim, 0.0..=1.0, usual.dim);
         within(&mut self.corners, Self::CORNERS, usual.corners);
         within(&mut self.soft, Self::SOFT, usual.soft);
+        within(&mut self.level, Self::LEVELS, usual.level);
+        within(&mut self.size, Self::SIZES, usual.size);
+        within(&mut self.line, Self::LINES, usual.line);
+        within(&mut self.shadow, 0.0..=1.0, usual.shadow);
         self.start >= 0 && self.start < self.end
     }
 }

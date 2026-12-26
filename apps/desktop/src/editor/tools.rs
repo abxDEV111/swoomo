@@ -227,7 +227,7 @@ impl Editor {
         }
     }
 
-    /// E9, E10. Adds a highlight or a mask in the middle of what shows, and stops
+    /// E9, E10, Z5. Adds a highlight, a mask or a glass in the middle of what shows, and stops
     /// there, because the next step is to pull it to its place.
     pub(super) fn add_item(&mut self, kind: Kind, now: i64) {
         if self.locked(Lane::Items) {
@@ -240,7 +240,9 @@ impl Editor {
         o.transport.pause();
         let New { time, there, later } = item::new_place(kind, now, &o.cuts);
         self.pen = None;
-        self.edit.items.push(Item { start: time.start, end: time.end, kind, ..item::in_view(self.looks_at().unwrap_or(((0.5, 0.5), 1.0))) });
+        let looks_at = self.looks_at().unwrap_or(((0.5, 0.5), 1.0));
+        let new = if kind == Kind::Magnify { item::glass(looks_at.0, o.movie.has_pointer()) } else { Item { kind, ..item::in_view(looks_at) } };
+        self.edit.items.push(Item { start: time.start, end: time.end, ..new });
         self.timeline.chosen.clear();
         self.timeline.chosen.set(Thing::Item(self.edit.items.len() - 1));
         if later {
@@ -565,7 +567,7 @@ impl Editor {
             // The next letter belongs into the text already.
             return;
         }
-        for (key, kind) in [(Key::H, Kind::Highlight), (Key::B, Kind::Blur)] {
+        for (key, kind) in [(Key::H, Kind::Highlight), (Key::B, Kind::Blur), (Key::G, Kind::Magnify)] {
             if pressed(key) {
                 self.add_item(kind, now);
             }

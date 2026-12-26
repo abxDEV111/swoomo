@@ -14,8 +14,11 @@ struct Frame {
     counts: vec4i,        // weights per column and row, rings, copies of the pointer
     trail: vec4f,         // x and y of the pointer's way, its alpha, unused
     rings: array<vec4f, 16>, // x, y, radius, width; then colour and alpha
-    dim: vec4f,           // how dark the rest is, lights, unused, unused
+    dim: vec4f,           // how dark the rest is, lights, magnifying glasses, unused
     lights: array<vec4f, 24>, // place; corner, softness, part, unused; line's width and alpha
+    source: vec4f,        // the part of the recording on the card, in its pixels
+    part: vec4f,          // from where to where it may be read: left, top, right, bottom
+    lenses: array<vec4f, 12>, // middle, radius, level; line, alpha, thin line; shadow
 }
 
 @group(0) @binding(0) var<uniform> f: Frame;
@@ -24,6 +27,7 @@ struct Frame {
 @group(0) @binding(3) var rows: texture_2d<f32>;
 @group(0) @binding(4) var pointer: texture_2d<f32>;
 @group(0) @binding(5) var wall: texture_2d<f32>;
+@group(0) @binding(6) var original: texture_2d<f32>;
 
 @vertex fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
@@ -100,11 +104,9 @@ fn wall_at(part: vec2f) -> vec3f {
                mix(textureLoad(wall, vec2i(i.x, j.y), 0).rgb, textureLoad(wall, j, 0).rgb, between.x), between.y);
 }
 
-// Everything below texts and shapes.
-fn ground(at: vec4f) -> vec3f {
-    let zoom = f.corners.z;
-    let p = f.view.xy + at.xy / zoom;
-    let canvas = f.view.zw * zoom;
+// Everything behind the recording. One pixel is 1 / zoom wide.
+fn behind(p: vec2f, zoom: f32) -> vec3f {
+    let canvas = f.view.zw * f.corners.z;
     var c = mix(f.first_color.rgb, f.last_color.rgb, clamp(dot(p / canvas, vec2f(0.5)), 0.0, 1.0));
     if f.corners.w > 0.0 {
         c = wall_at(p / canvas);
@@ -116,7 +118,81 @@ fn ground(at: vec4f) -> vec3f {
         c *= 1.0 - f.shadow.x * s * s * (3.0 - 2.0 * s);
     }
     let card = clamp(0.5 - edge(p, f.card, f.corners.x) * zoom, 0.0, 1.0);
-    c = mix(c, f.inset_color.rgb, card);
+    return mix(c, f.inset_color.rgb, card);
+}
+
+fn catmull_rom(v: f32) -> f32 {
+    let x = abs(v);
+    if x < 1.0 { return (1.5 * x - 2.5) * x * x + 1.0; }
+    if x < 2.0 { return ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0; }
+    return 0.0;
+}
+
+// The original recording around one of its places, as taps.rs does it. `step` is
+// how many of its pixels one output pixel covers.
+fn spot(at: vec2f, step: vec2f) -> vec3f {
+    let wide = clamp(step, vec2f(1.0), vec2f(9.5));
+    let first = vec2i(max(floor(at - 2.0 * wide), f.part.xy));
+    let count = clamp(vec2i(min(ceil(at + 2.0 * wide), f.part.zw)) - first, vec2i(0), vec2i(40));
+    var weights: array<f32, 40>;
+    var across = 0.0;
+    for (var i = 0; i < count.x; i++) {
+        weights[i] = catmull_rom((f32(first.x + i) + 0.5 - at.x) / wide.x);
+        across += weights[i];
+    }
+    var down = 0.0;
+    var sum = vec3f(0.0);
+    for (var j = 0; j < count.y; j++) {
+        let w = catmull_rom((f32(first.y + j) + 0.5 - at.y) / wide.y);
+        down += w;
+        for (var i = 0; i < count.x; i++) {
+            sum += textureLoad(original, first + vec2i(i, j), 0).bgr * (w * weights[i]);
+        }
+    }
+    if abs(across) < 0.001 || abs(down) < 0.001 { return vec3f(0.0); }
+    return clamp(sum / (across * down), vec3f(0.0), vec3f(1.0));
+}
+
+// Z5. The magnifying glasses over a colour.
+fn glasses(under: vec3f, p: vec2f) -> vec3f {
+    var c = under;
+    for (var i = 0; i < i32(f.dim.z); i++) {
+        let l = f.lenses[i * 3];
+        let look = f.lenses[i * 3 + 1];
+        let shadow = f.lenses[i * 3 + 2];
+        let d = length(p - l.xy) - l.z;
+        let s = clamp(0.5 - (length(p - l.xy - vec2f(0.0, shadow.z)) - l.z) / (2.0 * shadow.y), 0.0, 1.0);
+        let shade = shadow.x * s * s * (3.0 - 2.0 * s);
+        let part = clamp(0.5 - d * f.corners.z, 0.0, 1.0);
+        var glass = vec3f(0.0);
+        if part > 0.0 {
+            let zoom = f.corners.z * l.w;
+            let q = l.xy + (p - l.xy) / l.w;
+            var rim = 0.0;
+            glass = behind(q, zoom);
+            let picture = clamp(0.5 - edge(q, f.picture, f.corners.y) * zoom, 0.0, 1.0);
+            if picture > 0.0 {
+                let scale = f.source.zw / f.picture.zw;
+                glass = mix(glass, spot(f.source.xy + (q - f.picture.xy) * scale, scale / zoom), picture);
+            }
+            if look.z > 0.0 {
+                rim = clamp(0.5 + (d + look.z) * f.corners.z, 0.0, 1.0);
+            }
+            if look.x > 0.0 {
+                glass = mix(glass, vec3f(1.0), clamp(0.5 + (d + look.x) * f.corners.z, 0.0, 1.0));
+            }
+            glass = mix(glass, vec3f(0.55), rim);
+        }
+        c = c * (1.0 - (part + (1.0 - part) * shade) * look.y) + glass * part * look.y;
+    }
+    return c;
+}
+
+// Everything below texts and shapes.
+fn ground(at: vec4f) -> vec3f {
+    let zoom = f.corners.z;
+    let p = f.view.xy + at.xy / zoom;
+    var c = behind(p, zoom);
     let picture = clamp(0.5 - edge(p, f.picture, f.corners.y) * zoom, 0.0, 1.0);
     if picture > 0.0 {
         var screen = sharp(vec2i(at.xy));
@@ -125,7 +201,7 @@ fn ground(at: vec4f) -> vec3f {
         }
         c = mix(c, screen, picture);
     }
-    return c;
+    return glasses(c, p);
 }
 
 // Clicks and the pointer over a colour that is multiplied by its alpha.

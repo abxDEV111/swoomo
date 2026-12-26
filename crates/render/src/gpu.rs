@@ -3,7 +3,7 @@
 
 use crate::film::{Film, Ready};
 use crate::notes::{AllReady, Notes};
-use crate::{Area, CursorImage, FilmOf, Format, LARGEST, MOST_LIGHTS, MOST_RINGS, NoteImage, Plan, Scene, check, taps};
+use crate::{Area, CursorImage, FilmOf, Format, LARGEST, MOST_LENSES, MOST_LIGHTS, MOST_RINGS, NoteImage, Plan, Scene, check, taps};
 use anyhow::{Context, bail, ensure};
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -33,6 +33,9 @@ struct Numbers {
     rings: [[[f32; 4]; 2]; MOST_RINGS],
     dim: [f32; 4],
     lights: [[[f32; 4]; 3]; MOST_LIGHTS],
+    source: [f32; 4],
+    part: [f32; 4],
+    lenses: [[[f32; 4]; 3]; MOST_LENSES],
 }
 
 /// A finished frame on its way back to the processor.
@@ -212,7 +215,7 @@ impl Gpu {
         let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[entry(0, uniform), picture(1), picture(2), picture(3), picture(4), picture(5)],
+            entries: &[entry(0, uniform), picture(1), picture(2), picture(3), picture(4), picture(5), picture(6)],
         });
         let scene = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
         let colors = device.create_shader_module(wgpu::include_wgsl!("colors.wgsl"));
@@ -362,6 +365,11 @@ impl Gpu {
         for (to, l) in lights.iter_mut().zip(&s.lights) {
             *to = [[l.area.x, l.area.y, l.area.width, l.area.height], [l.corner, l.soft.max(1.0 / plan.zoom), l.part, 0.0], [l.edge.0, l.edge.1, 0.0, 0.0]];
         }
+        let mut lenses = [[[0.0; 4]; 3]; MOST_LENSES];
+        for (to, l) in lenses.iter_mut().zip(&s.lenses) {
+            *to = [[l.x, l.y, l.radius, l.level], [l.line, l.alpha, l.rim, 0.0], [l.shadow.strength, l.shadow.blur.max(0.01), l.shadow.down, 0.0]];
+        }
+        let (across, down) = &plan.part;
         let color = |c: crate::Rgb| [c[0], c[1], c[2], 1.0];
         let area = |a: crate::Area| [a.x, a.y, a.width, a.height];
         let numbers = Numbers {
@@ -377,8 +385,11 @@ impl Gpu {
             counts: [plan.columns.count as i32, plan.rows.count as i32, s.rings.len().min(MOST_RINGS) as i32, copies],
             trail,
             rings,
-            dim: [s.dim, s.lights.len().min(MOST_LIGHTS) as f32, 0.0, 0.0],
+            dim: [s.dim, s.lights.len().min(MOST_LIGHTS) as f32, s.lenses.len().min(MOST_LENSES) as f32, 0.0],
             lights,
+            source: area(s.source),
+            part: [across.start, down.start, across.end, down.end].map(|v| v as f32),
+            lenses,
         };
         self.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&numbers));
 
@@ -391,13 +402,13 @@ impl Gpu {
                 plan.columns.send(&self.queue, &self.columns);
                 let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
                 let to = old.map_or_else(|| texture(&self.device, (self.width, from.height()), Rgba16Float, usage), |o| o.0);
-                let group = self.group(from, &self.nothing);
+                let group = self.group(from, &self.nothing, from);
                 pass_rows(work, &self.across, &group, &to.create_view(&Default::default()), Some((0, used.start, self.width, used.end - used.start)), true);
                 (to, plan.columns, used)
             }
         };
         let pointer = s.cursor.and_then(|c| self.pointers[c.image].as_ref()).unwrap_or(&self.nothing);
-        let group = self.group(&ready.0, pointer);
+        let group = self.group(&ready.0, pointer, from);
         self.scaled = Some(ready);
         Ok(group)
     }
@@ -438,8 +449,9 @@ impl Gpu {
         }
     }
 
-    fn group(&self, recording: &wgpu::Texture, pointer: &wgpu::TextureView) -> wgpu::BindGroup {
-        let views = [recording, &self.columns, &self.rows].map(|t| t.create_view(&Default::default()));
+    /// `recording` may be scaled across already, and `original` is not.
+    fn group(&self, recording: &wgpu::Texture, pointer: &wgpu::TextureView, original: &wgpu::Texture) -> wgpu::BindGroup {
+        let views = [recording, &self.columns, &self.rows, original].map(|t| t.create_view(&Default::default()));
         let bind = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -451,6 +463,7 @@ impl Gpu {
                 bind(3, &views[2]),
                 bind(4, pointer),
                 bind(5, self.wall.as_ref().map_or(&self.nothing, |w| &w.1)),
+                bind(6, &views[3]),
             ],
         })
     }

@@ -14,7 +14,7 @@ use crate::icons::Icon;
 use crate::theme::{TIMES, Unit, button, colors, dim, segments, slider};
 use crate::words::editor as w;
 use eframe::egui::{self, Ui, vec2};
-use swoomo_project::{Cuts, Edit, NoteKind, SPEEDS};
+use swoomo_project::{Cuts, Edit, Kind, NoteKind, SPEEDS};
 
 /// What the settings need to know about the video.
 pub struct About<'a> {
@@ -29,10 +29,12 @@ pub struct About<'a> {
     pub shape: (f32, f32),
     /// The recording has some.
     pub sound: bool,
+    /// Z5. It is known where the mouse was.
+    pub pointer: bool,
 }
 
 pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cuts: &mut Cuts, about: &About) -> Option<Ask> {
-    let (c, &About { zooms, items, written, ref note, upright, shape, sound }) = (colors(), about);
+    let (c, &About { zooms, items, written, ref note, upright, shape, sound, pointer }) = (colors(), about);
     match chosen.only() {
         Some(Thing::Clip(i)) if i < cuts.clips().len() => {
             let (clip, (n, count)) = (cuts.clips()[i].clone(), cuts.number(i));
@@ -77,13 +79,17 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cu
         }
         Some(Thing::Item(i)) if i < edit.items.len() => {
             let (icon, name) = item::look(edit.items[i].kind);
-            let bin = if edit.items[i].kind.hides() { w().delete_mask } else { w().delete_highlight };
+            let bin = match edit.items[i].kind {
+                Kind::Highlight => w().delete_highlight,
+                Kind::Magnify => w().delete_glass,
+                Kind::Blur | Kind::Pixels | Kind::Cover => w().delete_mask,
+            };
             let ask = thing_head(ui, icon, c.items, name, Some(bin), true);
             body(ui, ("item", i), |ui| {
-                if let Some(r) = items.place(i) {
+                if let Some(r) = items.place(i).filter(|_| edit.items[i].kind != Kind::Magnify) {
                     ui.label(dim((w().zoom_time)(&clock(r.start), &length(r.end - r.start))));
                 }
-                item::settings(ui, &mut edit.items[i], shape);
+                item::settings(ui, &mut edit.items[i], shape, pointer);
             });
             ask
         }

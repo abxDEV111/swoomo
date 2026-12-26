@@ -10,6 +10,14 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.19.0 (26 December 2026)
+
+### New
+
+- A magnifying glass makes one spot larger, while everything around it stays as it is. The button is "Magnify", and the key is G. It follows the mouse, or stays at a spot that you choose by pulling it.
+- You can change its strength, its size, its white edge and its shadow, and how it comes in: fade, grow or at once.
+- What you blurred or covered stays hidden inside the glass, too.
+
 ## 0.18.0 (25 December 2026)
 
 ### New

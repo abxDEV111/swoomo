@@ -595,7 +595,7 @@ mod tests {
     const PLACE: Rect = Rect { min: pos2(100.0, 50.0), max: pos2(1060.0, 590.0) };
 
     fn held() -> Held {
-        Held { whole: Area::new(-0.5, -0.25, 1.8, 1.8), level: 2.0, mouse: None }
+        Held { whole: Area::new(-0.5, -0.25, 1.8, 1.8), level: 2.0, close: 1.0, mouse: None }
     }
 
     fn near(a: Pos2, b: Pos2) -> bool {

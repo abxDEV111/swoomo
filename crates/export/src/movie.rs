@@ -21,7 +21,7 @@ use swoomo_cursors::{Drawing, FRAMES, Shape, Style, Themes, draw};
 use swoomo_media::{Foreign, Frame, FrameAt, Mask, MkvReader};
 use swoomo_motion::{Camera, Click, HOLD, LEAD, Manner, Place, Pointer, Reach, Room, Smoothing, Stretch, View, Zoom, from_clicks, from_rests, place_at};
 use swoomo_project::{ClickEffect, ClickSource, Color, Crop, Cuts, Edit, Effect, Event, Import, Project, Rect, Section, State, Track, ZoomPart};
-use swoomo_render::{Area, CameraAt, CursorAt, CursorImage, FilmOf, Light, Ring, Scene, Shadow};
+use swoomo_render::{Area, CameraAt, CursorAt, CursorImage, FilmOf, Lens, Light, MOST_LENSES, Ring, Scene, Shadow};
 
 /// A section and where it starts in the video. Pauses are gone.
 pub(crate) struct Span {
@@ -664,6 +664,9 @@ pub struct Held {
     pub whole: Area,
     /// How much larger it is than without a zoom.
     pub level: f32,
+    /// Z5. How close the zoom alone is. A glass that goes along with the pointer
+    /// does not get larger by it.
+    pub close: f32,
     /// The pointer, in parts of the recorded picture.
     pub mouse: Option<(f32, f32)>,
 }
@@ -855,6 +858,12 @@ impl Movie {
         if self.fills(edit) { Placed::cards(self, edit).map_or(1.0, |(_, inset, cards)| cards[0].closer(inset)) } else { 1.0 }
     }
 
+    /// Z5. It is known where the pointer was. In a video of another program, it
+    /// never is.
+    pub fn has_pointer(&self) -> bool {
+        !self.stretches.is_empty()
+    }
+
     /// Where the pointer was, in parts of the recorded picture.
     pub fn pointer_at(&self, t: i64) -> Option<(f32, f32)> {
         let (i, places, _) = self.stretches.iter().rfind(|(_, p, end)| p[0].t <= t && t <= *end)?;
@@ -1037,7 +1046,7 @@ impl Look {
         let whole = Area::new((on.x - s.view.x) / s.view.width, (on.y - s.view.y) / s.view.height, on.width / s.view.width, on.height / s.view.height);
         let usual = c.ground();
         let mouse = self.pointer.near(run).map(|(x, y)| ((x - usual.x) / usual.width, (y - usual.y) / usual.height));
-        Some(Held { whole, level: whole.width * size.0 as f32 / usual.width, mouse })
+        Some(Held { whole, level: whole.width * size.0 as f32 / usual.width, close: self.camera.eye(run).1, mouse })
     }
 
     /// The section at a moment, and where it stands.
@@ -1146,6 +1155,18 @@ impl Look {
         let (card, inset, view) = (grow(place), self.inset * scale, grow(view));
         let picture = card.shrink(inset);
         let seen = layout.map_or(1.0, |l| l.pointer);
+        // Z5. One at the pointer has the same size in every zoom, because the
+        // picture is already larger there. One at a spot grows with it, and so it
+        // always shows the same.
+        let lenses = self.items.glasses(run, whole, self.pointer.near(run)).into_iter().map(|g| {
+            let (x, y) = moved.point(g.x, g.y);
+            let (x, y, by) = (x * k.0, y * k.1, scale * moved.scale() / if g.follows { level } else { 1.0 });
+            // Its middle may have been cropped away, as with the pointer.
+            let alpha = g.alpha * seen * (1.0 - outside(&picture, x, y) / (EDGE * scale)).clamp(0.0, 1.0);
+            let radius = (g.size * self.canvas.0.min(self.canvas.1) * by / 2.0).max(1.0);
+            Lens { x, y, radius, level: g.level, line: g.line * by, rim: if g.line > 0.0 { RIM * by } else { 0.0 }, shadow: glass_shadow(g.shadow, by), alpha }
+        }).filter(|l| l.alpha > 0.0).collect::<Vec<_>>();
+        let lenses = lenses[lenses.len().saturating_sub(MOST_LENSES)..].to_vec();
         let cursor = self.pointer.at(run).zip(self.pointers.at(recorded, run)).and_then(|((x, y), (image, drawn))| {
             // From recording pixels to video pixels.
             let real = picture.width / source.width * self.pointers.size;
@@ -1194,6 +1215,7 @@ impl Look {
             view,
             dim,
             lights,
+            lenses,
             rings: if seen > 0.0 { self.rings(run, k, &moved, seen) } else { vec![] },
             cursor,
             notes: vec![],
@@ -1256,6 +1278,14 @@ const LONG: i64 = 800_000_000;
 const EDGE: f32 = 10.0;
 /// The longest blur of the pointer, on the canvas.
 const LONGEST: f32 = 160.0;
+
+/// Z5. The thin grey line around a glass, on the canvas.
+const RIM: f32 = 1.2;
+
+/// Z5. A glass lies closer to the picture than a card to its background.
+fn glass_shadow(strength: f32, scale: f32) -> Shadow {
+    Shadow { strength, blur: 26.0 * scale, down: 8.0 * scale }
+}
 
 /// The usual shadow of a card.
 fn shadow_of(strength: f32, scale: f32) -> Shadow {

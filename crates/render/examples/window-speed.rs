@@ -31,6 +31,7 @@ fn main() -> anyhow::Result<()> {
             view: Area::new((w as f32 - vw) / 2.0, (h as f32 - vh) / 2.0, vw, vh),
             dim: 0.0,
             lights: vec![],
+            lenses: vec![],
             rings: vec![],
             cursor: None,
             notes: vec![],

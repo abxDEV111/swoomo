@@ -153,7 +153,7 @@ mod tests {
                 }
                 23 | 24 => {
                     let start = random(LENGTH - 5_000_000_000);
-                    let kind = [Kind::Highlight, Kind::Blur, Kind::Pixels, Kind::Cover][random(4) as usize];
+                    let kind = [Kind::Highlight, Kind::Blur, Kind::Pixels, Kind::Cover, Kind::Magnify][random(5) as usize];
                     edit.items.push(Item { start, end: start + 3_000_000_000, kind, ..Item::default() });
                 }
                 25 if !edit.items.is_empty() => {

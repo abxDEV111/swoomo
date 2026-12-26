@@ -14,7 +14,7 @@ if [ -z "${BOX:-}" ]; then
   logs=target/editor; mkdir -p $logs
   jobs=("$@"); failed=0
   if [ $# = 0 ]; then
-    for part in tools camera zooms items notes shapes titles several design settings looks sound fast film keyboard; do jobs+=(x11-$part gnome-$part); done
+    for part in tools camera zooms items glass notes shapes titles several design settings looks sound fast film keyboard; do jobs+=(x11-$part gnome-$part); done
     jobs+=(x11-screen x11-small x11-notebook x11-middle x11-tall x11-large)
   fi
   for j in "${jobs[@]}"; do
@@ -339,7 +339,7 @@ by "Dim the rest" -70 0; saved "the rest can stay lighter" 'I[0]["dim"] < .2' Tr
 press "At once"; saved "it can come at once" 'I[0]["comes"]' at_once
 
 # Its time.
-by "End of highlight or mask 1" $second 0
+by "End of highlight, mask or glass 1" $second 0
 saved "an end can be pulled" 'round(time(0)[1] - time(0)[0])' 4
 before=$(get 'time(0)[0]'); by "Highlight 1 from" -$second 0
 saved "it can be moved in time" "round($before - time(0)[0]), round(time(0)[1] - time(0)[0])" "(1, 4)"
@@ -364,12 +364,50 @@ press Export; sleep .6; shot 96-export
 is "the export warns that nothing is covered" "$(count 'What your masks cover will be visible')" 1
 key Escape ctrl+z
 
-press "Highlight 1 from"; with ctrl "Cover 2 from"; is "both can be chosen" "$(count '1 highlight or mask|2 highlights or masks')" 1
+press "Highlight 1 from"; with ctrl "Cover 2 from"; is "both can be chosen" "$(count '2 highlights, masks or glasses')" 1
 key x; saved "and deleted together" 'I' "[]"
 sleep .2; is "then the row goes too" "$(there)" no
 key ctrl+z; saved "undo brings them back" 'len(I)' 2
 key h; saved "H highlights as well" 'len(I), I[2]["kind"]' "(3, 'highlight')"
 key Home space; sleep 5; key space; kill -0 $app && is "it still runs with them" yes yes
+often 40 ctrl+z; saved "all of it can be undone" 'I, c' "([], [])"
+
+elif [ $part = glass ]; then
+# Z5. At 4 s nothing is zoomed.
+row=$(high "$video") second=$(($(s 1 12.02) - $(s 0 12.02))) glass="The magnifying glass" edge="Edge of the magnifying glass"
+z() { s "$1" 12.02; }
+where='(round(I[0]["x"], 2), round(I[0]["y"], 2), round(I[0]["size"], 2))'
+twice() { area 0: >/dev/null; grep -c '2×$' "$home/places.texts" || true; }
+click "$(z 4)" $row; key Escape; sleep .2; before=$(twice); tool Magnify; sleep .3; shot 97-glass
+saved "a glass is all there at the white line" 'len(I), I[0]["kind"], 3.6 < time(0)[0] < 3.9, round(time(0)[1] - time(0)[0], 1)' "(1, 'magnify', True, 3.0)"
+saved "it goes along with the mouse, and grows" 'I[0]["follow"], I[0]["comes"], I[0]["level"], round(I[0]["size"], 2)' "(True, 'grow', 2.0, 0.3)"
+is "its settings show" "$(count 'Strength'), $(count 'Dim the rest'), $(count 'The mouse is always in the middle, and keeps its own size.')" "1, 0, 1"
+is "its bar says how much larger" "$(($(twice) - before)), $(count 'Magnifying glass 1 from')" "1, 1"
+before=$(get "$where"); by "$glass" 60 40
+saved "at the mouse, it cannot be moved" "$where == $before" True
+by "$edge" 30 30 last; saved "but its edge makes it larger" "${where}[:2] == $before[:2], ${where}[2] > $before[2] + .05" "(True, True)"; shot 98-larger
+key ctrl+z; saved "one pull is one step" "$where == $before" True
+
+press "Stays at a spot"; saved "it can stay" 'I[0]["follow"]' False
+is "and the hint says how to move it" "$(count 'Pull the glass in the picture to another spot, and its edge to make it larger.')" 1
+by "$glass" -60 40; saved "then it can be moved" "${where}[0] < $before[0], ${where}[1] > $before[1], ${where}[2] == $before[2]" "(True, True, True)"
+by "$edge" -80 -80 last; saved "it never gets too small" "${where}[2]" 0.1; shot 99-spot; key ctrl+z
+by "Strength" 60 0; saved "stronger" 'I[0]["level"] > 2.4' True
+by "Size" 40 0; saved "larger" "${where}[2] > .35" True
+by "Edge" -200 0; saved "without its white edge" 'I[0]["line"]' 0.0
+by "Shadow" 40 0; saved "with more shadow" 'I[0]["shadow"] > .6' True
+press Fade; saved "it can fade in" 'I[0]["comes"]' fade; shot 99-changed
+
+by "End of highlight, mask or glass 1" $second 0
+saved "an end can be pulled" 'round(time(0)[1] - time(0)[0])' 4
+click "$(z 4)" $row; key Escape g; saved "G adds one as well" 'len(I), I[1]["kind"]' "(2, 'magnify')"
+key b; press Cover; saved "a mask stands in the same row" '[i["kind"] for i in I]' "['magnify', 'magnify', 'cover']"
+if [ $small = 1 ]; then press "Highlight & blur: row"; press Hide; key Escape; else press "Hide: Highlight & blur"; fi
+saved "the row can be hidden" 'row("items")["hidden"]' True; key ctrl+z
+key Home space; sleep 5; key space; kill -0 $app && is "it still runs with them" yes yes
+target/release/swoomo export --size 720 --fps 30 "$p" "$home/out.mp4" >>"$home/log" 2>&1
+is "and it can be exported" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$home/out.mp4" | cut -d. -f1)" 12
+press "Magnifying glass 2 from"; press "Delete magnifying glass"; saved "its bin takes it away" '[i["kind"] for i in I]' "['magnify', 'cover']"
 often 40 ctrl+z; saved "all of it can be undone" 'I, c' "([], [])"
 
 elif [ $part = notes ] || [ $part = shapes ]; then
@@ -1041,6 +1079,9 @@ is "there is no mouse to follow" "$(count 'Follow the mouse')" 0
 before=$(get '(Z[0]["x"], Z[0]["y"])'); click $(places picture .15 .2)
 is "the spot is chosen in the picture" "$([ "$(get '(Z[0]["x"], Z[0]["y"])')" != "$before" ] && echo yes)" yes
 key Escape shift+z; is "no key brings automatic ones" "$(count 'There are no automatic zooms here'), $(get 'e["auto_zoom"]')" "1, False"; press "Close this message"
+click "$(z 3)" $row; key Escape g; sleep .3; shot 152-glass
+saved "a magnifying glass can only stay at a spot" 'I[0]["follow"]' False
+is "and does not offer the mouse" "$(count 'Follows the mouse'), $(count 'Pull the glass in the picture to another spot, and its edge to make it larger.')" "0, 1"; key ctrl+z
 key Escape; press "Zoom: settings"; sleep .2; shot 152-zooms
 click "$(z 4)" $row; key c; click "$(z 8)" $row; key c; click "$(z 6)" $row; key Delete
 saved "it can be cut" '[(round(i[0]), round(i[1])) for i in c]' "[(0, 4), (8, 12)]"
@@ -1165,7 +1206,8 @@ for size in $sizes; do
   for g in Background Cursor Clicks Zoom Camera Sound Looks; do press "$g: settings"; seen "all of $g can be reached"; done
   shot "60-$size"
   press "Zoom 2 from"; press "Stay at a spot"; seen "all of a zoom"; key Escape ctrl+z
-  key shift+z Home; sleep .4; key h; seen "all of a highlight"; key b; seen "all of a blur"; press Cover; seen "all of a cover"; shot "64-$size-items"; key Escape ctrl+z ctrl+z ctrl+z ctrl+z
+  key shift+z Home; sleep .4; key h; seen "all of a highlight"; key b; seen "all of a blur"; press Cover; seen "all of a cover"; shot "64-$size-items"; key Escape ctrl+z ctrl+z ctrl+z
+  key g; seen "all of a magnifying glass"; press "Stays at a spot"; seen "all of one at a spot"; shot "64-$size-glass"; key Escape ctrl+z ctrl+z ctrl+z
   key t; sleep .3; key Escape; seen "all of a text"; shot "65-$size-text"; key Escape
   key Home shift+t; sleep .3; key Escape; seen "all of a title card"; shot "66-$size-title"; key Escape ctrl+z
   shapes; press Box; seen "all of a shape"; key Escape ctrl+z ctrl+z

@@ -34,12 +34,13 @@ enum Tool {
     Shapes,
     Highlight,
     Blur,
+    Magnify,
     Marker,
     Crop,
 }
 
 /// In groups, with a line between them. The last ones go into the menu first.
-const TOOLS: [(Tool, u8); 10] = [(Tool::Cut, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Text, 1), (Tool::Title, 1), (Tool::Shapes, 1), (Tool::Highlight, 1), (Tool::Blur, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
+const TOOLS: [(Tool, u8); 11] = [(Tool::Cut, 0), (Tool::Delete, 0), (Tool::Zoom, 1), (Tool::Text, 1), (Tool::Title, 1), (Tool::Shapes, 1), (Tool::Highlight, 1), (Tool::Blur, 1), (Tool::Magnify, 1), (Tool::Marker, 2), (Tool::Crop, 2)];
 
 impl Tool {
     fn look(self) -> (Icon, &'static str) {
@@ -52,6 +53,7 @@ impl Tool {
             Self::Shapes => (Icon::Shapes, w().shapes),
             Self::Highlight => item::look(Kind::Highlight),
             Self::Blur => item::look(Kind::Blur),
+            Self::Magnify => (Icon::Lens, w().magnify),
             Self::Marker => (Icon::Flag, w().marker),
             Self::Crop => (Icon::Crop, w().crop),
         }
@@ -320,6 +322,7 @@ impl Editor {
             Tool::Shapes => (w().shapes_hint, self.pen.is_some(), ready),
             Tool::Highlight => (w().highlight_hint, false, ready),
             Tool::Blur => (w().blur_hint, false, ready),
+            Tool::Magnify => (w().magnify_hint, false, ready),
             Tool::Marker => (w().marker_hint, false, ready),
             Tool::Crop => (w().crop_hint, self.edit.crop.is_some() || !ready, ready),
         }
@@ -336,6 +339,7 @@ impl Editor {
             Tool::Shapes => {}
             Tool::Highlight => self.add_item(Kind::Highlight, now),
             Tool::Blur => self.add_item(Kind::Blur, now),
+            Tool::Magnify => self.add_item(Kind::Magnify, now),
             Tool::Marker => self.marker(true),
             Tool::Crop => self.crop(),
         }

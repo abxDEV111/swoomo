@@ -3,7 +3,7 @@
 //! Usage: export-speed <recording.mkv> <seconds of video> <gpu|cpu> <openh264|x264|nothing|pipe> [out.mkv]
 //! `pipe` writes raw NV12 pictures to the standard output, for another encoder.
 //! `NOTES=20` in front adds that many texts and shapes. All of them are there all
-//! the time.
+//! the time. `GLASS=0.3` is a magnifying glass at the pointer, so large.
 //! `scripts/export-speed.sh` makes the recordings and runs every case.
 
 use anyhow::Context;
@@ -38,7 +38,7 @@ fn texts(count: usize) -> Vec<Drawn> {
 
 /// Two seconds in, two seconds near, two seconds out, two seconds far. The
 /// place changes each time, and the cursor never rests.
-fn scene(n: usize, texts: &[Drawn]) -> Scene {
+fn scene(n: usize, texts: &[Drawn], glass: Option<f32>) -> Scene {
     let t = n as f32 / 60.0;
     let ease = |v: f32| v * v * (3.0 - 2.0 * v);
     let near = match t % 8.0 {
@@ -69,6 +69,7 @@ fn scene(n: usize, texts: &[Drawn]) -> Scene {
         view,
         dim: 0.0,
         lights: vec![],
+        lenses: glass.map(|size| Lens { x: 960.0 + 700.0 * (t * 0.9).sin(), y: 540.0 + 400.0 * (t * 1.3).cos(), radius: size * 540.0, level: 2.0, line: 6.0, rim: 1.2, shadow: Shadow { strength: 0.5, blur: 26.0, down: 8.0 }, alpha: 1.0 }).into_iter().collect(),
         rings: vec![],
         cursor: Some(CursorAt { image: 0, alpha: 1.0, trail: (8.0, 6.0), x: 960.0 + 700.0 * (t * 0.9).sin(), y: 540.0 + 400.0 * (t * 1.3).cos(), scale: 0.9 }),
         notes,
@@ -110,6 +111,7 @@ fn main() -> anyhow::Result<()> {
     let rgba = (0..32 * 32).flat_map(|i| if i % 32 <= i / 32 { [255, 255, 255, 255] } else { [0; 4] }).collect();
     let cursors = Arc::new(vec![CursorImage { width: 32, height: 32, hot: (0.0, 0.0), rgba }]);
     let texts = texts(std::env::var("NOTES").map_or(0, |n| n.parse().unwrap_or(0)));
+    let glass = std::env::var("GLASS").ok().and_then(|v| v.parse().ok());
     let mut renderer = match draw.as_str() {
         "gpu" => Renderer::Gpu(Box::new(Gpu::new(W, H, Format::Yuv, cursors)?)),
         _ => Renderer::Cpu(Cpu::new(W, H, Format::Yuv, cursors)?),
@@ -193,7 +195,7 @@ fn main() -> anyhow::Result<()> {
         for n in 0..frames {
             let img = read_rx.recv().context("reading stopped")?;
             let one = Instant::now();
-            renderer.draw(&scene(n, &texts), &img, true, None)?;
+            renderer.draw(&scene(n, &texts, glass), &img, true, None)?;
             drawing += one.elapsed();
             let _ = read_back.try_send(img);
             while renderer.is_full() || (n + 1 == frames && renderer.waiting() > 0) {

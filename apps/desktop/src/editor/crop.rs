@@ -114,8 +114,12 @@ pub(super) fn handles(ui: &mut Ui, place: Rect, c: &mut Crop, form: Option<f32>,
 /// White squares at the corners of what can be pulled.
 pub(super) fn squares(p: &Painter, r: Rect) {
     for c in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
-        p.rect(Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, Color32::WHITE, Stroke::new(1.5, colors().accent), StrokeKind::Outside);
+        square(p, c);
     }
+}
+
+pub(super) fn square(p: &Painter, c: Pos2) {
+    p.rect(Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, Color32::WHITE, Stroke::new(1.5, colors().accent), StrokeKind::Outside);
 }
 
 impl Cropping {

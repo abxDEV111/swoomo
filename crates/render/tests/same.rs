@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use swoomo_media::{Frame, Image, Yuv, bgrx_to_yuv};
-use swoomo_render::{Area, CameraAt, Cpu, CursorAt, CursorImage, Format, Gpu, Light, NoteAt, NoteImage, Ring, Scene, Shadow};
+use swoomo_render::{Area, CameraAt, Cpu, CursorAt, CursorImage, Format, Gpu, Lens, Light, NoteAt, NoteImage, Ring, Scene, Shadow};
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -43,11 +43,17 @@ fn scene() -> Scene {
         view: Area::new(0.0, 0.0, W as f32, H as f32),
         dim: 0.0,
         lights: vec![],
+        lenses: vec![],
         rings: vec![],
         cursor: Some(at_rest(300.3, 170.8, 1.0)),
         notes: vec![],
         camera: None,
     }
+}
+
+/// A magnifying glass at the pointer.
+fn lens() -> Lens {
+    Lens { x: 300.3, y: 170.8, radius: 50.0, level: 2.0, line: 4.0, rim: 1.0, shadow: Shadow { strength: 0.5, blur: 14.0, down: 5.0 }, alpha: 1.0 }
 }
 
 fn zoomed(x: f32, y: f32, by: f32) -> Area {
@@ -150,6 +156,16 @@ fn both_ways_of_drawing_match() {
     let more = vec![one, Light { part: 0.4, edge: (0.0, 0.0), ..light(Area::new(300.0, 120.0, 90.0, 90.0), 45.0, 60.0) }, light(Area::new(560.0, 280.0, 120.0, 90.0), 0.0, 0.0)];
     cases.push(("highlight", Scene { dim: 0.6, lights: vec![one], ..scene() }));
     cases.push(("highlights in a zoom", Scene { dim: 0.85, lights: more, view: zoomed(180.0, 70.0, 1.9), ..scene() }));
+    // Z5. Its middle on the edge of the recording shows what lies behind it, too.
+    let bare = Lens { line: 0.0, rim: 0.0, shadow: Shadow::default(), ..lens() };
+    let far = Lens { x: 80.0, y: 60.0, radius: 90.0, level: 5.0, alpha: 0.45, ..lens() };
+    let edge = Lens { x: 598.0, y: 335.0, radius: 61.3, level: 1.4, ..lens() };
+    cases.push(("glass", Scene { lenses: vec![lens()], ..scene() }));
+    cases.push(("glass over a highlight in a zoom", Scene { dim: 0.6, lights: vec![one], lenses: vec![lens()], view: zoomed(180.0, 70.0, 1.9), ..scene() }));
+    cases.push(("four glasses", Scene { wall: wall(W, H), lenses: vec![far, edge, bare, Lens { x: 340.0, level: 1.0, ..lens() }], ..scene() }));
+    cases.push(("glass over a part", Scene { source: Area::new(100.0, 60.0, 320.0, 180.0), inset: 12.5, lenses: vec![Lens { x: 590.0, ..lens() }], ..scene() }));
+    cases.push(("glass in a small picture", Scene { card: Area::new(200.0, 120.0, 80.0, 45.0), lenses: vec![Lens { x: 240.0, y: 140.0, level: 1.5, ..lens() }], ..scene() }));
+    cases.push(("glasses that nobody sees", Scene { lenses: vec![Lens { x: -500.0, ..lens() }, Lens { y: 900.0, ..lens() }], ..scene() }));
     // L5, L6. The four views, and moments between them.
     let whole = CameraAt { area: Area::new(0.0, 0.0, W as f32, H as f32), source: Area::new(0.0, 0.0, 1.0, 1.0), corner: 0.0, shadow: Shadow::default(), ..small() };
     let face = recording(320, 180);
@@ -293,6 +309,39 @@ fn e10_the_light_leaves_its_part_as_it_is_and_only_darkens_the_recording() {
 }
 
 #[test]
+fn z5_the_glass_makes_its_middle_larger_and_nothing_else() {
+    // Red up to the middle of the glass, then blue, with a green line 10 to 14
+    // pixels to the right of it.
+    let whole = Area::new(0.0, 0.0, W as f32, H as f32);
+    let color = |x: u32| if x < 300 { [0, 0, 255, 0] } else if (310..314).contains(&x) { [0, 255, 0, 0] } else { [255, 0, 0, 0] };
+    let r = Image { data: (0..W * H).flat_map(|i| color(i % W)).collect(), width: W, height: H };
+    let s = Scene { card: whole, source: whole, corner: 0.0, shadow: Shadow::default(), cursor: None, ..scene() };
+    let glass = Lens { x: 300.0, y: 170.0, radius: 60.0, level: 3.0, line: 0.0, rim: 0.0, shadow: Shadow::default(), alpha: 1.0 };
+    let with = |l: Lens| cpu(&Scene { lenses: vec![l], ..s.clone() }, &r);
+    let (red, green, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
+    let a = with(glass);
+    assert_eq!([at(&a, 296, 170), at(&a, 304, 170), at(&a, 336, 170), at(&a, 312, 170), at(&a, 355, 170)], [red, blue, green, blue, blue]);
+    // Around it, everything is as it was.
+    for (x, y) in [(238, 170), (312, 108), (312, 232), (362, 170), (344, 126)] {
+        assert_eq!(at(&a, x, y), at(&r, x, y), "{x} {y}");
+    }
+    let half = with(Lens { alpha: 0.5, ..glass });
+    assert_eq!([at(&half, 336, 170), at(&half, 312, 170)], [[0, 128, 128]; 2]);
+    let line = with(Lens { line: 5.0, ..glass });
+    assert_eq!([at(&line, 242, 170), at(&line, 248, 170), at(&line, 238, 170)], [[255; 3], red, red]);
+    let shade = with(Lens { shadow: Shadow { strength: 0.5, blur: 10.0, down: 0.0 }, ..glass });
+    assert!(at(&shade, 238, 170)[0] < 210 && at(&shade, 226, 170) == red && at(&shade, 296, 170) == red);
+    // The highlight does not make the glass dark, and has no line in it.
+    let light = Light { area: Area::new(400.0, 20.0, 50.0, 50.0), corner: 0.0, soft: 0.0, part: 1.0, edge: (4.0, 1.0) };
+    let dark = cpu(&Scene { dim: 0.6, lights: vec![light], lenses: vec![glass], ..s.clone() }, &r);
+    assert_eq!([at(&dark, 296, 170), at(&dark, 200, 170)], [red, [102, 0, 0]]);
+    // At the edge of the recording, it shows the background larger as well.
+    let small = Scene { cursor: None, background: [[0.0; 3]; 2], shadow: Shadow::default(), corner: 0.0, lenses: vec![Lens { x: 40.0, ..glass }], ..scene() };
+    let out = cpu(&small, &r);
+    assert_eq!([at(&out, 36, 170), at(&out, 44, 170)], [[0; 3], red]);
+}
+
+#[test]
 fn e18_a_text_at_rest_is_copied_exactly_and_lies_in_the_right_layer() {
     let grey = Image { data: [100, 100, 100, 0].repeat(800 * 450), width: 800, height: 450 };
     let solid = |color: [u8; 4], x: f32, above| NoteAt { image: Arc::new(NoteImage { width: 40, height: 40, rgba: color.repeat(1600) }), area: Area::new(x, 150.0, 40.0, 40.0), alpha: 1.0, above, clip: None };
@@ -320,6 +369,8 @@ fn impossible_scenes_are_refused() {
         Scene { view: Area::new(0.0, 0.0, 0.0, 10.0), ..scene() },
         Scene { card: Area::new(f32::NAN, 0.0, 10.0, 10.0), ..scene() },
         Scene { lights: vec![Light { area: Area::new(0.0, f32::NAN, 5.0, 5.0), corner: 0.0, soft: 0.0, part: 1.0, edge: (0.0, 0.0) }], ..scene() },
+        Scene { lenses: vec![Lens { level: 0.5, ..lens() }], ..scene() },
+        Scene { lenses: vec![Lens { radius: f32::NAN, ..lens() }], ..scene() },
         Scene { notes: vec![NoteAt { area: Area::new(0.0, 0.0, f32::NAN, 5.0), ..note(20) }], ..scene() },
         Scene { notes: vec![NoteAt { image: Arc::new(NoteImage { width: 9, height: 9, rgba: vec![0; 7] }), ..note(20) }], ..scene() },
         Scene { wall: Some(Arc::new(NoteImage { width: 9, height: 9, rgba: vec![0; 7] })), ..scene() },
