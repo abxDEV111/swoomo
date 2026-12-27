@@ -1015,6 +1015,18 @@ texts! { SETTINGS: Settings {
     in_menu_about: "包括图标。Swoomo 会把自己复制到您的个人文件夹，之后您可以删除下载的文件。不需要密码。",
     add_to_menu: "添加",
     look_for_short: "每天最多一次。不会发送您的任何信息。",
+
+    // Reports (U10)
+    not_working: "有什么不正常吗？",
+    not_working_about: "Swoomo 会写下对我们有帮助的信息。您先阅读，再由您自己发送。",
+    report: "报告问题",
+    report_about: "这些内容说明您的电脑情况，不含姓名、文件夹，也不含录像中的任何内容。",
+    with_errors: "包括最近的错误",
+    sends_nothing: "Swoomo 不会发送任何内容。您自己把文字粘贴到 GitHub，那里所有人都能看到。这需要一个 GitHub 账号。",
+    open_github: "打开 GitHub",
+    copied: "已复制。现在请粘贴到 GitHub，并说明出了什么问题。",
+    copy_again: "再次复制",
+    improve_words: "改进这个翻译",
 } }
 
 pub const REASONS: Reasons = &[

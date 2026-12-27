@@ -313,7 +313,7 @@ fn draw(shared: &Shared, ctx: &Context) {
 }
 
 /// In local time.
-fn parts(t: SystemTime) -> libc::tm {
+pub fn time_parts(t: SystemTime) -> libc::tm {
     let s = t.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs() as libc::time_t;
     // SAFETY: a plain C call that fills a local value.
     unsafe {
@@ -329,8 +329,8 @@ pub fn when_was(seconds: u64) -> String {
 }
 
 fn when(t: SystemTime, now: SystemTime) -> String {
-    let (then, today) = (parts(t), parts(now));
-    let yesterday = parts(now - Duration::from_secs(86400));
+    let (then, today) = (time_parts(t), time_parts(now));
+    let yesterday = time_parts(now - Duration::from_secs(86400));
     let day = |a: &libc::tm| (a.tm_year, a.tm_yday);
     let time = format!("{}:{:02}", then.tm_hour, then.tm_min);
     match day(&then) {

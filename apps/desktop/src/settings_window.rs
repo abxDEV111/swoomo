@@ -5,11 +5,12 @@
 use crate::desktop::{self, Check, Level};
 use crate::engine::{Shared, lock, on_x11};
 use crate::icons::{Icon, icon};
+use crate::report::{LANGUAGES, PROBLEMS, Report};
 use crate::settings::{Language, NewLook, Settings, Theme};
 use crate::shelf::Shelf;
 use crate::shortcuts::{self, Keys, Way, gnome};
 use crate::update::{self, Updates};
-use crate::theme::{button, choice, colors, dim, entry, focus_ring, heading, icon_button, labelled, list_of, medium, mix, named, opener, primary, segments, sheet, small_button, strong, title, toggle};
+use crate::theme::{button, choice, colors, dim, entry, focus_ring, heading, icon_button, labelled, list_of, medium, mix, named, opener, primary, quiet, segments, sheet, small_button, strong, title, toggle};
 use crate::words::{self, bar, numbers, settings as w, why};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Key, Label, Layout, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
@@ -32,6 +33,8 @@ pub enum Page {
     Shortcuts,
     Storage,
     About,
+    /// U10. Behind a button in `About`, so it is not in the list.
+    Report,
 }
 
 const PAGES: [(Page, Icon); 6] = [
@@ -52,6 +55,7 @@ impl Page {
             Self::Shortcuts => w().shortcuts,
             Self::Storage => w().storage,
             Self::About => w().about,
+            Self::Report => w().report,
         }
     }
 }
@@ -75,15 +79,26 @@ pub struct SettingsWindow {
     /// U9. On the first page: put it into the menu when somebody starts.
     add: bool,
     adding: Option<Receiver<Result<(), String>>>,
+    report: Reporting,
+}
+
+/// U10. A text to read, to copy, and to paste at GitHub.
+#[derive(Default)]
+struct Reporting {
+    asked: bool,
+    found: Shared<Option<Report>>,
+    without_errors: bool,
+    copied: bool,
 }
 
 impl SettingsWindow {
     pub fn new(page: Page, updates: Updates) -> Self {
-        Self { page, room: SIZE, round: 0, checks: Checks::default(), keys: GlobalKeys::default(), choosing: Choosing::No, kept: None, permission: Permission::default(), wrong: None, language: words::number(), updates, add: update::can_be_added(), adding: None }
+        Self { page, room: SIZE, round: 0, checks: Checks::default(), keys: GlobalKeys::default(), choosing: Choosing::No, kept: None, permission: Permission::default(), wrong: None, language: words::number(), updates, add: update::can_be_added(), adding: None, report: Reporting::default() }
     }
 
+    /// Where to go on the next time.
     pub fn page(&self) -> Page {
-        self.page
+        if self.page == Page::Report { Page::About } else { self.page }
     }
 
     /// Where it is shown decides how large it can be.
@@ -173,7 +188,7 @@ impl SettingsWindow {
 
     fn entry(&self, ui: &mut Ui, page: Page, i: Icon, narrow: bool) -> Response {
         let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-        let on = page == self.page;
+        let on = page == self.page();
         if on || b.hovered() {
             let c = colors();
             ui.painter().rect_filled(r, 9.0, if on { mix(c.ground, c.accent, 0.12) } else { c.hover });
@@ -195,6 +210,9 @@ impl SettingsWindow {
         let close = head.show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_height(32.0);
+                if self.page == Page::Report && small_button(ui, Icon::Back, w().about, 26.0, 18.0).clicked() {
+                    self.page = Page::About;
+                }
                 ui.label(RichText::new(self.page.name()).font(strong(14.5)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| icon_button(ui, Icon::Close, w().close).clicked()).inner
             })
@@ -204,6 +222,10 @@ impl SettingsWindow {
         let mut room = ui.available_rect_before_wrap();
         room.max -= vec2(4.0, 5.0);
         let ui = &mut ui.new_child(UiBuilder::new().max_rect(room));
+        if self.page == Page::Report {
+            self.report(ui);
+            return close.inner;
+        }
         ScrollArea::vertical().id_salt(("page", self.page)).auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin { left: 22, right: 18, top: 4, bottom: 13 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 9.0;
@@ -217,6 +239,7 @@ impl SettingsWindow {
                     Page::Shortcuts => self.shortcuts(ui, settings),
                     Page::Storage => self.storage(ui),
                     Page::About => self.about(ui, settings),
+                    Page::Report => {}
                 }
             });
         });
@@ -241,6 +264,10 @@ impl SettingsWindow {
         line(ui);
         if let Some(l) = language(ui, now.language) {
             self.change(settings, |s| s.language = l);
+        }
+        // English is the one that the others are made from.
+        if words::code() != "en" && quiet(ui, w().improve_words).clicked() {
+            self.go(LANGUAGES);
         }
         ui.add_space(6.0);
         let usual = default_folder().unwrap_or_default();
@@ -461,10 +488,96 @@ impl SettingsWindow {
         if updates.way_back(ui) {
             line(ui);
         }
+        if row(ui, w().not_working, w().not_working_about, |ui| button(ui, w().report).clicked()) {
+            (self.page, self.report) = (Page::Report, Reporting::default());
+        }
+        line(ui);
         self.add_to_menu(ui);
         ui.add_space(4.0);
         ui.label(w().rights);
         ui.add(Label::new(dim(w().licence)).wrap());
+    }
+
+    fn go(&mut self, page: &str) {
+        self.wrong = desktop::open(page.as_ref()).err().map(|e| why(&e));
+    }
+
+    /// U10. The text has the room that is left, and what to do with it always stays in
+    /// sight.
+    fn report(&mut self, ui: &mut Ui) {
+        if !std::mem::replace(&mut self.report.asked, true) {
+            let (out, ctx) = (self.report.found.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let made = Report::make();
+                *lock(&out) = Some(made);
+                ctx.request_repaint();
+            });
+        }
+        let found = lock(&self.report.found).clone();
+        egui::Frame::new().inner_margin(Margin { left: 22, right: 18, top: 4, bottom: 13 }).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 9.0;
+            // As high as it was in the last picture. In a very small window all of it
+            // scrolls.
+            let id = ui.scope_id().with("below the report");
+            let below = ui.data(|d| d.get_temp(id)).unwrap_or(120.0_f32);
+            let high = ui.available_height();
+            ScrollArea::vertical().id_salt("report").auto_shrink([false, false]).show(ui, |ui| {
+                let top = ui.cursor().top();
+                if let Some(e) = &self.wrong {
+                    ui.add(Label::new(RichText::new(e).color(colors().yellow)).wrap());
+                }
+                ui.add(Label::new(dim(w().report_about)).wrap());
+                // The line around it belongs to its height. With a pixel too many, a bar to
+                // scroll would lie over the switch.
+                let text = (high - (ui.cursor().top() - top) - below - 3.0).max(110.0);
+                let c = colors();
+                egui::Frame::new().fill(c.field).stroke(Stroke::new(1.0, c.line)).corner_radius(11.0).inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
+                    ui.set_height(text);
+                    ScrollArea::vertical().id_salt("text of the report").max_height(text).auto_shrink([false, false]).show(ui, |ui| {
+                        ui.add_space(10.0);
+                        match &found {
+                            None => waiting(ui, w().checking),
+                            Some(r) => drop(ui.add(Label::new(RichText::new(r.text(!self.report.without_errors).trim_end()).font(FontId::monospace(11.5)).color(c.text)).wrap())),
+                        }
+                        ui.add_space(10.0);
+                    });
+                });
+                let start = ui.cursor().top();
+                let mut errors = !self.report.without_errors;
+                row(ui, w().with_errors, "", |ui| toggle(ui, &mut errors, w().with_errors));
+                if errors == self.report.without_errors {
+                    (self.report.without_errors, self.report.copied) = (!errors, false);
+                }
+                if self.report.copied {
+                    ui.horizontal_top(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, c.green);
+                        ui.add(Label::new(RichText::new(w().copied).size(12.0)).wrap());
+                    });
+                } else {
+                    ui.add(Label::new(dim(w().sends_nothing)).wrap());
+                }
+                let decide = vec2(ui.available_width(), 32.0);
+                let copied = self.report.copied;
+                let (copy, open) = ui.allocate_ui_with_layout(decide, Layout::right_to_left(Align::Center).with_main_wrap(true), |ui| {
+                    let open = if copied { primary(ui, w().open_github) } else { button(ui, w().open_github) }.clicked();
+                    let copy = ui.add_enabled_ui(found.is_some(), |ui| if copied { button(ui, w().copy_again) } else { primary(ui, w().copy) }.clicked()).inner;
+                    (copy, open)
+                }).inner;
+                if let (true, Some(r)) = (copy, &found) {
+                    ui.ctx().copy_text(r.text(!self.report.without_errors));
+                    self.report.copied = true;
+                }
+                if open {
+                    self.go(PROBLEMS);
+                }
+                let used = ui.cursor().top() - start;
+                if (used - below).abs() > 0.5 {
+                    ui.data_mut(|d| d.insert_temp(id, used));
+                    ui.ctx().request_discard("the text below the report has another height");
+                }
+            });
+        });
     }
 
     fn add_to_menu(&mut self, ui: &mut Ui) {
@@ -1033,7 +1146,7 @@ impl GlobalKeys {
         let new = Keys::parse(&keys).and_then(|k| if other == Some(k) { Err(anyhow::anyhow!(w().same_keys)) } else { Ok(k) });
         let saved = match new {
             Ok(k) => s.change(|s| *(if which == Which::Toggle { &mut s.toggle_key } else { &mut s.pause_key }) = k.to_string()).map_err(|e| (w().not_saved)(&why(&e))),
-            Err(e) => Err((w().not_keys)(&numbers().keys(&keys), &why(&e))),
+            Err(e) => Err((w().not_keys)(&numbers().keys(&keys), &words::why_not(&e))),
         };
         drop(s);
         self.wrong = saved.err();

@@ -5,7 +5,7 @@
 //! has none, so the app offers to add a shortcut to GNOME's own settings.
 
 use crate::engine::{Do, Handle, on_x11};
-use crate::words::{numbers, settings as w, why};
+use crate::words::{numbers, settings as w, why_not};
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
@@ -161,10 +161,10 @@ impl Shortcuts {
         let stop = Arc::new(AtomicBool::new(false));
         let keys = Keys::parse(toggle).and_then(|t| Ok((t, Keys::parse(pause)?)));
         let (way, grab) = match keys {
-            Err(e) => (Way::Failed(why(&e)), None),
+            Err(e) => (Way::Failed(why_not(&e)), None),
             Ok((t, p)) if on_x11() => match grab(me.clone(), t, p, stop.clone()) {
                 Ok(thread) => (Way::Working, Some(thread)),
-                Err(e) => (Way::Failed(why(&e)), None),
+                Err(e) => (Way::Failed(why_not(&e)), None),
             },
             Ok((t, p)) if portal(me.clone(), t, p, stop.clone()) => (Way::Working, None),
             Ok(_) => (without_portal(), None),

@@ -39,7 +39,7 @@ use crate::settings::{self, NewLook, Settings};
 use crate::settings_window::{self, Page, SettingsWindow};
 use crate::shelf::Shelf;
 use crate::update::Updates;
-use crate::theme::{self, button, colors, dim, icon_button, pulled, sheet, steers, title};
+use crate::theme::{self, button, colors, dim, icon_button, pulled, quiet, sheet, steers, title};
 use crate::words::{self, editor as w, why};
 use background::Background;
 use chosen::Thing;
@@ -63,7 +63,7 @@ use speak::Speak;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use swoomo_export::{Course, Held, Hold, Movie, Quieter, Shortcut, Sounds, clear_music, clear_takes, click_alone, folder, title_whole};
+use swoomo_export::{Course, Held, Hold, Movie, No, Quieter, Shortcut, Sounds, clear_music, clear_takes, click_alone, folder, title_whole};
 use swoomo_project::{CameraLook, ClickEffect, ClickSound, Clip, Crop, Cuts, Edit, Effect, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Sound, Title, Track as Heard, View, Wall, ZoomPart, voiced};
 use swoomo_render::Area;
 use timeline::{Act, Given, Lane, Said, Song, Timeline, Track};
@@ -237,18 +237,25 @@ pub struct Editor {
 struct Message {
     text: String,
     until: Option<Instant>,
+    /// U10. Something went wrong that others may want to know.
+    report: bool,
 }
 
 impl Message {
     fn error(text: String) -> Self {
-        Self { text, until: None }
+        Self { text, until: None, report: true }
+    }
+
+    /// Nobody needs a report about a name that is taken.
+    fn refused(no: &No, name: &str, new: &str) -> Self {
+        Self { report: matches!(no, No::Failed(_)), ..Self::error(why_not(no, name, new)) }
     }
 
     /// It stays long enough to be read.
     fn note(text: impl Into<String>) -> Self {
         let text = text.into();
         let long = Duration::from_millis(3000 + 60 * text.chars().count() as u64);
-        Self { until: Some(Instant::now() + long), text }
+        Self { until: Some(Instant::now() + long), text, report: false }
     }
 }
 
@@ -420,7 +427,7 @@ impl Editor {
                 ctx.send_viewport_cmd(ViewportCommand::Title(format!("{} - Swoomo", self.name())));
             }
             Err(no) => {
-                self.message = Some(Message::error(why_not(&no, &self.name(), new)));
+                self.message = Some(Message::refused(&no, &self.name(), new));
                 if let Some(n) = &mut self.naming {
                     n.refuse();
                 }
@@ -1314,6 +1321,8 @@ impl Editor {
 
     /// Over the picture, so that all settings can still be reached.
     fn say(&mut self, ctx: &egui::Context, picture: Rect) {
+        // Nothing opens in front of somebody who speaks.
+        let may = self.speak.is_none();
         let Some(m) = &mut self.message else { return };
         let color = if m.until.is_none() { colors().red } else { colors().yellow };
         let at = pos2(picture.center().x, picture.top() + 10.0);
@@ -1324,8 +1333,11 @@ impl Editor {
                 let text = ui.painter().layout(m.text.clone(), egui::FontId::proportional(12.5), colors().text, room);
                 ui.spacing_mut().interact_size.y = text.size().y.max(32.0);
                 ui.horizontal(|ui| {
-                    ui.label(text);
-                    icon_button(ui, Icon::Close, w().close_message).clicked()
+                    let report = ui.vertical(|ui| {
+                        ui.label(text);
+                        m.report && may && quiet(ui, words::settings().report).clicked()
+                    }).inner;
+                    (icon_button(ui, Icon::Close, w().close_message).clicked(), report)
                 }).inner
             }).inner
         });
@@ -1336,8 +1348,12 @@ impl Editor {
             }
             ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
         }
-        if shown.inner || m.until.is_some_and(|t| t <= Instant::now()) {
+        let (close, report) = shown.inner;
+        if close || report || m.until.is_some_and(|t| t <= Instant::now()) {
             self.message = None;
+        }
+        if report {
+            self.settings_window = Some(SettingsWindow::new(Page::Report, self.updates.clone()));
         }
     }
 }
@@ -1448,8 +1464,8 @@ impl eframe::App for Editor {
         self.borders(ui, picture, [least, most]);
         if self.export.is_open() {
             let [hidden, muted] = self.left_out();
-            if let Some(o) = &self.open {
-                self.export.show(&ctx, &self.project, &o.movie, &self.edit, [&hidden, &muted]);
+            if let Some(o) = &self.open && self.export.show(&ctx, &self.project, &o.movie, &self.edit, [&hidden, &muted]) {
+                self.settings_window = Some(SettingsWindow::new(Page::Report, self.updates.clone()));
             }
         }
         self.follow_own(&ctx);

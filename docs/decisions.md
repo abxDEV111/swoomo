@@ -1010,7 +1010,24 @@ Checks of 0.23.1 (27 December 2026). It knows the owner's key, which the owner m
 - On the laptop: `scripts/test-update.sh` 150 checks, `scripts/test-release.sh` 12, `scripts/check.sh x11` 402 tests with lints, licences and X11, and `scripts/old-systems.sh` on all four systems.
 - At GitHub, the build takes 15 minutes: 7 of them for FFmpeg, 8 for Swoomo. The AppImage has 30.5 MB and starts on glibc 2.17, like the one from the laptop. Its source archive is the same as the commit, file by file. These files pass the same 150 checks, and CentOS 7 and Ubuntu 16.04.
 - `scripts/check.sh x11` passes there with 401 tests, in 21 minutes. The first run found two things: the fonts for Chinese and Arabic were missing on that computer, and the server of Docker did not answer once. The job now gets the fonts, and asks Docker up to four times.
-- Not tried yet: a draft, the owner's signature with the real key, and publishing. That needs a tag, and then the owner.
+- **The whole way was used for real:** the tag made a draft that visitors could not see, `scripts/release.sh 0.23.1` tested and signed it with the owner's key, and the owner published it on 27 December 2026. The one line from GitHub installs it, `swoomo update` believes the signature, and `--remove` takes it away.
+
+## Phase 5, step 3 of 4: reports, README, version 0.24.0
+
+A report that somebody reads, copies and pastes at GitHub themselves (U10), the page of the repository, and forms for problems, ideas and better translations. Swoomo sends nothing.
+
+- **An error is cut down before it is written down at all.** Only sentences that Swoomo itself has are kept. The rest becomes "…", also in texts of the system in other languages. So a mistake in the report cannot show more than the file `errors.json` has. Of a crash, only the place in the source stays.
+- **A test compares all errors in the source** with these sentences, so a new one cannot become "…" without being noticed.
+- **The pictures and the video show a made-up page** in an invisible desktop, without the frame of the window, because that has the computer's name. The owner wanted the video to be **the editor itself while somebody adds the effects**, and not a finished recording (27 December 2026). It is recorded with Swoomo, and nothing is changed afterwards but a larger pointer and soft music that a script makes from numbers.
+- The editor plays and Swoomo records it at the same time, on this laptop: 30 to 40 pictures a second.
+
+Checks of 0.24.0 (27 December 2026):
+
+- `scripts/check.sh x11`: 407 tests, lints, licences and X11. `scripts/test-editor.sh`: 1340 checks in 48 parts. `scripts/test-bar.sh`: 286. `scripts/test-projects.sh`: 148. `scripts/test-languages.py`: all windows in all six languages, with the report. `scripts/test-update.sh`: 150. `scripts/test-release.sh`: 12. `scripts/old-systems.sh`: all four systems.
+- The report has no user name, computer name, folder, file name or project name: `scripts/test-bar.sh` looks for each of them, in the text and in `errors.json`, after an error that had them.
+- **Found on the way, and repaired:** the page of the report was 1 pixel too high, so a bar to scroll lay over its switch. Two tests expected a world before 0.24.0: one had this number as the made-up next version, the other believed that nothing is published at GitHub yet. That one now checks the owner's signature on the real release.
+- `strings` finds no name of the owner, the computer or a folder in the pictures, the GIF and the video. All of them were also looked at.
+- Not tried: a report from another computer. The newest Ubuntu, Fedora, Arch and openSUSE.
 
 ## Phase 0 checks
 

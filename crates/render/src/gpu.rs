@@ -170,6 +170,22 @@ impl taps::Taps {
     }
 }
 
+/// U10. The graphics cards of this computer with their drivers, for a report.
+pub fn cards() -> Vec<String> {
+    let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
+    d.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+    let instance = wgpu::Instance::new(d);
+    // Plain OpenGL shows the same cards once more.
+    let of = |b| {
+        let all = pollster::block_on(instance.enumerate_adapters(b)).into_iter().map(|a| a.get_info()).filter(|i| i.device_type != wgpu::DeviceType::Cpu);
+        let mut all: Vec<String> = all.map(|i| [i.name, i.driver, i.driver_info].into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join(", ")).collect();
+        all.dedup();
+        all
+    };
+    let found = of(wgpu::Backends::VULKAN);
+    if found.is_empty() { of(wgpu::Backends::GL) } else { found }
+}
+
 impl Gpu {
     /// Fails without a real graphics card: imitating one is slower than
     /// drawing on the processor directly.

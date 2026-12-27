@@ -77,6 +77,13 @@ impl Audio {
         Ok(Self { client })
     }
 
+    /// U10. Which server it is, such as "pulseaudio 15.99". Not whose, and not where.
+    pub fn server(&self) -> anyhow::Result<String> {
+        let s = pollster::block_on(self.client.server_info())?;
+        let all = [s.server_name, s.server_version].map(|t| t.map(|t| text(&t)).unwrap_or_default());
+        Ok(all.join(" ").trim().to_owned())
+    }
+
     /// Microphones only: outputs show up as sources too, and are left out.
     pub fn microphones(&self) -> anyhow::Result<Vec<Device>> {
         let default = pollster::block_on(self.client.server_info())?.default_source_name;

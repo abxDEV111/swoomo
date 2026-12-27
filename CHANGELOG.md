@@ -10,6 +10,14 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.24.0 (27 December 2026)
+
+### New
+
+- If something does not work, "Report a problem" in Settings › About writes down what helps us: your system, your desktop, your graphics card, what works, and the last errors. It has no names, no folders and nothing from your recordings. You read it first, copy it, and paste it at GitHub yourself. Swoomo sends nothing.
+- After an error, the message leads there too. In a terminal, `swoomo report` prints the same.
+- "Improve this translation" in Settings › General leads to a page where you can tell us better words.
+
 ## 0.23.1 (27 December 2026)
 
 ### Fixed

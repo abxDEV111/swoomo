@@ -1015,6 +1015,18 @@ texts! { SETTINGS: Settings {
     in_menu_about: "Con la sua icona. Swoomo si copia nella tua cartella personale, così puoi eliminare il file scaricato. Non serve alcuna password.",
     add_to_menu: "Aggiungi",
     look_for_short: "Al massimo una volta al giorno. Non invia nulla su di te.",
+
+    // Reports (U10)
+    not_working: "Qualcosa non funziona?",
+    not_working_about: "Swoomo scrive ciò che ci aiuta. Prima lo leggi, poi lo invii tu.",
+    report: "Segnala un problema",
+    report_about: "Questo testo descrive il tuo computer. Non contiene nomi, cartelle né nulla delle tue registrazioni.",
+    with_errors: "Con gli ultimi errori",
+    sends_nothing: "Swoomo non invia nulla. Incolli tu il testo su GitHub, dove tutti possono leggerlo. Ti serve un account lì.",
+    open_github: "Apri GitHub",
+    copied: "Copiato. Ora incollalo su GitHub e scrivi che cosa non ha funzionato.",
+    copy_again: "Copia di nuovo",
+    improve_words: "Migliora questa traduzione",
 } }
 
 pub const REASONS: Reasons = &[

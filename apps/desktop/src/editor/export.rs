@@ -3,8 +3,8 @@
 
 use crate::engine::{free_name, lock};
 use crate::icons::{Icon, icon};
-use crate::theme::{button, colors, dim, dropdown, primary, sheet, title};
-use crate::words::{editor as w, numbers, why};
+use crate::theme::{button, colors, dim, dropdown, primary, quiet, sheet, title};
+use crate::words::{editor as w, numbers, settings, why};
 use eframe::egui::{self, Align, FontId, Layout, RichText, ScrollArea, Sense, Ui, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -192,8 +192,9 @@ impl Export {
     }
 
     /// `missing` are the names of the rows that are hidden, and of those that are
-    /// muted.
-    pub fn show(&mut self, ctx: &egui::Context, project: &Project, movie: &Arc<Movie>, edit: &Edit, missing: [&[String]; 2]) {
+    /// muted. Returns whether somebody wants to report what went wrong.
+    pub fn show(&mut self, ctx: &egui::Context, project: &Project, movie: &Arc<Movie>, edit: &Edit, missing: [&[String]; 2]) -> bool {
+        let mut report = false;
         if let Stage::Working(r) = &self.stage {
             ctx.request_repaint_after(Duration::from_millis(100));
             match r.result.try_recv() {
@@ -205,7 +206,7 @@ impl Export {
             }
         }
         if !self.is_open() {
-            return;
+            return false;
         }
         let room = ctx.content_rect().height() - 80.0;
         let modal = egui::Modal::new(egui::Id::unique("export")).frame(sheet(ctx)).show(ctx, |ui| {
@@ -231,7 +232,11 @@ impl Export {
                         } else if button(ui, w().close).clicked() {
                             self.stage = Stage::Closed;
                         }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| report = quiet(ui, settings().report).clicked());
                     });
+                    if report {
+                        self.stage = Stage::Closed;
+                    }
                 }
             });
             if choosing {
@@ -242,6 +247,7 @@ impl Export {
         if modal.should_close() && !self.is_working() {
             self.close();
         }
+        report
     }
 
     fn choose(&mut self, ui: &mut Ui, movie: &Arc<Movie>, edit: &Edit, [hidden, muted]: [&[String]; 2]) {

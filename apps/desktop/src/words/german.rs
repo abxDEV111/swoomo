@@ -1014,6 +1014,18 @@ texts! { SETTINGS: Settings {
     in_menu_about: "Mit seinem Symbol. Swoomo kopiert sich in Ihren persönlichen Ordner, die geladene Datei können Sie dann löschen. Ein Passwort ist nicht nötig.",
     add_to_menu: "Aufnehmen",
     look_for_short: "Höchstens einmal am Tag. Dabei wird nichts über Sie gesendet.",
+
+    // Reports (U10)
+    not_working: "Etwas funktioniert nicht?",
+    not_working_about: "Swoomo schreibt auf, was uns hilft. Sie lesen es zuerst und senden es selbst.",
+    report: "Problem melden",
+    report_about: "Das sagt uns etwas über Ihren Computer. Es enthält keine Namen, keine Ordner und nichts aus Ihren Aufnahmen.",
+    with_errors: "Mit den letzten Fehlern",
+    sends_nothing: "Swoomo sendet nichts. Sie fügen den Text selbst bei GitHub ein, wo ihn alle lesen können. Dafür brauchen Sie dort ein Konto.",
+    open_github: "GitHub öffnen",
+    copied: "Kopiert. Fügen Sie es jetzt bei GitHub ein, und schreiben Sie dazu, was nicht ging.",
+    copy_again: "Noch einmal kopieren",
+    improve_words: "Diese Übersetzung verbessern",
 } }
 
 pub const REASONS: Reasons = &[

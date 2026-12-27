@@ -1,7 +1,7 @@
 //! U8. The window with all projects, in a process of its own. A second start brings
 //! the first one to the front.
 
-mod list;
+pub mod list;
 mod show;
 
 use crate::engine::{self, Opened, Shared, Work, lock, on_x11};
@@ -9,8 +9,8 @@ use crate::icons::{Icon, icon};
 use crate::logo;
 use crate::manage::{self, Naming, why_not};
 use crate::settings::{self, Order, Settings};
-use crate::settings_window::{amount, place_name, waiting};
-use crate::theme::{self, button, choice, colors, cut_off, dim, focus_ring, icon_button, medium, named, primary_with, sheet, strong, title};
+use crate::settings_window::{self, Page, SettingsWindow, amount, place_name, waiting};
+use crate::theme::{self, button, choice, colors, cut_off, dim, focus_ring, icon_button, medium, named, primary_with, quiet, sheet, strong, title};
 use crate::update::{self, Step, Updates};
 use crate::videos::{Found, Search};
 use crate::words::{self, bar, editor, projects as w, reason, settings as texts, why};
@@ -23,7 +23,7 @@ use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use swoomo_control::{Server, recordings_folder};
-use swoomo_export::{Trashed, name_of};
+use swoomo_export::{No, Trashed, name_of};
 
 pub const SIZE: Vec2 = vec2(1120.0, 720.0);
 /// U4.
@@ -42,6 +42,8 @@ struct Message {
     text: String,
     until: Option<Instant>,
     undo: bool,
+    /// U10. Something went wrong that others may want to know.
+    report: bool,
 }
 
 /// Where a key goes from this one, with the last one and how many stand side by side.
@@ -77,6 +79,8 @@ pub struct Projects {
     /// Asks before this one is deleted for good.
     sure: Option<PathBuf>,
     message: Option<Message>,
+    /// U10. Only for a report: this window has no button for the settings.
+    settings_window: Option<SettingsWindow>,
     /// U9. And whether "What is new" is open.
     updates: Updates,
     news: bool,
@@ -224,6 +228,7 @@ impl Projects {
             gone: vec![],
             sure: None,
             message: None,
+            settings_window: None,
             updates,
             news: false,
             search: Search::No,
@@ -243,13 +248,21 @@ impl Projects {
     }
 
     fn fail(&mut self, text: String) {
-        self.message = Some(Message { text: engine::sentence(&text), until: None, undo: false });
+        self.message = Some(Message { text: engine::sentence(&text), until: None, undo: false, report: true });
+    }
+
+    /// Nobody needs a report about a name that is taken.
+    fn refuse(&mut self, no: &No, name: &str, new: &str) {
+        self.fail(why_not(no, name, new));
+        if let Some(m) = &mut self.message {
+            m.report = matches!(no, No::Failed(_));
+        }
     }
 
     /// It stays long enough to be read.
     fn note(&mut self, text: String) {
         let long = Duration::from_millis(3000 + 60 * text.chars().count() as u64);
-        self.message = Some(Message { text, until: Some(Instant::now() + long), undo: false });
+        self.message = Some(Message { text, until: Some(Instant::now() + long), undo: false, report: false });
     }
 
     /// Takes over what has changed in the folders and in the settings.
@@ -287,7 +300,7 @@ impl Projects {
 
     /// Something else has the keyboard, or lies in front.
     fn covered(&self, ctx: &egui::Context) -> bool {
-        self.sure.is_some() || self.news || self.import.is_some() || matches!(self.search, Search::Here(_)) || self.naming.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
+        self.sure.is_some() || self.news || self.import.is_some() || matches!(self.search, Search::Here(_)) || self.settings_window.is_some() || self.naming.is_some() || ctx.text_edit_focused() || Popup::is_any_open(ctx)
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
@@ -376,7 +389,7 @@ impl Projects {
                 (self.chosen, self.go_there, self.naming, self.message) = (Some(p.dir().to_owned()), true, None, None);
             }
             Err(no) => {
-                self.fail(why_not(&no, &name_of(path), new));
+                self.refuse(&no, &name_of(path), new);
                 if let Some((_, n)) = &mut self.naming {
                     n.refuse();
                 }
@@ -387,12 +400,12 @@ impl Projects {
     fn throw_away(&mut self, path: &Path) {
         match manage::throw_away(path) {
             Ok(Some(t)) => {
-                self.message = Some(Message { text: (w().in_trash)(&name_of(path)), until: Some(Instant::now() + UNDO), undo: true });
+                self.message = Some(Message { text: (w().in_trash)(&name_of(path)), until: Some(Instant::now() + UNDO), undo: true, report: false });
                 self.gone.push(t);
                 self.list.gone(path);
             }
             Ok(None) => self.sure = Some(path.to_owned()),
-            Err(no) => self.fail(why_not(&no, &name_of(path), "")),
+            Err(no) => self.refuse(&no, &name_of(path), ""),
         }
     }
 
@@ -409,7 +422,7 @@ impl Projects {
             }
             Err(no) => {
                 let name = name_of(&t.from);
-                self.fail(why_not(&no, &name, &name));
+                self.refuse(&no, &name, &name);
                 self.gone.push(t);
             }
         }
@@ -717,9 +730,12 @@ impl Projects {
                 let text = ui.painter().layout(m.text.clone(), FontId::proportional(12.5), c.text, room);
                 ui.spacing_mut().interact_size.y = text.size().y.max(32.0);
                 ui.horizontal(|ui| {
-                    ui.label(text);
+                    let report = ui.vertical(|ui| {
+                        ui.label(text);
+                        m.report && quiet(ui, texts().report).clicked()
+                    }).inner;
                     let back = m.undo && button(ui, w().undo).clicked();
-                    (back, icon_button(ui, Icon::Close, editor().close_message).clicked())
+                    (back, icon_button(ui, Icon::Close, editor().close_message).clicked(), report)
                 }).inner
             }).inner
         });
@@ -730,10 +746,13 @@ impl Projects {
             }
             ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
         }
-        let (back, close) = shown.inner;
+        let (back, close, report) = shown.inner;
+        if report {
+            self.settings_window = Some(SettingsWindow::new(Page::Report, self.updates.clone()));
+        }
         if back {
             self.bring_back();
-        } else if close || m.until.is_some_and(|t| t <= Instant::now()) {
+        } else if close || report || m.until.is_some_and(|t| t <= Instant::now()) {
             self.message = None;
         }
     }
@@ -779,6 +798,7 @@ impl eframe::App for Projects {
         self.video(&ctx);
         self.say(&ctx, area);
         self.say_news(&ctx, area);
+        settings_window::modal(&ctx, &mut self.settings_window, &self.settings);
         if let Some(s) = &mut self.stats {
             s.count(begun.elapsed());
         }

@@ -136,4 +136,16 @@ words! { Settings {
     in_menu_about: "With its icon. Swoomo copies itself into your home folder, so you can delete the download. No password is needed.",
     add_to_menu: "Add",
     look_for_short: "Once a day at most. It sends nothing about you.",
+
+    // Reports (U10)
+    not_working: "Something does not work?",
+    not_working_about: "Swoomo writes down what helps us. You read it first, and send it yourself.",
+    report: "Report a problem",
+    report_about: "This tells us about your computer. It has no names, no folders, and nothing from your recordings.",
+    with_errors: "With the last errors",
+    sends_nothing: "Swoomo sends nothing. You paste the text at GitHub yourself, where everybody can read it. That needs an account there.",
+    open_github: "Open GitHub",
+    copied: "Copied. Now paste it at GitHub, and say what went wrong.",
+    copy_again: "Copy again",
+    improve_words: "Improve this translation",
 } }

@@ -58,6 +58,7 @@ Swoomo, a screen recorder with smooth zooms
       --look                     only say whether there is one
       --back                     return to the version before
   swoomo install [--undo]        put the AppImage into your home folder and the menu
+  swoomo report                  print what helps to find a mistake, without names
 
 Swoomo is free software under the GNU AGPL, version 3 or later. It comes with
 no warranty.
@@ -110,6 +111,7 @@ fn run() -> anyhow::Result<()> {
     }
     match command.as_str() {
         "sources" => sources(),
+        "report" => report(),
         "status" | "pause" | "resume" | "stop" | "discard" | "begin" => print(&send(Who::Recorder, &command)?),
         "toggle" => {
             let state = send(Who::Recorder, "status")?;
@@ -117,6 +119,14 @@ fn run() -> anyhow::Result<()> {
         }
         other => bail!("unknown command {other:?}. See `swoomo --help`"),
     }
+}
+
+/// U10. The window knows what works on this desktop, so it writes the report.
+fn report() -> anyhow::Result<()> {
+    let app = program("swoomo-app");
+    let done = std::process::Command::new(&app).arg("--report").status().with_context(|| format!("cannot start {}", app.display()))?;
+    ensure!(done.success(), "it does not start");
+    Ok(())
 }
 
 /// Starts a recording with the last settings, or stops the running one.

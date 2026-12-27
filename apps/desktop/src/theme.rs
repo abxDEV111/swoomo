@@ -478,6 +478,16 @@ pub fn button(ui: &mut Ui, text: &str) -> Response {
     ui.add(egui::Button::new(text).min_size(vec2(0.0, 32.0)))
 }
 
+/// U10. An action that nobody should press by mistake: only its name, in quiet letters.
+pub fn quiet(ui: &mut Ui, text: &str) -> Response {
+    let g = ui.painter().layout_no_wrap(text.into(), medium(12.0), Color32::PLACEHOLDER);
+    let (rect, r) = ui.allocate_exact_size(vec2(g.size().x, 28.0), Sense::click());
+    ui.painter().galley(rect.left_center() - vec2(0.0, g.size().y / 2.0), g, if r.hovered() || r.has_focus() { colors().text } else { colors().dim });
+    named(&r, text, None);
+    focus_ring(ui, &r, 5);
+    r
+}
+
 /// An action with an icon before its name.
 pub fn labelled(ui: &mut Ui, i: Icon, text: &str) -> Response {
     let g = ui.painter().layout_no_wrap(text.into(), medium(12.5), colors().text);

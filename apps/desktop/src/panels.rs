@@ -6,11 +6,11 @@ use crate::bar::{self, Panel};
 use crate::engine::{Do, Done, Mp4, Stage, View, lock};
 use crate::icons::{Icon, icon};
 use crate::settings::Source;
-use crate::settings_window::{self, SettingsWindow, line, waiting};
-use crate::theme::{choice, colors, dim, icon_button, primary, segments, strong, title};
+use crate::settings_window::{self, Page, SettingsWindow, line, waiting};
+use crate::theme::{choice, colors, dim, icon_button, primary, quiet, segments, strong, title};
 use crate::tray::clock;
 use crate::update::Step;
-use crate::words::{bar as w, numbers};
+use crate::words::{bar as w, numbers, settings};
 use eframe::egui::{self, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, ViewportCommand, ViewportId, WindowLevel, pos2, vec2};
 use std::time::{Duration, Instant};
 
@@ -177,9 +177,12 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.0;
             if let Some(e) = &v.error {
                 ui.set_max_width(room.x.min(settings_window::SIZE.x));
-                let shown = egui::Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| message(ui, e));
-                if shown.inner {
+                let shown = egui::Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| message(ui, e, s.page() != Page::About));
+                if shown.inner.close || shown.inner.report {
                     lock(&self.me.view).error = None;
+                }
+                if shown.inner.report {
+                    *s = SettingsWindow::new(Page::Report, self.updates.clone());
                 }
                 room.y -= shown.response.rect.height();
             }
@@ -198,7 +201,10 @@ impl App {
         let inside = |ui: &mut Ui| {
             ui.set_width(wide.min(room.x - 32.0));
             if let Some(e) = &v.error {
-                if message(ui, e) {
+                let said = message(ui, e, !welcome && matches!(v.stage, Stage::Ready | Stage::Done(_)));
+                if said.report {
+                    self.report(ui.ctx());
+                } else if said.close {
                     lock(&self.me.view).error = None;
                 }
                 if panel.is_some() || !matches!(v.stage, Stage::Ready) || !v.unfinished.is_empty() {
@@ -237,6 +243,13 @@ impl App {
             (None, Stage::Ready) if !v.unfinished.is_empty() => self.offer_recovery(ui, v),
             _ => {}
         }
+    }
+
+    /// U10. The settings open where the report is.
+    fn report(&mut self, ctx: &egui::Context) {
+        lock(&self.me.view).error = None;
+        self.open(Panel::Settings, ctx);
+        self.settings = Some(SettingsWindow::new(Page::Report, self.updates.clone()));
     }
 
     fn sources(&mut self, ui: &mut Ui, high: f32) {
@@ -418,6 +431,9 @@ impl App {
                     }
                     self.folder_and_delete(ui, d);
                 });
+                if matches!(other, Mp4::Failed(_)) && quiet(ui, settings().report).clicked() {
+                    self.report(ui.ctx());
+                }
             }
         }
     }
@@ -448,9 +464,17 @@ impl App {
     }
 }
 
-/// Returns true when the user closes it.
-fn message(ui: &mut Ui, text: &str) -> bool {
-    let mut close = false;
+/// What somebody does with a message.
+#[derive(Default)]
+struct Answer {
+    close: bool,
+    /// U10.
+    report: bool,
+}
+
+/// `report` is whether the settings can open now.
+fn message(ui: &mut Ui, text: &str, report: bool) -> Answer {
+    let mut said = Answer::default();
     // The first line stands between the sign and the button to close it.
     const HIGH: f32 = 32.0;
     ui.horizontal_top(|ui| {
@@ -461,10 +485,11 @@ fn message(ui: &mut Ui, text: &str) -> bool {
             ui.set_width(ui.available_width() - 40.0);
             ui.add_space((HIGH - ui.text_style_height(&egui::TextStyle::Body)) / 2.0);
             ui.add(egui::Label::new(text).wrap());
+            said.report = report && quiet(ui, settings().report).clicked();
         });
-        close = icon_button(ui, Icon::Close, w().close_message).clicked();
+        said.close = icon_button(ui, Icon::Close, w().close_message).clicked();
     });
-    close
+    said
 }
 
 /// Keeps the two margins from drifting apart: the window above must not cover

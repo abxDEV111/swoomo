@@ -249,6 +249,7 @@ Which desktops were tested is in [`decisions.md`](decisions.md#cursor-source-by-
 - The click helper is a program of its own without network, and runs only while recording. It prints the time and the button, and nothing else.
 - The rule for it (`packaging/70-swoomo-clicks.rules`) opens mice and touchpads to the user who is logged in. The `.deb` brings it switched off. Never tell people to join the group `input`: that opens every device to every program.
 - **Nothing is sent anywhere, with one exception:** once a day at most, Swoomo asks GitHub for the number of the newest version (U9). The question says nothing but `swoomo`. GitHub sees the address of the computer, as with every page. The first page names this before it happens, and it can be switched off there and in the settings. A test reads the question and refuses every other word in it.
+- **A report has no names (U10).** `apps/desktop/src/report.rs` makes it, for the window and for `swoomo report`. Before an error is written down at all, `without_names` in `words/reasons.rs` cuts it down to sentences that Swoomo itself knows. Whatever stood in them, and every text that nobody knows, becomes "…". Of a crash, only the place in the source is kept. Microphones and screens are counted, never named. The last 20 errors lie in `errors.json` beside the settings.
 - For passwords there is the mask Cover, which leaves nothing. Blurred or coarse letters can sometimes be guessed.
 
 ## Installing and updating
@@ -392,3 +393,4 @@ Code, tests and commits name features by these IDs. Some numbers are missing: th
 | U7 | Versions | One number for the whole app |
 | U8 | All projects | A window with cards or a list: search, sort, rename, delete with undo, show in folder |
 | U9 | Install and update | One file for all systems, without a password. Swoomo says when there is a new version, updates with one click, and can go back |
+| U10 | Report a problem | A text about the computer and the last errors, without names. Somebody reads it, copies it, and pastes it at GitHub. Swoomo sends nothing |

@@ -1,0 +1,34 @@
+name: A translation sounds wrong
+description: Better words for German, French, Italian, Russian, Chinese or English
+body:
+  - type: dropdown
+    id: language
+    attributes:
+      label: Which language?
+      options:
+        - Deutsch
+        - Français
+        - Italiano
+        - Русский
+        - 简体中文
+        - English
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: What does Swoomo say now, and where?
+      description: Several at once are fine, one in each line.
+    validations:
+      required: true
+  - type: textarea
+    id: better
+    attributes:
+      label: What would be better?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why?
+      description: Only if it is not obvious, for example because other programs use another word.

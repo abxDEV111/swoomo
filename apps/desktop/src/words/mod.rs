@@ -151,8 +151,15 @@ pub fn why(e: &anyhow::Error) -> String {
     reason(&format!("{e:#}"))
 }
 
-/// The same for what another program of Swoomo says.
+/// The same for what somebody can put right at once, such as keys that are no
+/// shortcut. A report does not need it.
+pub fn why_not(e: &anyhow::Error) -> String {
+    reasons::translate(&format!("{e:#}"), now())
+}
+
+/// The same for what another program of Swoomo says. Both are kept for a report (U10).
 pub fn reason(english: &str) -> String {
+    crate::report::remember(english);
     reasons::translate(english, now())
 }
 

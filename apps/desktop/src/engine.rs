@@ -803,6 +803,7 @@ impl Engine {
                 }
             } else {
                 self.stage(Stage::Ready);
+                crate::report::remember("the recorder is gone");
                 self.fail(w().recorder_gone);
             }
             return;

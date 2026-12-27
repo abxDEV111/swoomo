@@ -12,7 +12,7 @@ mod notes;
 mod taps;
 
 pub use cpu::Cpu;
-pub use gpu::Gpu;
+pub use gpu::{Gpu, cards};
 
 use anyhow::ensure;
 use std::ops::Range;

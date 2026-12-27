@@ -314,6 +314,16 @@ x key Escape; sleep .5; film "$home/My film.mp4" 4; n=$(editors)
 portal folder; press "Open a video" 1.5; is "the desktop's own window asks for a video, and choosing nothing changes nothing" "$(tail -2 "$home/portal" | tr '\n' ' ')$([ -n "$(bar)" ] && echo shown)" "asked: Open a video, a file answered: cancelled shown"
 printf 'This is no video.\n' >"$home/notes.mp4"; portal folder "$home/notes.mp4"; press "Open a video" 1.8
 is "what is no video says so" "$(has "This is not a video, or it is damaged")$([ -n "$(bar)" ] && echo shown) $(ls "$videos" | grep -c notes)" "yesshown 0"; shot no-video
+# U10. The report has the error, and nothing that says whose computer this is.
+press "Report a problem" 3; is "the message leads to a report" "$(has "Swoomo sends nothing.") $(has "Swoomo $(target/release/swoomo --version | cut -d' ' -f2), ")" "yes yes"; shot report
+report=$(target/release/swoomo report)
+is "with this error" "$(grep -c "  bar: this is not a video, or it is damaged" <<<"$report")" 1
+is "without any names" "$(grep -icF -e "$home" -e "${home##*/}" -e notes -e "$(id -un)" -e "$(uname -n)" -e "$HOME" -e "My film" <<<"$report" "$home/.config/swoomo/errors.json" - || true)" "$home/.config/swoomo/errors.json:0
+(standard input):0"
+press "With the last errors"; is "the errors can be left out" "$(has "Swoomo sends nothing.") $(grep -c "Last errors" "$home/places.bar.screen")" "yes 0"
+press Copy; is "it is copied" "$(has "Copied. Now paste it at GitHub")" yes; shot report-copied
+press "Open GitHub"; is "GitHub opens where problems are told" "$(tail -1 "$home/opened")" "https://github.com/abxDEV111/swoomo/issues/new?template=problem.yml"
+press About; is "and the way back" "$(has "Something does not work?")" yes; x key Escape; sleep .5
 portal folder "$home/My film.mp4"; press "Open a video" 3.5
 is "a video opens in the editor, without zooms" "$(opened "My film") $(($(editors) - n))" "My film.mp4 1 False 1"; shot film
 is "it is not copied" "$(stat -c %h "$home/My film.mp4")" 2
@@ -341,7 +351,7 @@ fi
 
 if [ "$part" = small ]; then
 usual="18 358 684 122 "
-echo '{"setup_seen":true,"countdown":3,"theme":"light"}' >"$settings"
+echo '{"setup_seen":true,"countdown":5,"theme":"light"}' >"$settings"
 start; shot bar; is "the bar fits, with icons only" "$(bar)" "$usual"; is "and is light" "$(ground)" light
 # shellcheck disable=SC2046
 x mousemove $(spot Camera); sleep 1.2; is "an icon says what it is" "$(grep -c "	Camera	Label	root" "$home/places.bar.screen")" 1

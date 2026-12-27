@@ -91,7 +91,8 @@ check "without a release" 1 "no version of Swoomo has been published there yet" 
 SWOOMO_UPDATE_FROM=http://127.0.0.1:9/ check "without a network" 1 "the server cannot be reached" swoomo update
 [ "$(all)" = "$before" ] || { echo "not ok  nothing has changed"; diff <(echo "$before") <(all); exit 1; }
 echo "ok      after all of these, the installed files are the same"
-check "GitHub answers over a safe connection" 1 "no version of Swoomo has been published there yet" env -u SWOOMO_UPDATE_FROM "$HOME/.local/bin/swoomo" update --look
+# Without the made-up key, it believes the owner's signature on the real release.
+check "GitHub answers over a safe connection, with the owner's signature" 0 "Swoomo $now is the newest version." env -u SWOOMO_UPDATE_FROM -u SWOOMO_UPDATE_KEY "$HOME/.local/bin/swoomo" update --look
 
 chmod a-w "$place"
 check "a folder where it may not write is named" 1 "Swoomo cannot write into the folder $place" swoomo update

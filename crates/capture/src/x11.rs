@@ -141,6 +141,24 @@ fn monitors_of(conn: &RustConnection, root: Window) -> anyhow::Result<Vec<Monito
     Ok(found)
 }
 
+/// U10. The width, the height and the pictures a second of every active screen. 0
+/// pictures if nobody knows.
+pub fn sizes() -> anyhow::Result<Vec<(u32, u32, f64)>> {
+    let (conn, root) = open()?;
+    let all = conn.randr_get_screen_resources_current(root)?.reply()?;
+    let mut found = vec![];
+    for c in all.crtcs {
+        let i = conn.randr_get_crtc_info(c, 0)?.reply()?;
+        if i.width == 0 || i.height == 0 || i.outputs.is_empty() {
+            continue;
+        }
+        let mode = all.modes.iter().find(|m| m.id == i.mode);
+        let hz = mode.map_or(0.0, |m| f64::from(m.dot_clock) / (f64::from(m.htotal) * f64::from(m.vtotal)).max(1.0));
+        found.push((i.width.into(), i.height.into(), hz));
+    }
+    Ok(found)
+}
+
 /// How many active outputs the X server lists before the one that shows this
 /// place. The window library counts screens in the same way.
 pub fn output_index(area: Area) -> Option<usize> {

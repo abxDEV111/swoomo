@@ -13,6 +13,7 @@ mod panels;
 mod picker;
 mod places;
 mod projects;
+mod report;
 mod settings;
 mod settings_window;
 mod shelf;
@@ -37,6 +38,7 @@ Swoomo, a screen recorder with smooth zooms
   swoomo-app --edit DIR  edit a recording
   swoomo-app --projects  show all recordings
   swoomo-app --record    start recording at once, with the last settings
+  swoomo-app --report    print what helps to find a mistake, without names
 
 For recording from a terminal, see `swoomo --help`.
 ";
@@ -71,6 +73,12 @@ fn args() -> Result<Args, String> {
                 println!("swoomo-app {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
+            // U10. For `swoomo report`.
+            Some("--report") => {
+                words::follow(settings::Settings::load().language);
+                print!("{}", report::Report::make().text(true));
+                std::process::exit(0);
+            }
             // U9. `swoomo install --undo` takes away what leads to a program
             // that is no longer there.
             Some("--forget") => {
@@ -95,6 +103,7 @@ fn main() -> std::process::ExitCode {
             return 2.into();
         }
     };
+    report::start(if a.edit.is_some() { "editor" } else if a.projects { "projects" } else { "bar" });
     words::follow(settings::Settings::load().language);
     desktop::follow_scheme(theme::repaint);
     if let Some(p) = a.edit {

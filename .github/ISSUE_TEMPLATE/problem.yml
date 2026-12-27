@@ -1,0 +1,35 @@
+name: Something does not work
+description: A mistake in Swoomo, on your computer
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What went wrong?
+      description: What did you do, what did you expect, and what happened instead? Any language is fine.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: The report
+      description: >-
+        In Swoomo, open Settings › About › Report a problem, press "Copy" and paste it here.
+        If Swoomo does not start, run `swoomo report` in a terminal. It has no names and no
+        folders, but please read it first: everybody can see it here.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Sometimes
+        - Once so far
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: A picture or a short video helps a lot. Make sure that it shows nothing private.

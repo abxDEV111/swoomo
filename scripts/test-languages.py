@@ -219,6 +219,15 @@ class Walk:
         self.before = now
         self.shown += 1
 
+    def report(self):
+        """U10. The text is in English, for whoever repairs it."""
+        self.press("Report a problem")
+        self.until(lambda: self.count("Copy$") and not self.count("Checking"), 10)
+        self.show("settings-report")
+        self.press("Copy")
+        self.until(lambda: self.count("Copy again"))
+        self.show("settings-report-copied")
+
     def others(self, _language):
         """What else can be read, outside of the windows."""
         return set()
@@ -515,6 +524,7 @@ class Editor(Walk):
         for page in PAGES:
             self.press(page)
             self.show(f"settings-{page}")
+        self.report()
         self.press("Recording")
         self.press(SAVE_KEYS)
         self.until(lambda: self.count("Copy$"))
@@ -704,6 +714,7 @@ class Bar(Walk):
         for page in PAGES[1:]:
             self.press(page)
             self.show(f"settings-{page}")
+        self.report()
         self.press("Recording")
         self.press(SAVE_KEYS)
         self.until(lambda: self.count("Copy$"))
@@ -790,7 +801,7 @@ class News(Bar):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         at = f"http://127.0.0.1:{server.server_address[1]}"
         lines = {k: v * 3 for k, v in NEWS.items()}
-        self.answer = latest.signed(latest.latest(self.home / "new", "0.24.0", f"{at}/new", "https://example.org", lines), key).encode()
+        self.answer = latest.signed(latest.latest(self.home / "new", "0.99.0", f"{at}/new", "https://example.org", lines), key).encode()
         os.environ.update(SWOOMO_UPDATE_FROM=f"{at}/latest.json", SWOOMO_UPDATE_KEY=latest.public(key))
 
     def know(self, **values):
@@ -848,7 +859,7 @@ class News(Bar):
         self.show("about-failed")
         self.key("Escape")
         self.press("Close")
-        self.know(ready={"version": "0.24.0", "file": str(file)}, later=0)
+        self.know(ready={"version": "0.99.0", "file": str(file)}, later=0)
         self.show("ready", LATER)
         self.press("Settings")
         self.press("About")

@@ -1,21 +1,27 @@
 {
- "version": "0.23.1",
+ "version": "0.24.0",
  "en": [
-  "Swoomo is installed with one line, or with a double-click, and updates itself after asking you."
+  "If something does not work, “Report a problem” writes down what helps us. You read it first, and send it yourself.",
+  "You can tell us better words for a translation, right from the settings."
  ],
  "de": [
-  "Swoomo lässt sich mit einer Zeile oder per Doppelklick installieren und aktualisiert sich nach Rückfrage selbst."
+  "Wenn etwas nicht geht, schreibt „Problem melden“ auf, was uns hilft. Sie lesen es zuerst und senden es selbst.",
+  "Bessere Wörter für eine Übersetzung können Sie uns direkt aus den Einstellungen vorschlagen."
  ],
  "fr": [
-  "Swoomo s’installe avec une ligne ou un double-clic, et se met à jour après vous avoir demandé."
+  "Si quelque chose ne marche pas, « Signaler un problème » note ce qui nous aide. Vous le lisez, puis l’envoyez.",
+  "Vous pouvez proposer de meilleurs mots pour une traduction, directement depuis les paramètres."
  ],
  "it": [
-  "Swoomo si installa con una riga o un doppio clic, e si aggiorna dopo avertelo chiesto."
+  "Se qualcosa non va, «Segnala un problema» scrive ciò che ci aiuta. Prima lo leggi, poi lo invii tu.",
+  "Puoi suggerirci parole migliori per una traduzione, direttamente dalle impostazioni."
  ],
  "ru": [
-  "Swoomo устанавливается одной строкой или двойным щелчком и обновляется сам, спросив вас."
+  "Если что-то не работает, «Сообщить о проблеме» запишет, что нам поможет. Вы всё прочитаете и отправите сами.",
+  "Прямо из настроек можно предложить более удачные слова для перевода."
  ],
  "zh": [
-  "只需一行命令或双击即可安装 Swoomo，它会先询问您，然后自动更新。"
+  "如果有什么不正常，“报告问题”会写下对我们有帮助的信息。您先阅读，再由您自己发送。",
+  "您可以直接从设置中向我们推荐更好的译文。"
  ]
 }

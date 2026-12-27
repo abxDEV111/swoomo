@@ -4,7 +4,7 @@
 //!
 //! What nobody translated stays English: better that than nothing.
 
-use super::Words;
+use super::{ALL, Words};
 
 /// What it is in English, and in this language. `{}` stands for a name, a path
 /// or a number. The first row that fits counts.
@@ -54,102 +54,146 @@ fn holes<'a>(pattern: &str, text: &'a str) -> Option<Vec<&'a str>> {
     rest.is_empty().then_some(found)
 }
 
+/// They only say that a program has a mistake, or stand in the terminal.
+const ENGLISH_ONLY: &[&str] = &[
+    "a GIF plays at least once",
+    "a GIF shows 1 to {} pictures a second",
+    "a highlight has no place",
+    "a magnifying glass has no place",
+    "a part of the scene has no size",
+    "a picture has the wrong size",
+    "a piece is not complete",
+    "a text or a shape has no picture",
+    "a text or a shape has no place",
+    "a made-up voice needs one channel",
+    "a video needs an even size",
+    "already finished",
+    "an area can only be recorded on a screen",
+    "an area looks like 100,50,1280,720",
+    "bad factor",
+    "bad H.264 header",
+    "bad H.264 output",
+    "bad picture size",
+    "bad rows",
+    "broken H.264 decoder",
+    "broken H.264 encoder",
+    "cancelled",
+    "cannot start the H.264 decoder",
+    "cannot start the H.264 decoder (error {})",
+    "cannot start the H.264 encoder",
+    "cannot start {}",
+    "colour conversion failed",
+    "disk_full",
+    "empty H.264 unit",
+    "frames must be written in order",
+    "H.264 data is cut short",
+    "it has no room for pictures",
+    "its pictures have an impossible size",
+    "no frame was drawn",
+    "no permission to read mice and touchpads",
+    "no picture buffers",
+    "no pipe",
+    "not a plain picture",
+    "on Wayland the desktop asks what to record",
+    "only a GIF can play several times",
+    "on X11, choose with --monitor or --window. See `swoomo sources`",
+    "path has no folder",
+    "path has no name",
+    "picture data is too short",
+    "picture is too large",
+    "recording without {}",
+    "that name cannot be used for a folder",
+    "the background has no picture",
+    "the camera has no place",
+    "the decoder returned no picture",
+    "the H.264 encoder failed (error {})",
+    "the H.264 encoder rejected {}x{} (error {})",
+    "the JPEG threads stopped",
+    "the picture size changed",
+    "the recording ended early",
+    "the {} stopped sending sound",
+    "this cursor is too large",
+    "this frame rate is not possible",
+    "this video size is not possible",
+    "too many frames on the way",
+    "unexpected cursor format",
+    "unknown command {}. See `swoomo --help`",
+    "unknown cursor image",
+    "unknown cursor {}. Use pop, comic, classic, dark, light or recorded",
+    "unknown quality {}. A GIF can have high or balanced",
+    "unknown quality {}. Use high, medium or small",
+    "unknown size {}. A GIF can have 480, 720 or 1080",
+    "unknown size {}. Use 720, 1080, 4k or original",
+    "use --ask or --pick-window",
+    "use 24, 30 or 60 frames a second",
+    "which project?",
+    "which video?",
+    "{} exists. Add --force to replace it",
+    "{} has no pictures",
+    // U10. Only for a report.
+    "the recorder is gone",
+    // A picture of a project that cannot be read is made again.
+    "not a cover",
+    // U9. Only for `swoomo update` and `swoomo install` in a terminal.
+    "it does not answer",
+    "it does not start",
+    "it is not Swoomo",
+    "no answer",
+    "only the AppImage of Swoomo can be added to the menu",
+    "Swoomo is not installed here",
+    "there is no version to go back to",
+    "this Swoomo is not an AppImage, so it cannot go back",
+    "this Swoomo is not an AppImage, so it cannot update itself. The newest one is here",
+    "too large",
+];
+
+/// U10. The same error with only what Swoomo says itself. Names, folders and whatever
+/// else nobody knows becomes "…", so a report can never tell more than it should.
+pub fn without_names(english: &str) -> String {
+    if let Some((before, number)) = english.strip_suffix(')').and_then(|t| t.rsplit_once(" (os error ")).filter(|(_, n)| is_number(n)) {
+        return format!("{} (os error {number})", without_names(before));
+    }
+    let known = ALL[1].reasons.iter().map(|(e, _)| *e).chain(ENGLISH_ONLY.iter().copied());
+    let row = known.filter_map(|pattern| {
+        let found = holes(pattern, english)?;
+        let whole = pattern.contains("({})") || found.iter().all(|f| !f.contains(": "));
+        whole.then_some((found, pattern))
+    });
+    // The one that says the most.
+    if let Some((found, pattern)) = row.max_by_key(|(_, p)| p.replace("{}", "").len()) {
+        let mut parts = pattern.split("{}");
+        let mut out = parts.next().unwrap_or_default().to_owned();
+        for (f, after) in found.iter().zip(parts) {
+            // What a library answered, or a size. Any other number may be a name.
+            let tells = is_number(f) && (out.ends_with("(error ") || out.ends_with('x') || after.starts_with('x'));
+            out += &if tells { (*f).to_owned() } else { without_names(f) };
+            out += after;
+        }
+        return out;
+    }
+    match english.split_once(": ") {
+        Some((what, why)) => match (without_names(what), without_names(why)) {
+            (a, b) if a == HIDDEN && b == HIDDEN => a,
+            (a, b) => format!("{a}: {b}"),
+        },
+        None => HIDDEN.into(),
+    }
+}
+
+const HIDDEN: &str = "…";
+
+fn is_number(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    (1..=11).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::ALL;
     use super::*;
     use std::path::Path;
 
-    /// They only say that a program has a mistake, or stand in the terminal.
-    const ENGLISH_ONLY: &[&str] = &[
-        "a GIF plays at least once",
-        "a GIF shows 1 to {} pictures a second",
-        "a highlight has no place",
-        "a magnifying glass has no place",
-        "a part of the scene has no size",
-        "a picture has the wrong size",
-        "a piece is not complete",
-        "a text or a shape has no picture",
-        "a text or a shape has no place",
-        "a made-up voice needs one channel",
-        "a video needs an even size",
-        "already finished",
-        "an area can only be recorded on a screen",
-        "an area looks like 100,50,1280,720",
-        "bad factor",
-        "bad H.264 header",
-        "bad H.264 output",
-        "bad picture size",
-        "bad rows",
-        "broken H.264 decoder",
-        "broken H.264 encoder",
-        "cancelled",
-        "cannot start the H.264 decoder",
-        "cannot start the H.264 decoder (error {})",
-        "cannot start the H.264 encoder",
-        "cannot start {}",
-        "colour conversion failed",
-        "disk_full",
-        "empty H.264 unit",
-        "frames must be written in order",
-        "H.264 data is cut short",
-        "it has no room for pictures",
-        "its pictures have an impossible size",
-        "no frame was drawn",
-        "no permission to read mice and touchpads",
-        "no picture buffers",
-        "no pipe",
-        "not a plain picture",
-        "on Wayland the desktop asks what to record",
-        "only a GIF can play several times",
-        "on X11, choose with --monitor or --window. See `swoomo sources`",
-        "path has no folder",
-        "path has no name",
-        "picture data is too short",
-        "picture is too large",
-        "recording without {}",
-        "that name cannot be used for a folder",
-        "the background has no picture",
-        "the camera has no place",
-        "the decoder returned no picture",
-        "the H.264 encoder failed (error {})",
-        "the H.264 encoder rejected {}x{} (error {})",
-        "the JPEG threads stopped",
-        "the picture size changed",
-        "the recording ended early",
-        "the {} stopped sending sound",
-        "this cursor is too large",
-        "this frame rate is not possible",
-        "this video size is not possible",
-        "too many frames on the way",
-        "unexpected cursor format",
-        "unknown command {}. See `swoomo --help`",
-        "unknown cursor image",
-        "unknown cursor {}. Use pop, comic, classic, dark, light or recorded",
-        "unknown quality {}. A GIF can have high or balanced",
-        "unknown quality {}. Use high, medium or small",
-        "unknown size {}. A GIF can have 480, 720 or 1080",
-        "unknown size {}. Use 720, 1080, 4k or original",
-        "use --ask or --pick-window",
-        "use 24, 30 or 60 frames a second",
-        "which project?",
-        "which video?",
-        "{} exists. Add --force to replace it",
-        "{} has no pictures",
-        // A picture of a project that cannot be read is made again.
-        "not a cover",
-        // U9. Only for `swoomo update` and `swoomo install` in a terminal.
-        "it does not answer",
-        "it does not start",
-        "it is not Swoomo",
-        "no answer",
-        "only the AppImage of Swoomo can be added to the menu",
-        "Swoomo is not installed here",
-        "there is no version to go back to",
-        "this Swoomo is not an AppImage, so it cannot go back",
-        "this Swoomo is not an AppImage, so it cannot update itself. The newest one is here",
-        "too large",
-    ];
+    /// C10. Only a terminal ever shows what goes wrong in this one.
+    const TERMINAL: &str = "cli/src/allow.rs";
 
     /// The sources put them together, from a sentence and a name.
     const TOGETHER: &[&str] = &["recording without microphone", "recording without desktop sound", "the microphone stopped sending sound", "the desktop sound stopped sending sound"];
@@ -230,8 +274,7 @@ mod tests {
     #[test]
     fn u5_every_reason_has_a_translation() {
         let rows = ALL[1].reasons;
-        // C10. Only a terminal ever shows what goes wrong in this one.
-        let missing: Vec<_> = all_errors().into_iter().filter(|(_, file)| !file.ends_with("cli/src/allow.rs")).filter(|(t, _)| !ENGLISH_ONLY.contains(&t.as_str()) && !rows.iter().any(|(e, _)| holes(e, t).is_some())).collect();
+        let missing: Vec<_> = all_errors().into_iter().filter(|(_, file)| !file.ends_with(TERMINAL)).filter(|(t, _)| !ENGLISH_ONLY.contains(&t.as_str()) && !rows.iter().any(|(e, _)| holes(e, t).is_some())).collect();
         assert!(missing.is_empty(), "{missing:#?}");
     }
 
@@ -279,5 +322,28 @@ mod tests {
         // The first words are translated already.
         assert_eq!(all("gibt es nicht: File exists")[1], "gibt es nicht: die Datei gibt es schon");
         assert_eq!(all("déjà\u{a0}: File exists")[2], "déjà\u{a0}: le fichier existe déjà");
+    }
+
+    #[test]
+    fn u10_a_report_has_no_names() {
+        for (english, safe) in [
+            ("cannot open /home/me/Köln: 1/recording.json: Permission denied (os error 13)", "cannot open …: …: Permission denied (os error 13)"),
+            ("cannot open /home/me/a b/recording.json: No such file or directory (os error 2)", "cannot open …: No such file or directory (os error 2)"),
+            ("cannot use X11 (cannot reach an X server: Connection refused (os error 111)) or the desktop's screen sharing", "cannot use X11 (cannot reach an X server: Connection refused (os error 111)) or the desktop's screen sharing"),
+            ("that area is not inside DP-1 (1920x1080)", "that area is not inside … (1920x1080)"),
+            ("the H.264 encoder rejected 1921x1080 (error -5)", "the H.264 encoder rejected 1921x1080 (error -5)"),
+            ("Meeting with Anna: something new", "…"),
+            ("2024", "…"),
+            ("Input/output error (os error 5)", "Input/output error (os error 5)"),
+            ("Etwas von Anna (os error 7)", "… (os error 7)"),
+        ] {
+            let got = without_names(english);
+            assert!(!["/home", "Köln", "Anna", "DP-1", "a b"].iter().any(|n| got.contains(n)), "{got}");
+            assert_eq!(got, safe);
+        }
+        // Everything that Swoomo says itself stays readable.
+        for (text, _) in all_errors().into_iter().filter(|(_, file)| !file.ends_with(TERMINAL)) {
+            assert_ne!(without_names(&text), HIDDEN, "{text}");
+        }
     }
 }
