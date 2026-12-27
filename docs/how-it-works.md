@@ -287,7 +287,7 @@ Swoomo is one file, an AppImage, for all systems. `packaging/install.sh` puts it
 
 1. A tag such as `v0.24.0` starts `.github/workflows/release.yml`. GitHub builds the AppImage and the source archive, and puts them into a draft that only the owner sees. The part that compiles may not change anything at GitHub, and another small part makes the draft.
 2. `scripts/release.sh 0.24.0` on the owner's computer loads the draft and compares it with the tag: the number, `install.sh`, every file of the source, and the sums of the archives of other projects. Then it runs the tests of the old systems and of the updates with exactly these files.
-3. The owner types the password of the key. The script signs `latest.json`, lets the new Swoomo itself look whether it believes it, and asks before it publishes.
+3. The owner types the password of the key. The script signs `latest.json`, lets the new Swoomo itself look whether it believes it, and asks before it publishes. A wrong password or a wrong answer is asked for again. If one stops there, the next try with the same files does not repeat the tests.
 
 The key lies in `~/.config/swoomo-release/key.pem`, locked with a password, and on a USB stick. `scripts/release.sh key` makes it, and `scripts/release.sh key FILE` looks whether a copy is right. Its public half is `OWNERS_KEY` in `crates/cli/src/update.rs`. What is new stands in `packaging/news.json`, in six languages.
 

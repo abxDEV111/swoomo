@@ -42,6 +42,9 @@ sources() { # of the last commit
   archive
 }
 sources
+# To pack it again takes much longer.
+cp "$draft/swoomo-$version-source.tar.xz" "$work/good"
+good() { cp "$work/good" "$draft/swoomo-$version-source.tar.xz"; }
 
 # GitHub.
 mkdir "$work/bin"; cat >"$work/bin/gh" <<'G'
@@ -74,6 +77,8 @@ check() {
 yes="publish $version"
 check "without a yes, nothing is published" no "Not published. The draft stays" "yes"
 [ "$(grep -c ' with ' "$work/said")" = 2 ] || { echo "not ok  both long tests run"; exit 1; }
+check "the same files are not tested twice" no "have passed the tests already" "yes"
+[ "$(grep -c ' with ' "$work/said")" = 0 ] || { echo "not ok  the long tests do not run again"; exit 1; }
 CHECKS=failure check "the checks at GitHub must have passed" no "The checks at GitHub have not passed" "$yes"
 IS_DRAFT=false check "what is published stays" no "is no draft" "$yes"
 NOT_KNOWN=1 check "gh must know the owner" no "gh auth login" "$yes"
@@ -81,13 +86,42 @@ RELEASE_KEY=$work/other.pem check "a wrong key" no "does not believe this signat
 RELEASE_KEY=$work/none.pem check "no key" no "There is no key" "$yes"
 echo "# more" >>"$draft/install.sh"; check "a changed install.sh" no "install.sh is not that of $tag" "$yes"; cp packaging/install.sh "$draft/"
 touch "$draft/more"; check "a file too many" no "not the three files" "$yes"; rm "$draft/more"
-echo more >>"$tree/README.more"; archive; check "a changed source" no "The source is not that of $tag" "$yes"; sources
+echo more >>"$tree/README.more"; archive; check "a changed source" no "The source is not that of $tag" "$yes"; rm "$tree/README.more"
 echo more >>"$tree/third-party/x264.tar.gz"; archive; check "a changed archive of others" no "not the one that we know" "$yes"
 sed -i 's/"version": "/&9/' packaging/news.json; git commit -qam news; git tag -f "$tag" >/dev/null
 sources
 check "news of another version" no "has the news of" "$yes"
 git reset -q --hard HEAD~1; git tag -f "$tag" >/dev/null
-sources
+good
+echo 0 >"target/release-files/$version.passed"; check "other files are tested again" no " with " "yes"
+
+# With a password, in a terminal: both questions come again until the answer is right.
+openssl pkcs8 -topk8 -v2 aes-256-cbc -iter 1000 -in "$work/key.pem" -out "$work/locked.pem" -passout pass:right
+rm -f "$work/published"
+RELEASE_KEY=$work/locked.pem python3 - "$version" >"$work/said" 2>&1 <<'P' || { echo "not ok  it asks again"; cat "$work/said"; exit 1; }
+import os, pty, re, select, sys, time
+version = sys.argv[1]
+pid, tty = pty.fork()
+if not pid:
+    os.execvp("scripts/release.sh", ["scripts/release.sh", version])
+password, last = r"(?i)enter pass[^\n]*:", "to everybody: "
+steps = [(password, "wrong"), (password, "wrong again"), (password, "right"), (last, "yes"), (last, "publish 9.9.9"), (last, f"publish {version}")]
+seen, end = "", time.time() + 60
+while time.time() < end:
+    try:
+        got = os.read(tty, 4096).decode(errors="replace") if select.select([tty], [], [], 1)[0] else ""
+    except OSError:
+        break
+    print(got, end="")
+    seen += got
+    if steps and re.search(steps[0][0], seen):
+        time.sleep(0.2)
+        os.write(tty, (steps.pop(0)[1] + "\n").encode())
+        seen = ""
+sys.exit(bool(steps) or os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+P
+[ -e "$work/published" ] && grep -q "is published" "$work/said" && [ "$(grep -c "Please try again" "$work/said")" = 2 ] || { echo "not ok  it asks again until the answers are right"; cat "$work/said"; exit 1; }
+echo "ok      it asks again until the password and the last answer are right"; n=$((n + 1))
 check "with a yes, it is published" yes "Swoomo $version is published." "$yes"
 grep -q "releases/download/$tag/Swoomo-x86_64.AppImage" "$draft/latest.json" || { echo "not ok  latest.json says where the file lies"; exit 1; }
 echo "PASS  $n checks"

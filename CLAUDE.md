@@ -5,7 +5,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- We are in Phase 5, which began on 26 December 2026: its steps are in `plan.md`. Stop after each step. When something in `plan.md` is done and checked, change its `[ ]` to `[x]`, and never before. Keep the file short: explanations go into `docs/how-it-works.md`, measurements into `docs/decisions.md`. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
+- Phase 5 ended on 27 December 2026. Phase 6 begins when the owner has said yes to its plan. The steps are in `plan.md`. Stop after each step. When something in `plan.md` is done and checked, change its `[ ]` to `[x]`, and never before. Keep the file short: explanations go into `docs/how-it-works.md`, measurements into `docs/decisions.md`. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - The approved look of the editor is in `docs/design/`: pictures, colours, sizes and the logo. It is only on the owner's computer, and never in git.
 - Colours only from `theme.rs`, texts only from `words/`. Every control needs a name (`named`), for screen readers and for the tests.
 - A new text needs all six languages (U5), in the same commit. Without one of them, nothing builds. The rules of each language are at the top of its file in `words/`. What the crates report in English is translated in `words/reasons.rs`, and a test finds what is missing. After a change to Chinese texts, run `scripts/chinese-font.py`.

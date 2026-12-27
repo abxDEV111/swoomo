@@ -78,14 +78,24 @@ release() {
   git show "$ours:packaging/news.json" >"$work/news.json"
   scripts/latest.py --news "$work/news.json" "$version"
 
-  echo "== Tests, about five minutes, on invisible desktops"
-  # The AppImage. There is no .deb in a release.
-  PACKAGES=$dir scripts/old-systems.sh centos:7 ubuntu:16.04
-  PACKAGES=$dir scripts/test-update.sh
+  # Another try with the same files does not need the long tests again.
+  passed=$PWD/target/release-files/$version.passed these="$ours $(sha256sum <"$app")"
+  if [ "$(cat "$passed" 2>/dev/null)" = "$these" ]; then
+    echo "== These files have passed the tests already"
+  else
+    echo "== Tests, about five minutes, on invisible desktops"
+    # The AppImage. There is no .deb in a release.
+    PACKAGES=$dir scripts/old-systems.sh centos:7 ubuntu:16.04
+    PACKAGES=$dir scripts/test-update.sh
+    echo "$these" >"$passed"
+  fi
 
-  echo "== Your signature. openssl asks for the password of the key"
+  echo "== Your signature. openssl asks for the password of the key. The letters do not show"
   page=https://github.com/$repo/releases
-  scripts/latest.py "$app" "$version" "$page/download/$tag/Swoomo-x86_64.AppImage" "$page/tag/$tag" "$work/news.json" "$key" >"$work/latest.json" || stop "It is not signed, so nothing is published."
+  until scripts/latest.py "$app" "$version" "$page/download/$tag/Swoomo-x86_64.AppImage" "$page/tag/$tag" "$work/news.json" "$key" >"$work/latest.json"; do
+    [ -t 0 ] || stop "It is not signed, so nothing is published."
+    echo "Please try again. Ctrl+C stops, and then nothing is published."
+  done
   # What was built has to believe it, with nothing but the key inside it.
   python3 -u -m http.server --bind 127.0.0.1 --directory "$work" 0 >"$work/server" 2>/dev/null & server=$!
   for _ in $(seq 50); do port=$(sed -n 's/.* port \([0-9]*\).*/\1/p' "$work/server"); [ -n "$port" ] && break; sleep 0.1; done
@@ -96,8 +106,11 @@ release() {
 
   echo
   echo "== Everything is ready, and still nobody sees it: https://github.com/$repo/releases"
-  read -rp "Type \"publish $version\" to give it to everybody: " answer
-  [ "$answer" = "publish $version" ] || stop "Not published. The draft stays, and you can start this again."
+  answer=
+  until [ "$answer" = "publish $version" ]; do
+    [ -z "$answer" ] || echo "That was \"$answer\". Ctrl+C stops, and then nothing is published."
+    read -rp "Type \"publish $version\" to give it to everybody: " answer || stop "Not published. The draft stays, and you can start this again."
+  done
   gh release edit "$tag" --repo $repo --draft=false --latest
   # As every Swoomo out there asks from now on. Only the test names another place.
   from=${RELEASE_FROM:-$page/latest/download/latest.json}
