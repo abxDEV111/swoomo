@@ -58,7 +58,7 @@ It speaks English, German, French, Italian, Russian and Chinese.
 | Other desktops on X11 | Tested with a simple one, but not with Xfce, Cinnamon or MATE |
 | KDE, Sway and Hyprland on Wayland | **Not tested yet.** The bar may not stay above other windows |
 | Graphics cards | Tested with AMD, and without any. NVIDIA and Intel are not tested yet |
-| Old systems | Works from glibc 2.17 on, such as CentOS 7 and Ubuntu 16.04 |
+| New and old systems | Tested in Ubuntu 26.04, Fedora 44, Arch and openSUSE Tumbleweed, and in old ones back to CentOS 7 and Ubuntu 16.04. Needs glibc 2.17 or newer |
 | 32-bit, ARM, Alpine | Does not run there |
 
 On Wayland, Linux does not tell programs where you click. Swoomo shows you the one command that allows it, and never asks for your password itself.

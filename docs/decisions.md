@@ -1027,7 +1027,8 @@ Checks of 0.24.0 (27 December 2026):
 - The report has no user name, computer name, folder, file name or project name: `scripts/test-bar.sh` looks for each of them, in the text and in `errors.json`, after an error that had them.
 - **Found on the way, and repaired:** the page of the report was 1 pixel too high, so a bar to scroll lay over its switch. Two tests expected a world before 0.24.0: one had this number as the made-up next version, the other believed that nothing is published at GitHub yet. That one now checks the owner's signature on the real release.
 - `strings` finds no name of the owner, the computer or a folder in the pictures, the GIF and the video. All of them were also looked at.
-- Not tried: a report from another computer. The newest Ubuntu, Fedora, Arch and openSUSE.
+- **The newest systems work too:** the AppImage opens, records, exports, plays in the editor and reads videos of other programs in Ubuntu 26.04, Fedora 44, Arch and openSUSE Tumbleweed (`scripts/old-systems.sh new`, 27 December 2026). These are containers with an invisible X11 screen: they show that all libraries are found, but not how it looks on such a desktop. In Arch, that screen calls itself 1280×1024 inside 1920×1080, and Swoomo records what it says.
+- Not tried: a report from another computer.
 
 ## Phase 0 checks
 

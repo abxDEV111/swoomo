@@ -58,7 +58,7 @@ scripts/check.sh           # tests, lints and licences (needs cargo-deny); add `
 target/release/swoomo --help
 target/release/swoomo-app  # the window
 scripts/package.sh         # AppImage and .deb in target/package/
-scripts/old-systems.sh     # installs and tests both in old distributions (docker)
+scripts/old-systems.sh     # installs and tests both in old distributions (docker); `new` for the newest ones
 ```
 
 - `scripts/test-update.sh` installs the AppImage as a new user would, updates it to a made-up version, goes back and removes it, here and in old distributions, and with the windows on both X11 desktops. Run `scripts/package.sh` before it, and both after every change to `crates/cli/src/update.rs`, `install.rs`, `packaging/install.sh`, `packaging/AppRun` or `apps/desktop/src/update.rs`. `scripts/test-update.sh gnome` runs one part. Pictures are in `target/update/`.

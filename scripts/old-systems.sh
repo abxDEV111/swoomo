@@ -5,16 +5,18 @@
 # screen and silent sound server. Run scripts/package.sh first.
 #
 # Usage: scripts/old-systems.sh [image...]     results: target/old-systems/
+#        scripts/old-systems.sh new            the newest ones, with the AppImage
 # PACKAGES=/FOLDER in front takes the packages from there.
 set -eu
 if [ "${1:-}" != --inside ]; then
   cd "$(dirname "$0")/.."
   out=$PWD/target/old-systems; mkdir -p "$out"
   [ $# -gt 0 ] || set -- centos:7 ubuntu:16.04 ubuntu:18.04 debian:10
+  [ "$1" != new ] || set -- ubuntu:26.04 fedora:44 archlinux:latest opensuse/tumbleweed:latest
   jobs=()
   for image in "$@"; do
     docker run --rm --cpus 3 -m 3g --shm-size 512m -v "${PACKAGES:-$PWD/target/package}:/package:ro" -v "$PWD/scripts/old-systems.sh:/run.sh:ro" -v "$PWD/crates/audio/tests/voice.wav:/voice.wav:ro" \
-      -v "$PWD/crates/export/tests/videos:/videos:ro" -v "$PWD/crates/export/tests/music:/music:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" "$image" bash /run.sh --inside & jobs+=($!)
+      -v "$PWD/crates/export/tests/videos:/videos:ro" -v "$PWD/crates/export/tests/music:/music:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" -e NAME="${image//[:\/]/-}" "$image" bash /run.sh --inside & jobs+=($!)
   done
   failed=0
   for j in "${jobs[@]}"; do wait "$j" || failed=1; done
@@ -24,7 +26,7 @@ if [ "${1:-}" != --inside ]; then
   same() { awk -v a="${1:-0}" -v b="${2:-99}" 'BEGIN { d = a - b; exit !(d > -.5 && d < .5) }'; }
   five=$(loudness -t 5 -i crates/audio/tests/voice.wav) four=$(loudness -t 4 -i crates/audio/tests/voice.wav)
   for image in "$@"; do
-    name=${image/:/-}; f=$out/$name.mp4
+    name=${image//[:\/]/-}; f=$out/$name.mp4
     [ -s "$f" ] || { echo "FAIL  $name: no MP4"; failed=1; continue; }
     .deps/sw/bin/ffmpeg -v error -y -ss 2 -i "$f" -frames:v 1 "$out/$name.png"
     .deps/sw/bin/ffmpeg -v error -y -ss 2 -i "${f%.mp4}-editor.mp4" -frames:v 1 "$out/$name-editor.png"
@@ -49,7 +51,7 @@ if [ "${1:-}" != --inside ]; then
   exit $failed
 fi
 
-. /etc/os-release; name=$ID-$VERSION_ID
+name=$NAME
 trap 'chown -R "$OWNER" /out' EXIT
 say() { sed "s/^/[$name] /"; }
 fail() { echo "failed: $1" | say; tail -15 "$2" | say; exit 1; }
@@ -61,6 +63,21 @@ export DEBIAN_FRONTEND=noninteractive
 if [ "$name" = ubuntu-16.04 ]; then
   { apt-get update -qq && apt-get install -y -qq --no-install-recommends xvfb libgl1-mesa-dri libgl1-mesa-glx libegl1-mesa libxkbcommon-x11-0 \
     libxcursor1 libxi6 libxrandr2 libx11-xcb1 fontconfig fonts-dejavu-core pulseaudio libinput10 dbus; } >/tmp/i.log 2>&1 || fail install /tmp/i.log
+  appimage
+elif [ "$name" = ubuntu-26.04 ]; then
+  { apt-get update -qq && apt-get install -y -qq --no-install-recommends xvfb libgl1-mesa-dri libgl1 libegl1 libgles2 libxkbcommon-x11-0 \
+    libxcursor1 libxi6 libxrandr2 libx11-xcb1 fontconfig fonts-dejavu-core pulseaudio libinput10 dbus; } >/tmp/i.log 2>&1 || fail install /tmp/i.log
+  appimage
+elif [ "${name%-*}" = fedora ]; then
+  dnf -y -q install --setopt=install_weak_deps=False xorg-x11-server-Xvfb mesa-dri-drivers mesa-libEGL libglvnd-gles libglvnd-egl libxkbcommon-x11 libXcursor libXi libXrandr \
+    libX11-xcb fontconfig dejavu-sans-fonts pulseaudio libinput dbus-daemon findutils procps-ng >/tmp/i.log 2>&1 || fail install /tmp/i.log
+  appimage
+elif [ "$name" = archlinux-latest ]; then
+  pacman -Syu --noconfirm --needed xorg-server-xvfb mesa libxkbcommon-x11 libxcursor libxi libxrandr fontconfig ttf-dejavu pulseaudio libinput dbus >/tmp/i.log 2>&1 || fail install /tmp/i.log
+  appimage
+elif [ "$name" = opensuse-tumbleweed-latest ]; then
+  { zypper -n -q refresh && zypper -n -q install --no-recommends xorg-x11-server-Xvfb Mesa-dri Mesa-libEGL1 Mesa-libGL1 'libGLESv2.so.2()(64bit)' libxkbcommon-x11-0 libXcursor1 libXi6 libXrandr2 libX11-xcb1 \
+    fontconfig dejavu-fonts pulseaudio libinput10 dbus-1-daemon findutils; } >/tmp/i.log 2>&1 || fail install /tmp/i.log
   appimage
 elif command -v yum >/dev/null; then
   sed -i 's/^mirrorlist/#&/; s|^#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/*.repo
