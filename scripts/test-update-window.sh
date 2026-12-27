@@ -9,7 +9,7 @@ home=$(mktemp -d); trap 'pkill -f -- "$home" || true; pkill -P $$ || true; sleep
 export HOME=$home SWOOMO_PLACES=$home/places SWOOMO_UPDATE_FROM=$at/slow/latest.json; unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME
 place=$home/.local/lib/swoomo known=$home/.config/swoomo/versions.json
 mkdir -p "$home/Downloads" "$home/Videos/Swoomo"
-file=$home/Downloads/Swoomo-x86_64.AppImage; cp target/package/Swoomo-*.AppImage "$file"
+file=$home/Downloads/Swoomo-x86_64.AppImage; cp "${PACKAGES:-target/package}"/Swoomo-*.AppImage "$file"
 now=$("$file" --version); now=${now#swoomo }
 [ "$box" = gnome ] || docker exec -d "$BOX" xcompmgr 2>/dev/null || true
 is() { if [ "$2" = "$3" ]; then echo "ok      $1"; else echo "not ok  $1: $2 instead of $3"; shot wrong; tail -5 "$home/log"; exit 1; fi; }

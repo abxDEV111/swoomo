@@ -990,6 +990,28 @@ Checks of 0.23.0 (26 December 2026), all on invisible desktops or in containers,
 - **Found on the way, and repaired:** the button that adds the shortcuts to GNOME never worked, since 0.1.0. `gsettings` refuses a text that begins with a quote, and the path of the program did. It matters where the desktop itself gives no shortcuts, as GNOME 42 on Wayland. A test now writes them, reads them and removes them, in settings of its own.
 - Not tried: a real release on GitHub, which comes in step 2. The button in GNOME 42 on Wayland, with the real desktop. A computer behind a proxy.
 
+## Phase 5, step 2 of 4: GitHub builds, the owner signs
+
+Two jobs at GitHub, and a script that only the owner can use (U9). **No GitHub Pages, only Releases** (owner, 26 December 2026).
+
+- **The job that compiles may not change anything at GitHub.** It runs the code of about 500 packages of others. A second job, without any of that code, puts the files into the draft. Neither has the key.
+- **All tools have fixed versions:** Rust, cargo-deny, the actions, and the container that builds FFmpeg. So a build of tomorrow is like that of today, and a changed tool is refused. A release does not use the cache of the checks.
+- **The key has its password in 290 bytes.** One try at the password takes 1.1 s on this laptop, on purpose.
+- **What GitHub built is not taken on trust.** The script compares every file of the source with the tag. But nobody can see from the AppImage alone that it was made from this source: two builds differ in small things. For that, one has to believe GitHub.
+
+Checks (26 December 2026):
+
+- `scripts/test-release.sh`: 12 checks with a made-up GitHub, in 54 s. Refused are another key, changed files, a changed source, a changed archive of others, one file too many, the news of another version, failed checks at GitHub, and a version that is published already. Without the typed words nothing is published.
+- All 401 tests of that day pass on 4 of 8 threads and without a graphics card, in 7 minutes. Exports then take 329 s instead of 172. One test needs the whole processor, so GitHub leaves it out: `switches_to_jpeg_when_h264_is_too_slow`.
+- **Found on the way, and repaired:** what is new comes from outside, so it can have Chinese letters that Swoomo does not carry. On a computer without any Chinese font they would be empty boxes. It shows in English there.
+
+Checks of 0.23.1 (27 December 2026). It knows the owner's key, which the owner made alone:
+
+- On the laptop: `scripts/test-update.sh` 150 checks, `scripts/test-release.sh` 12, `scripts/check.sh x11` 402 tests with lints, licences and X11, and `scripts/old-systems.sh` on all four systems.
+- At GitHub, the build takes 15 minutes: 7 of them for FFmpeg, 8 for Swoomo. The AppImage has 30.5 MB and starts on glibc 2.17, like the one from the laptop. Its source archive is the same as the commit, file by file. These files pass the same 150 checks, and CentOS 7 and Ubuntu 16.04.
+- `scripts/check.sh x11` passes there with 401 tests, in 21 minutes. The first run found two things: the fonts for Chinese and Arabic were missing on that computer, and the server of Docker did not answer once. The job now gets the fonts, and asks Docker up to four times.
+- Not tried yet: a draft, the owner's signature with the real key, and publishing. That needs a tag, and then the owner.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.

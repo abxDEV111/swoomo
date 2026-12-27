@@ -444,9 +444,16 @@ pub fn headline(step: &Step) -> String {
     }
 }
 
-/// What is new, in the language of the window.
+/// What is new, in this language. It comes from outside, so it can have letters that
+/// neither we nor this computer have. Then it is in English.
+fn readable<'a>(p: &egui::Painter, n: &'a Newest, language: &str) -> Option<&'a Vec<String>> {
+    let font = egui::FontId::proportional(12.5);
+    let can_be_read = |l: &&Vec<String>| p.fonts_mut(|f| l.iter().all(|t| f.has_glyphs(&font, t)));
+    n.news.get(language).filter(can_be_read).or_else(|| n.news.get("en")).filter(|l| !l.is_empty())
+}
+
 fn news(ui: &mut Ui, n: &Newest) {
-    let Some(lines) = n.news.get(words::code()).or_else(|| n.news.get("en")).filter(|l| !l.is_empty()) else { return };
+    let Some(lines) = readable(ui.painter(), n, words::code()) else { return };
     let c = colors();
     egui::Frame::new().fill(c.ground).stroke(Stroke::new(1.0, c.line)).corner_radius(10.0).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -480,5 +487,20 @@ pub fn add_to_menu() -> Result<(), String> {
         Ok(o) if o.status.success() => Ok(()),
         Ok(o) => Err(last_line(&String::from_utf8_lossy(&o.stderr))),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn u9_nobody_sees_boxes_instead_of_letters() {
+        let news = |chinese: &str| Newest { news: [("en", "One"), ("ru", "Один"), ("zh", chinese)].map(|(l, t)| (l.to_owned(), vec![t.to_owned()])).into(), ..Newest::default() };
+        // Here are only our own fonts. They have what Swoomo itself says in Chinese.
+        let shown = |chinese: &str, language: &str| crate::theme::measured(|p| readable(p, &news(chinese), language).unwrap()[0].clone());
+        assert_eq!(shown("新功能", "zh"), "新功能");
+        assert_eq!(shown("龘", "zh"), "One");
+        assert_eq!((shown("龘", "ru"), shown("龘", "xx")), ("Один".into(), "One".into()));
     }
 }

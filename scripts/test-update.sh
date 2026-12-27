@@ -5,7 +5,8 @@
 # distributions without FUSE, where it has to be unpacked. Each has a home folder of
 # its own, so your Swoomo stays as it is. `x11` and `gnome` do it with the windows,
 # on invisible desktops: see scripts/test-update-window.sh. Run scripts/package.sh
-# first. All at once, it takes about a minute.
+# first, or name another folder with PACKAGES=/FOLDER. All at once, it takes about a
+# minute.
 #
 # Usage: scripts/test-update.sh [here | x11 | gnome | IMAGE]...  logs: target/update/
 set -eu

@@ -5,6 +5,7 @@
 # screen and silent sound server. Run scripts/package.sh first.
 #
 # Usage: scripts/old-systems.sh [image...]     results: target/old-systems/
+# PACKAGES=/FOLDER in front takes the packages from there.
 set -eu
 if [ "${1:-}" != --inside ]; then
   cd "$(dirname "$0")/.."
@@ -12,7 +13,7 @@ if [ "${1:-}" != --inside ]; then
   [ $# -gt 0 ] || set -- centos:7 ubuntu:16.04 ubuntu:18.04 debian:10
   jobs=()
   for image in "$@"; do
-    docker run --rm --cpus 3 -m 3g --shm-size 512m -v "$PWD/target/package:/package:ro" -v "$PWD/scripts/old-systems.sh:/run.sh:ro" -v "$PWD/crates/audio/tests/voice.wav:/voice.wav:ro" \
+    docker run --rm --cpus 3 -m 3g --shm-size 512m -v "${PACKAGES:-$PWD/target/package}:/package:ro" -v "$PWD/scripts/old-systems.sh:/run.sh:ro" -v "$PWD/crates/audio/tests/voice.wav:/voice.wav:ro" \
       -v "$PWD/crates/export/tests/videos:/videos:ro" -v "$PWD/crates/export/tests/music:/music:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" "$image" bash /run.sh --inside & jobs+=($!)
   done
   failed=0

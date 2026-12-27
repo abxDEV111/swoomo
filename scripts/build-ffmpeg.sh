@@ -6,7 +6,8 @@
 #   .deps/va   the same, plus VAAPI, which needs libva.so.2 and libdrm.so.2
 # Needs docker. Takes a few minutes the first time.
 set -euo pipefail
-IMAGE=quay.io/pypa/manylinux2014_x86_64
+# Always the same one, so that a build of tomorrow is like that of today.
+IMAGE=quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
 
 if [ "${1:-}" != --inside ]; then
   cd "$(dirname "$0")/.."

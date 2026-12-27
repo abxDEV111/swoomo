@@ -6,6 +6,8 @@ Cargo.toml.
 scripts/version.py new     there is something new: 0.12.3 becomes 0.13.0
 scripts/version.py fix     it only repairs something: 0.12.3 becomes 0.12.4
 scripts/version.py 1.0.0   exactly this number, if it is higher
+scripts/version.py now     says the number of today, and changes nothing
+scripts/version.py notes   says what this version brought, for its page at GitHub
 """
 import datetime
 import pathlib
@@ -36,6 +38,10 @@ def main():
         sys.exit(__doc__)
     text, cargo = log.read_text(), manifest.read_text()
     now = re.search(r'^version = "(.+)"', cargo, re.M)[1]
+    if sys.argv[1] == "now":
+        return print(now)
+    if sys.argv[1] == "notes":
+        return print(re.search(rf"^## {re.escape(now)}[^\n]*\n(.+?)(?=^## |\Z)", text, re.M | re.S)[1].strip())
     to = next_number(now, sys.argv[1])
     before, rest = text.split("## Next\n", 1)
     new, older = rest.split("\n## ", 1)
@@ -51,7 +57,7 @@ def main():
     manifest.write_text(cargo.replace(f'version = "{now}"', f'version = "{to}"', 1))
     # The number also stands in Cargo.lock.
     subprocess.run(["cargo", "update", "--workspace", "--offline", "--quiet"], cwd=root, check=True)
-    print(f"Swoomo {to}, after {now}. Now build and check it, then commit, and after that: git tag v{to}")
+    print(f"Swoomo {to}, after {now}. Write packaging/news.json, build and check it, then commit, and after that: git tag v{to}")
 
 
 main()

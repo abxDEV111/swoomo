@@ -28,9 +28,14 @@ built=$?
 wait $licences; report licences $?
 wait $lints; report lints $?
 report build $built
+# These need a quiet computer, so they do not run at GitHub, where others work on the
+# same one. The owner's computer runs them before every release.
+quiet=(switches_to_jpeg_when_h264_is_too_slow)
+skip=()
+if [ -n "${GITHUB_ACTIONS:-}" ]; then for t in "${quiet[@]}"; do skip+=(--skip "$t"); echo "      left out at GitHub: $t"; done; fi
 # Tests measure time, so they run alone, after the compilers.
 if [ $built = 0 ]; then
-  cargo test --workspace --no-fail-fast >"$logs/tests.log" 2>&1
+  cargo test --workspace --no-fail-fast -- "${skip[@]}" >"$logs/tests.log" 2>&1
   report tests $?
   grep -h '^test result' "$logs/tests.log" | awk '{p += $4; f += $6; i += $8} END {print "      " p " passed, " f " failed, " i " skipped"}'
   if [ "${1:-}" = x11 ]; then

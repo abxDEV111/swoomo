@@ -1,0 +1,21 @@
+{
+ "version": "0.23.1",
+ "en": [
+  "Swoomo is installed with one line, or with a double-click, and updates itself after asking you."
+ ],
+ "de": [
+  "Swoomo lässt sich mit einer Zeile oder per Doppelklick installieren und aktualisiert sich nach Rückfrage selbst."
+ ],
+ "fr": [
+  "Swoomo s’installe avec une ligne ou un double-clic, et se met à jour après vous avoir demandé."
+ ],
+ "it": [
+  "Swoomo si installa con una riga o un doppio clic, e si aggiorna dopo avertelo chiesto."
+ ],
+ "ru": [
+  "Swoomo устанавливается одной строкой или двойным щелчком и обновляется сам, спросив вас."
+ ],
+ "zh": [
+  "只需一行命令或双击即可安装 Swoomo，它会先询问您，然后自动更新。"
+ ]
+}

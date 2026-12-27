@@ -14,6 +14,7 @@ now (the first version, for install.sh), changed, forged, foreign, old, half, mo
 And slow is a good one that takes about eight seconds.
 """
 import http.server
+import os
 import pathlib
 import re
 import shutil
@@ -65,7 +66,7 @@ def main():
         folder = pathlib.Path(args[i + 1]).resolve()
         folder.mkdir(parents=True, exist_ok=True)
         del args[i:i + 2]
-    app = pathlib.Path(args[0] if args else next((root / "target/package").glob("Swoomo-*.AppImage"))).resolve()
+    app = pathlib.Path(args[0] if args else next(pathlib.Path(os.environ.get("PACKAGES", root / "target/package")).glob("Swoomo-*.AppImage"))).resolve()
     keep = tempfile.TemporaryDirectory() if folder is None else None
     folder = folder or pathlib.Path(keep.name)
     old, new = renumbered(app, folder)

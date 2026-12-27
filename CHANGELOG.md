@@ -10,6 +10,13 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.23.1 (27 December 2026)
+
+### Fixed
+
+- Swoomo knows the signature of its makers now, so it takes updates. 0.23.0 refused all of them.
+- On a computer without Chinese letters, what is new in the next version shows in English and not as empty boxes.
+
 ## 0.23.0 (26 December 2026)
 
 ### New

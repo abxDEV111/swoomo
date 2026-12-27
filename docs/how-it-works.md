@@ -272,6 +272,16 @@ Swoomo is one file, an AppImage, for all systems. `packaging/install.sh` puts it
 
 **Removing.** `install.sh --remove` or `swoomo install --undo` takes away the shortcuts that Swoomo has added to GNOME, and everything in the table except its last line. Recordings, looks and settings stay.
 
+**How a release is made.** Nobody but the owner can publish one:
+
+1. A tag such as `v0.24.0` starts `.github/workflows/release.yml`. GitHub builds the AppImage and the source archive, and puts them into a draft that only the owner sees. The part that compiles may not change anything at GitHub, and another small part makes the draft.
+2. `scripts/release.sh 0.24.0` on the owner's computer loads the draft and compares it with the tag: the number, `install.sh`, every file of the source, and the sums of the archives of other projects. Then it runs the tests of the old systems and of the updates with exactly these files.
+3. The owner types the password of the key. The script signs `latest.json`, lets the new Swoomo itself look whether it believes it, and asks before it publishes.
+
+The key lies in `~/.config/swoomo-release/key.pem`, locked with a password, and on a USB stick. `scripts/release.sh key` makes it, and `scripts/release.sh key FILE` looks whether a copy is right. Its public half is `OWNERS_KEY` in `crates/cli/src/update.rs`. What is new stands in `packaging/news.json`, in six languages.
+
+`.github/workflows/check.yml` runs `scripts/check.sh x11` after every push. `scripts/check.sh` names the tests that need a quiet computer, and leaves them out there. All tools and actions have fixed versions.
+
 - The first installation trusts GitHub and HTTPS. The signature protects every update after that.
 - The AppImage may lie anywhere, because only its address in the signed file counts. So the files can move to another server without anybody installing again.
 - The certificates are those of the system. Those of CentOS 7 still work with GitHub.

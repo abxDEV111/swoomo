@@ -31,8 +31,9 @@ use ureq::tls::{Certificate, RootCerts, TlsConfig};
 const FROM: &str = "SWOOMO_UPDATE_FROM";
 const KEY: &str = "SWOOMO_UPDATE_KEY";
 const LATEST: &str = "https://github.com/abxDEV111/swoomo/releases/latest/download/latest.json";
-/// The public half of the owner's key. Empty until there is one.
-const OWNERS_KEY: &str = "";
+/// The public half of the owner's key. Never change it: every Swoomo out there would
+/// refuse all updates that come after.
+const OWNERS_KEY: &str = "e45818d920c45676abd89b15fdde49cd2c2926cb41aa811b32881f533fe648ae";
 /// It has only a few lines, and no Swoomo has so many bytes.
 const LONGEST: u64 = 256 << 10;
 const LARGEST: u64 = 1 << 30;
