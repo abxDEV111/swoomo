@@ -12,10 +12,11 @@ cd "$(dirname "$0")/.."
 logs=target/bar
 if [ -z "${BOX:-}" ]; then
   mkdir -p $logs
-  failed=0; jobs=(); all=("$@"); [ $# != 0 ] || all=({x11,gnome,wayland}-bar {x11,gnome}-settings x11-small)
+  failed=0; jobs=(); all=("$@"); [ $# != 0 ] || all=({x11,gnome,wayland}-bar {x11,gnome}-settings x11-small {x11,gnome}-nofile)
   for l in "${all[@]}"; do
     size=1920x1080; [ "$l" != x11-small ] || size=720x480
-    SCREEN=$size scripts/"${l%-*}"-box.sh "$0" "$l" >$logs/"$l".log 2>&1 & jobs+=($!)
+    no=; [ "${l#*-}" != nofile ] || no=1
+    NO_FILE=$no SCREEN=$size scripts/"${l%-*}"-box.sh "$0" "$l" >$logs/"$l".log 2>&1 & jobs+=($!)
   done
   for j in "${jobs[@]}"; do wait "$j" || failed=1; done
   for l in "${all[@]}"; do echo "$l: $(grep -c '^ok' $logs/"$l".log) passed"; grep '^WRONG' $logs/"$l".log || true; done
@@ -95,6 +96,12 @@ P
 # yes if there is something with a name that starts like this.
 has() { if grep -qF -- "	$1" "$home/places.bar.screen"; then echo yes; else echo no; fi; }
 
+# U3. Where the open settings are: above or below the bar, and at their button.
+beside() {
+  read -r b _ < <(spot Settings); read -r _ r _ h < <(area Record); read -r l t _ _ < <(area Theme); read -r a u w v < <(area "Automatic zooms in new recordings")
+  echo "$([ $((u + v)) -ge "$r" ] || echo above)$([ "$t" -le $((r + h)) ] || echo below) $((l <= b && b <= a + w))"
+}
+
 if [ "$box" = wayland ]; then
   # The bar's window covers the whole screen here. A minimised bar needs a new
   # process to come back.
@@ -103,6 +110,7 @@ if [ "$box" = wayland ]; then
   export SWOOMO_KEYS=$home/swoomo-keys
   start --fake; is "no camera at first" "$(light)" ""
   press Settings; press Light; is "the settings open in the bar's own window" "$(key theme)" light
+  is "above it, at their button" "$(beside)" "above 1"
   press Recording; is "and have their pages" "$(has 'Time to get ready before recording starts.')" yes; shot settings
   # C10. The keyboard needs a permission here. The made-up helper is there later.
   is "without shortcuts, nobody asks for a permission" "$(has 'This desktop needs your permission')" no
@@ -111,6 +119,9 @@ if [ "$box" = wayland ]; then
   is "the question goes away by itself once somebody has allowed it" "$(has 'This desktop needs your permission')" no; shot permitted
   press General; press "Like the system"; x key Escape; sleep .5
   is "Escape closes them" "$(has 'Time to get ready before recording starts.')$(key theme)" nosystem
+  read -r a b < <(spot "Move the bar")
+  x mousemove "$a" "$b" sleep .1 mousedown 1 sleep .1 mousemove "$a" $((b - 50)) sleep .1 mousemove "$a" 60 sleep .2 mouseup 1; sleep .5
+  press Settings; is "pulled to the top, the settings open below it, at their button" "$(beside)" "below 1"; shot below; x key Escape; sleep .6
   press Camera 2; is "camera on" "$(light)" "camera on"
   x key super+h; sleep 3.5; is "a minimised bar films nobody" "$(light)" "camera off"
   again; is "opening Swoomo again brings it back" "$(light)" "camera on"
@@ -347,6 +358,22 @@ portal press "Stop recording"; sleep 2.5; is "Stop recording saves it" "$(find "
 [ "$box" = gnome ] || is "and the bar stays away" "$(bar)" ""
 portal press "Open Swoomo"; sleep 1.5; is "Open Swoomo does" "$([ -n "$(bar)" ] && echo shown)" shown
 portal press Quit; sleep 1; is "Quit ends it" "$(kill -0 $app 2>/dev/null && echo runs)" ""
+fi
+
+# R9. The file of this screen in /tmp is missing. The bar once believed then that
+# this is Wayland, and stood at the top left.
+if [ "$part" = nofile ]; then
+usual="401 958 1118 122 "
+is "there is no file for this screen" "$([ -e "/tmp/.X11-unix/X${DISPLAY#:}" ] && echo there)" ""
+is "it is found nevertheless" "$(target/release/swoomo sources | grep -c '^screen .*(1920x1080')" 1
+echo '{"setup_seen":true,"countdown":0}' >"$settings"; start; shot bar
+is "the bar is at the bottom middle" "$(bar)" "$usual"
+press Settings; read -r a y w h < <(panel); shot above; is "the settings end above the bar" $((y + h)) 1002
+read -r b _ < <(spot Settings); is "with its middle at the button" "$((a + w / 2))" "$b"; x key Escape; sleep .5
+pull "Move the bar" 0 -900 30; read -r X Y W H < <(bar); is "the bar can go to the top" "$((Y < 60))" 1
+press Settings; read -r a y w h < <(panel); shot below; is "the settings are below the bar then" "$y" $((Y + 96)); read -r b _ < <(spot Settings); is "with its middle at the button there too" "$((a + w / 2))" "$b"; x key Escape; sleep .5
+x key ctrl+alt+r; sleep 3; is "the shortcut records" "$(recording)" 1; x key ctrl+alt+r; sleep 2.5
+is "as on every X11" "$(python3 -c "import glob, json; r = json.load(open(glob.glob('$videos/*.swoomo/recording.json')[0])); print(r['state'], r['backend'], r['cursor'])")" "finished x11 separate"
 fi
 
 if [ "$part" = small ]; then

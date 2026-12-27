@@ -200,7 +200,7 @@ pub fn expected() -> Way {
 }
 
 fn grab(me: Handle, toggle: Keys, pause: Keys, stop: Arc<AtomicBool>) -> anyhow::Result<JoinHandle<()>> {
-    let (conn, screen) = x11rb::connect(None)?;
+    let (conn, screen) = swoomo_capture::x11::connect(None)?;
     let setup = conn.setup();
     let root = setup.roots[screen].root;
     let (low, high) = (setup.min_keycode, setup.max_keycode);

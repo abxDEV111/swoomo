@@ -158,14 +158,27 @@ class Walk:
     def x(self, *words):
         return subprocess.run(["docker", "exec", os.environ["BOX"], "xdotool", *map(str, words)], capture_output=True, text=True).stdout
 
+    def seen(self):
+        return [self.lines(e) for e in (".screen", ".texts")]
+
+    def done(self, before, wait):
+        """Waits until it shows. A busy computer needs longer, and the next click would
+        come to a page that is not there yet. Some things show nothing."""
+        time.sleep(wait)
+        self.until(lambda: self.seen() != before, 1.0)
+
     def key(self, *keys):
+        before = self.seen()
         self.x("key", "--delay", 80, *keys)
-        time.sleep(0.2)
+        self.done(before, 0.2)
 
     def press(self, name, wait=0.3):
+        # What still moves would be missed.
+        self.rest()
         if spot := self.spot(name):
+            before = self.seen()
             self.x("mousemove", *self.window(), *spot, "sleep", 0.1, "click", 1)
-            time.sleep(wait)
+            self.done(before, wait)
 
     def window(self):
         return []

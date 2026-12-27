@@ -1,27 +1,21 @@
 {
- "version": "0.25.0",
+ "version": "0.25.1",
  "en": [
-  "On KDE, Sway and Hyprland, the bar stays at its place, above all other windows.",
-  "Swoomo records on Sway and Hyprland now. With their new versions, automatic zooms work there too."
+  "On X11, the bar no longer opens at the top left when another program has damaged a file in /tmp."
  ],
  "de": [
-  "Unter KDE, Sway und Hyprland bleibt die Leiste an ihrem Platz, über allen anderen Fenstern.",
-  "Swoomo nimmt jetzt auch unter Sway und Hyprland auf. In neuen Versionen gibt es dort auch automatische Zooms."
+  "Unter X11 öffnet sich die Leiste nicht mehr oben links, wenn ein anderes Programm eine Datei in /tmp beschädigt hat."
  ],
  "fr": [
-  "Sous KDE, Sway et Hyprland, la barre reste à sa place, au-dessus de toutes les autres fenêtres.",
-  "Swoomo enregistre maintenant sous Sway et Hyprland. Les zooms automatiques y marchent avec leurs versions récentes."
+  "Sous X11, la barre ne s’ouvre plus en haut à gauche quand un autre programme a abîmé un fichier dans /tmp."
  ],
  "it": [
-  "Su KDE, Sway e Hyprland la barra resta al suo posto, sopra tutte le altre finestre.",
-  "Ora Swoomo registra anche su Sway e Hyprland. Con le loro versioni nuove funzionano anche gli zoom automatici."
+  "Su X11 la barra non si apre più in alto a sinistra se un altro programma ha danneggiato un file in /tmp."
  ],
  "ru": [
-  "В KDE, Sway и Hyprland панель остаётся на своём месте, поверх всех окон.",
-  "Swoomo теперь записывает и в Sway, и в Hyprland. В их новых версиях там работают и автоматические зумы."
+  "В X11 панель больше не открывается слева вверху, если другая программа повредила файл в /tmp."
  ],
  "zh": [
-  "在 KDE、Sway 和 Hyprland 上，工具条会停留在原位，始终位于所有窗口之上。",
-  "Swoomo 现在可以在 Sway 和 Hyprland 上录制。在它们的新版本中，自动缩放同样可用。"
+  "在 X11 上，即使其他程序损坏了 /tmp 中的文件，工具条也不会再出现在屏幕左上角。"
  ]
 }

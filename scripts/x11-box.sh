@@ -40,7 +40,11 @@ fi
 n=77
 while exec 9>"/tmp/swoomo-box-$n.lock"; [ -e /tmp/.X11-unix/X$n ] || ! flock -n 9; do n=$((n + 1)); done
 sound=$(mktemp -d)
-box=$(docker run -d --rm --user "$(id -u):$(id -g)" -v /tmp/.X11-unix:/tmp/.X11-unix -v "$sound:/sound" -e HOME=/sound -e DISPLAY=:$n -e n=$n -e SCREEN="${SCREEN:-1920x1080}" $image \
+# The screen lies in a folder of its own, and only a link beside the real ones leads
+# there. KDE and others take the first number that seems free, which is 0: with the
+# real folder in there, they once replaced the file of the owner's own screen.
+mkdir -m 1777 "$sound/x11"; ln -sfn "$sound/x11/X$n" /tmp/.X11-unix/X$n
+box=$(docker run -d --rm --user "$(id -u):$(id -g)" -v "$sound/x11:/tmp/.X11-unix" -v "$sound:/sound" ${NO_FILE:+--network host} -e HOME=/sound -e DISPLAY=:$n -e n=$n -e SCREEN="${SCREEN:-1920x1080}" $image \
   sh -c "pulseaudio -n --log-level=0 --exit-idle-time=-1 --use-pid-file=no --disable-shm=yes \
            -L 'module-null-sink sink_name=silent' -L 'module-native-protocol-unix auth-anonymous=1 socket=/sound/pulse' &
          $screen; exec openbox")
@@ -56,6 +60,8 @@ dbus-daemon --config-file="$sound/bus.conf" --nofork --nopidfile & bus=$!
 trap 'docker kill "$box" >/dev/null; kill $bus; rm -rf "$sound"; rm -f /tmp/.X11-unix/X$n /tmp/swoomo-box-$n.lock' EXIT
 for _ in $(seq 50); do [ -S /tmp/.X11-unix/X$n ] && [ -S "$sound/pulse" ] && break; sleep 0.1; done
 sleep 1.5
+# With NO_FILE=1, programs find no file for this screen, as after a cleaning of /tmp.
+[ -z "${NO_FILE:-}" ] || rm /tmp/.X11-unix/X$n
 # BOX: `docker exec $BOX xdotool ...` clicks and types in there.
 env -u WAYLAND_DISPLAY DISPLAY=:$n XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$sound" PULSE_SERVER="unix:$sound/pulse" \
   DBUS_SESSION_BUS_ADDRESS="unix:path=$sound/bus" BOX="$box" "$@"

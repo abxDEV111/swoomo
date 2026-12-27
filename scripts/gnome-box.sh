@@ -24,10 +24,12 @@ D
 n=277
 while exec 9>"/tmp/swoomo-box-$n.lock"; [ -e /tmp/.X11-unix/X$n ] || ! flock -n 9; do n=$((n + 1)); done
 dir=$(mktemp -d)
+# A folder of its own for the screen: scripts/x11-box.sh says why.
+mkdir -m 1777 "$dir/x11"; ln -sfn "$dir/x11/X$n" /tmp/.X11-unix/X$n
 # Weston shows nothing. Its only window is a whole X11 screen. Programs in there
 # look up the user's name.
 box=$(docker run -d --rm --user "$(id -u):$(id -g)" --device $card --group-add "$(stat -c %g $card)" -v /etc/passwd:/etc/passwd:ro \
-  -v /tmp/.X11-unix:/tmp/.X11-unix -v "$dir:/box" -e HOME=/box -e DISPLAY=:$n $image \
+  -v "$dir/x11:/tmp/.X11-unix" -v "$dir:/box" ${NO_FILE:+--network host} -e HOME=/box -e DISPLAY=:$n $image \
   sh -c "mkdir -m 700 /tmp/run; export XDG_RUNTIME_DIR=/tmp/run
          pulseaudio -n --log-level=0 --exit-idle-time=-1 --use-pid-file=no --disable-shm=yes \
            -L 'module-null-sink sink_name=silent' -L 'module-native-protocol-unix auth-anonymous=1 socket=/box/pulse' &
@@ -49,6 +51,8 @@ for _ in $(seq 80); do [ -S /tmp/.X11-unix/X$n ] && [ -S "$dir/pulse" ] && break
 sleep 2.5
 # Swoomo would see by its name that this screen belongs to Wayland.
 DISPLAY=:$n xrandr --setmonitor '*CARD' auto XWAYLAND0 >/dev/null
+# NO_FILE=1: scripts/x11-box.sh says why.
+[ -z "${NO_FILE:-}" ] || rm /tmp/.X11-unix/X$n
 # BOX: `docker exec $BOX xdotool ...` clicks and types in there.
 env -u WAYLAND_DISPLAY DISPLAY=:$n XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$dir" PULSE_SERVER="unix:$dir/pulse" \
   DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/bus" BOX="$box" "$@"

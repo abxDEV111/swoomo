@@ -45,7 +45,10 @@ if [ ! -d "$driver" ]; then
 fi
 n=377
 while exec 9>"/tmp/swoomo-box-$n.lock"; [ -e /tmp/.X11-unix/X$n ] || ! flock -n 9; do n=$((n + 1)); done
-dir=$(mktemp -d); mkdir -p "$dir"/{home,logs} "$dir/home/.config"/{sway,hypr,xdg-desktop-portal-wlr,pipewire/pipewire.conf.d}
+dir=$(mktemp -d)
+# A folder of its own for the screen: scripts/x11-box.sh says why.
+mkdir -m 1777 "$dir/x11"; ln -sfn "$dir/x11/X$n" /tmp/.X11-unix/X$n
+mkdir -p "$dir"/{home,logs} "$dir/home/.config"/{sway,hypr,xdg-desktop-portal-wlr,pipewire/pipewire.conf.d}
 conf=$dir/home/.config
 cat >"$conf/pipewire/pipewire.conf.d/silent.conf" <<'X'
 context.objects = [ { factory = adapter args = { factory.name = support.null-audio-sink node.name = silent media.class = Audio/Sink audio.position = [ FL FR ] } } ]
@@ -111,7 +114,7 @@ sleep 1; env | grep -vE '^(DISPLAY|PWD|OLDPWD|SHLVL|_)=' >$dir/env; echo "\$WAYL
 wait
 X
 box=$(docker run -d --rm --network none --user "$(id -u):$(id -g)" --device $card --group-add "$(stat -c %g $card)" -v /etc/passwd:/etc/passwd:ro \
-  -v /tmp/.X11-unix:/tmp/.X11-unix -v "$dir:$dir" -v "$repo:$repo:ro" -v "$repo/target:$repo/target" --ipc=host \
+  -v "$dir/x11:/tmp/.X11-unix" -v "$dir:$dir" -v "$repo:$repo:ro" -v "$repo/target:$repo/target" --ipc=host \
   -v "$driver:/driver:ro" -e LD_LIBRARY_PATH=/driver -e LIBGL_DRIVERS_PATH=/driver/dri -e GBM_BACKENDS_PATH=/driver -e DISPLAY=:$n -e DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/bus" $image bash -c "dbus-daemon --session --nofork --address=unix:path=$dir/bus & exec bash $dir/start >$dir/logs/start 2>&1")
 trap '[ -z "${LOG-}" ] || { mkdir -p "$LOG"; cp -r "$dir/logs/." "$LOG"; }; docker kill "$box" >/dev/null 2>&1 || true; rm -rf "$dir"; rm -f /tmp/.X11-unix/X$n /tmp/swoomo-box-$n.lock' EXIT
 for _ in $(seq 150); do [ -s "$dir/ready" ] && break; sleep 0.1; done

@@ -10,6 +10,12 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.25.1 (27 December 2026)
+
+### Fixed
+
+- On X11, the bar could open at the top left of the screen instead of the bottom middle, and the settings with it, after another program had removed or replaced a file of the screen in `/tmp`. Recording and the shortcuts did not work then either. Swoomo now finds the screen without that file.
+
 ## 0.25.0 (27 December 2026)
 
 ### New

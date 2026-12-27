@@ -109,7 +109,7 @@ fn choose(start: Option<&Path>, title: &str, accept: &str, files: Option<(&str, 
 /// one, and the desktop puts its own window in front of it.
 fn active_window() -> Option<u32> {
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
-    let (c, screen) = x11rb::connect(None).ok()?;
+    let (c, screen) = swoomo_capture::x11::connect(None).ok()?;
     let root = x11rb::connection::Connection::setup(&c).roots.get(screen)?.root;
     let name = c.intern_atom(true, b"_NET_ACTIVE_WINDOW").ok()?.reply().ok()?.atom;
     let found = c.get_property(false, root, name, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;

@@ -212,6 +212,7 @@ Swoomo never assumes what a desktop can do. It asks while it runs, and says in p
 | The bar (R9) | A window cannot keep itself out of a recording | The bar hides when it would be in the video. The shortcut, the tray and the notification still stop the recording |
 | Place of the bar (R9) | On Wayland, no app can place its window | The window covers the screen, see-through, and takes clicks only on the bar. On KDE, Sway and Hyprland it is a layer above all others (see below) |
 | Shortcuts (R13) | They belong to the desktop | Grabs keys on X11, uses the GlobalShortcuts portal, or adds them to GNOME's settings after a click. `swoomo record toggle` works everywhere |
+| Reaching X11 | The file of the screen in `/tmp/.X11-unix` can be missing or damaged | Tries the address without a file too. Otherwise, it would take X11 for Wayland |
 | Tray (R16) | GNOME shows no tray icons without an extension | The tray is never the only way to stop |
 | Computer sound (R7) | Some sound servers record silence while the speakers are muted | A warning in the bar |
 | Pictures a second | GNOME 42 on Wayland gives about 38 instead of 60 | Says so. Zooms and the pointer still move at 60. X11 gives 60 |

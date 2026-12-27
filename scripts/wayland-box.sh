@@ -25,8 +25,10 @@ D
 n=177
 while exec 9>"/tmp/swoomo-box-$n.lock"; [ -e /tmp/.X11-unix/X$n ] || ! flock -n 9; do n=$((n + 1)); done
 dir=$(mktemp -d)
+# A folder of its own for the screen: scripts/x11-box.sh says why.
+mkdir -m 1777 "$dir/x11"; ln -sfn "$dir/x11/X$n" /tmp/.X11-unix/X$n
 # Programs in there look up the user's name.
-box=$(docker run -d --rm --user "$(id -u):$(id -g)" -v /etc/passwd:/etc/passwd:ro -v /tmp/.X11-unix:/tmp/.X11-unix -v "$dir:/box" \
+box=$(docker run -d --rm --user "$(id -u):$(id -g)" -v /etc/passwd:/etc/passwd:ro -v "$dir/x11:/tmp/.X11-unix" -v "$dir:/box" \
   -e HOME=/box -e XDG_RUNTIME_DIR=/box -e DISPLAY=:$n -e MUTTER_DEBUG_DUMMY_MODE_SPECS=1920x1080 -e LIBGL_ALWAYS_SOFTWARE=1 $image \
   sh -c "pulseaudio -n --log-level=0 --exit-idle-time=-1 --use-pid-file=no --disable-shm=yes \
            -L 'module-null-sink sink_name=silent' -L 'module-native-protocol-unix auth-anonymous=1 socket=/box/pulse' &

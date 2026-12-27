@@ -1,11 +1,11 @@
 # Swoomo
 
-Linux screen recorder with smooth automatic zooms. Rust with a native `egui` interface (no Tauri or web view). How it works, and what the feature IDs mean, is in `docs/how-it-works.md`; measured results and decisions are in `docs/decisions.md`. The tasks are in `plan.md`, which is only on the owner's computer and never in git.
+Linux screen recorder with smooth automatic zooms. Rust with a native `egui` interface (no Tauri or web view). How it works, and what the feature IDs mean, is in `docs/how-it-works.md`; measured results and decisions are in `docs/decisions.md`. The tasks are in `../plan.md`, which is only on the owner's computer and never in git.
 
 ## Rules
 
 - Work one phase at a time. Do not start the next phase until every check passes and the owner has replied.
-- Phase 5 ended on 27 December 2026. Phase 6 begins when the owner has said yes to its plan. The steps are in `plan.md`. Stop after each step. When something in `plan.md` is done and checked, change its `[ ]` to `[x]`, and never before. Keep the file short: explanations go into `docs/how-it-works.md`, measurements into `docs/decisions.md`. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
+- We are in Phase 6: sharing on swoomo.studio. Its website and server are the private repository `../swoomo-web`, and nothing of it belongs in here. The steps are in `../plan.md`. Stop after each step. When something in there is done and checked, change its `[ ]` to `[x]`, and never before. Keep the file short: explanations go into `docs/how-it-works.md`, measurements into `docs/decisions.md`. The app is in `crates/` and `apps/`. Programs in `spikes/` are test tools, not the app.
 - The approved look of the editor is in `docs/design/`: pictures, colours, sizes and the logo. It is only on the owner's computer, and never in git.
 - Colours only from `theme.rs`, texts only from `words/`. Every control needs a name (`named`), for screen readers and for the tests.
 - A new text needs all six languages (U5), in the same commit. Without one of them, nothing builds. The rules of each language are at the top of its file in `words/`. What the crates report in English is translated in `words/reasons.rs`, and a test finds what is missing. After a change to Chinese texts, run `scripts/chinese-font.py`.
@@ -21,7 +21,7 @@ Linux screen recorder with smooth automatic zooms. Rust with a native `egui` int
 - Never open the real camera without the owner's yes. Tests use a made-up one: `SWOOMO_FAKE_CAMERA=1`, which the box scripts set, or `unplug:60` to pull its plug after 60 pictures.
 - Must run on old distributions: build for glibc 2.17, and load libpipewire, libinput and similar at runtime.
 - All timestamps are `CLOCK_MONOTONIC` nanoseconds.
-- Use feature IDs (R3, Z1) in commit messages and tests. The finished ones are listed in `docs/how-it-works.md`, new ones in `plan.md`. A finished feature moves into that list, in the same commit.
+- Use feature IDs (R3, Z1) in commit messages and tests. The finished ones are listed in `docs/how-it-works.md`, new ones in `../plan.md`. A finished feature moves into that list, in the same commit.
 
 ## Versions
 
@@ -63,7 +63,8 @@ scripts/old-systems.sh     # installs and tests both in old distributions (docke
 
 - `scripts/test-update.sh` installs the AppImage as a new user would, updates it to a made-up version, goes back and removes it, here and in old distributions, and with the windows on both X11 desktops. Run `scripts/package.sh` before it, and both after every change to `crates/cli/src/update.rs`, `install.rs`, `packaging/install.sh`, `packaging/AppRun` or `apps/desktop/src/update.rs`. `scripts/test-update.sh gnome` runs one part. Pictures are in `target/update/`.
 - `scripts/test-install.sh` tries `packaging/install.sh` in awkward situations (`homes`, `odd`) and on all old and new distributions, in about a minute. Run it after every change to that file. `INSTALLER=FILE` in front tries another one. Logs are in `target/install/`.
-- `scripts/x11-box.sh <command>` runs a program on an invisible 1080p X11 screen, so nothing shows on the desktop. It has its own silent sound server. `SCREENS=2` gives two screens.
+- `scripts/x11-box.sh <command>` runs a program on an invisible 1080p X11 screen, so nothing shows on the desktop. It has its own silent sound server. `SCREENS=2` gives two screens. `NO_FILE=1`, also for `gnome-box.sh`, takes away the file of the screen in `/tmp/.X11-unix`.
+- Never give a container the real `/tmp/.X11-unix`: a desktop in there once replaced the owner's screen file. Our code reaches X11 only through `connect` in `crates/capture/src/x11.rs`, never `x11rb::connect`.
 - `scripts/wayland-box.sh <command>` does the same on Wayland with GNOME's window manager. It cannot record: use `swoomo-app --fake`.
 - `scripts/gnome-box.sh <command>` is the closest to a real GNOME desktop on X11: its window manager, drawn by the real graphics card.
 - `scripts/test-bar.sh` uses the recording bar like a person does, on both X11 desktops and on Wayland, all at once. Run it after every change to the bar. `scripts/test-bar.sh x11-settings` runs one part. With `SWOOMO_STATS=1`, the bar prints when the camera goes on and off.

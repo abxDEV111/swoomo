@@ -95,8 +95,30 @@ impl X11 {
     }
 }
 
+/// The X server that `DISPLAY` or this name says. Programs reach it through a file in
+/// `/tmp`, and on Linux also without one. `x11rb` knows only the file, which can be
+/// missing: something has cleaned up, or put another one in its place. The window
+/// library and nearly all other programs do not notice that.
+pub fn connect(display: Option<&str>) -> anyhow::Result<(RustConnection, usize)> {
+    x11rb::connect(display).or_else(|e| without_file(display).ok_or(e)).context("cannot reach an X server")
+}
+
+fn without_file(display: Option<&str>) -> Option<(RustConnection, usize)> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixStream};
+    use x11rb::reexports::x11rb_protocol::{parse_display::{ConnectAddress, parse_display}, xauth::get_auth};
+    use x11rb::rust_connection::DefaultStream;
+    let d = parse_display(display).ok()?;
+    let name = d.connect_instruction().find_map(|a| if let ConnectAddress::Socket(p) = a { Some(p) } else { None })?;
+    let stream = UnixStream::connect_addr(&SocketAddr::from_abstract_name(name).ok()?).ok()?;
+    let (stream, (family, address)) = DefaultStream::from_unix_stream(stream).ok()?;
+    let (kind, key) = get_auth(family, &address, d.display).ok().flatten().unwrap_or_default();
+    let screen = usize::from(d.screen);
+    Some((RustConnection::connect_to_stream_with_auth_info(stream, screen, kind, key).ok()?, screen))
+}
+
 fn open() -> anyhow::Result<(RustConnection, Window)> {
-    let (conn, screen) = x11rb::connect(None).context("cannot reach an X server")?;
+    let (conn, screen) = connect(None)?;
     let root = conn.setup().roots[screen].root;
     let depth = conn.setup().roots[screen].root_depth;
     ensure!(depth == 24, "unsupported screen depth: {depth} bits, 24 needed");
@@ -231,7 +253,7 @@ pub fn windows() -> anyhow::Result<Vec<WindowInfo>> {
 /// Whether something draws see-through windows. Without it, they are black.
 pub fn has_compositor() -> bool {
     let ask = || -> anyhow::Result<bool> {
-        let (conn, screen) = x11rb::connect(None)?;
+        let (conn, screen) = connect(None)?;
         Ok(conn.get_selection_owner(atom(&conn, &format!("_NET_WM_CM_S{screen}"))?)?.reply()?.owner != 0)
     };
     ask().unwrap_or(false)
@@ -246,7 +268,7 @@ pub struct Outline {
 
 impl Outline {
     pub fn new(window: Window) -> anyhow::Result<Self> {
-        let (conn, screen) = x11rb::connect(None)?;
+        let (conn, screen) = connect(None)?;
         Ok(Self { root: conn.setup().roots[screen].root, conn: Arc::new(conn), window })
     }
 

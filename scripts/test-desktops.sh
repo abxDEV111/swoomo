@@ -34,6 +34,11 @@ place() { python3 scripts/places.py "$home/places.bar" "$@"; }
 spot() { place spot "$1" | cut -d' ' -f1,2; }
 press() { x mousemove $(spot "$1") sleep .15 click 1; sleep "${2:-.7}"; }
 has() { if grep -qF -- "	$1" "$home/places.bar"; then echo yes; else echo no; fi; }
+# U3. Where the open settings are: above or below the bar, and at their button.
+beside() {
+  read -r b _ < <(spot Settings); read -r _ r _ h < <(place area Record); read -r l t _ _ < <(place area Theme); read -r a u w v < <(place area "Automatic zooms in new recordings")
+  echo "$([ $((u + v)) -ge "$r" ] || echo above)$([ "$t" -le $((r + h)) ] || echo below) $((l <= b && b <= a + w))"
+}
 key() { python3 -c "import json; print(json.load(open('$settings')).get('$1'))"; }
 # Something from the newest recording.
 last() { python3 - "$(ls -td "$videos"/*.swoomo | head -1)" "$1" <<'P'
@@ -63,12 +68,16 @@ is "not even a newer window over the whole screen covers it" "$(($(bright $groun
 "$IN" pkill -f -- "-T newer" || true; sleep .5
 x mousemove 700 400 sleep .1 click 1 sleep .3 type "hello"; x key Return; sleep .4
 is "beside the bar, clicks and keys reach the window below" "$(cat "$home/typed" 2>/dev/null)" hello
-press Settings; is "the settings open" "$(has Theme)" yes; press Dark; is "and work" "$(key theme)" dark; shot settings
+press Settings; is "the settings open" "$(has Theme)" yes; is "above the bar, at their button" "$(beside)" "above 1"; press Dark; is "and work" "$(key theme)" dark; shot settings
 press "Like the system"; x key Escape; sleep .6; is "Escape closes them" "$(has Theme)" no
 press Camera 1.5; is "the camera shows itself" "$(grep '^camera' "$LOGS/app" | tail -1)" "camera on"; shot camera; press Camera
 read -r a b < <(spot "Move the bar")
 x mousemove "$a" "$b" sleep .1 mousedown 1 sleep .1 mousemove $((a - 80)) $((b - 200)) sleep .1 mousemove $((a - 150)) $((b - 400)) sleep .2 mouseup 1; sleep .5; shot pulled
 read -r c d < <(spot "Move the bar"); is "the bar goes where it is pulled" "$((c - a)) $((d - b))" "-150 -400"
+read -r a b < <(spot "Move the bar")
+x mousemove "$a" "$b" sleep .1 mousedown 1 sleep .1 mousemove "$a" $((b - 50)) sleep .1 mousemove "$a" 60 sleep .2 mouseup 1; sleep .5
+press Settings; is "pulled to the top, the settings open below it, at their button" "$(beside)" "below 1"; shot below; x key Escape; sleep .6
+x mousemove "$a" 60 sleep .1 mousedown 1 sleep .1 mousemove "$a" 200 sleep .1 mousemove "$a" "$b" sleep .2 mouseup 1; sleep .5
 
 # R3. On a still picture, which is the whole screen, without KDE's own question.
 press Area 0; allow; sleep 2.5; shot area

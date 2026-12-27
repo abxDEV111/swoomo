@@ -1050,6 +1050,22 @@ Checks of 0.24.0 (27 December 2026):
 - **The test by other people** (two desktops and two graphics cards that we do not have) moved from Phase 5 to Phase 7. The owner decided that on 27 December 2026.
 - Not tried: a real login into one of the three, several screens on KDE and Hyprland, and scaled screens there.
 
+## 0.25.1: the bar at the top left
+
+The owner saw it on 27 December 2026: on X11, the bar and the settings opened at the top left. 0.23.1 did the same, so the reason was not in the new version.
+
+- **Our own test tool had damaged the desktop.** `scripts/desktops-box.sh` gave its container the real folder `/tmp/.X11-unix`. KDE in there took the first screen number that seemed free, 0, and replaced the file `X0` of the owner's screen. The next login makes that file anew.
+- **Why only Swoomo noticed it.** On Linux, an X server can be reached through that file and also through an "abstract" address without a file. Most programs try the second one first, and `x11rb` knows only the file. So Swoomo believed that this was Wayland, where the desktop places windows. Recording and the shortcuts were gone too.
+- **The repair:** `connect` in `crates/capture/src/x11.rs` tries both ways, and everything of ours goes through it. The clipboard library has an `x11rb` of its own: on such a damaged desktop, copying a text may still fail.
+- **The boxes keep away from the real folder now.** Each has one of its own, and only a link with the number of its screen leads there.
+- **It cannot come back unseen.** The parts `x11-nofile` and `gnome-nofile` of `scripts/test-bar.sh` take the file away. All desktops also check that the settings open above a low bar, below a high one, and at their button.
+
+Checks of 0.25.1 (27 December 2026):
+
+- `scripts/check.sh x11`: 409 tests, lints, licences and X11. `scripts/test-bar.sh`: 308 checks, 20 of them without the file of the screen. `scripts/test-desktops.sh`: 19 on KDE, 25 on Sway, 22 on Hyprland. `scripts/test-editor.sh`: 1286 in 46 parts. `scripts/test-projects.sh`: 148. `scripts/test-update.sh`: 150. `scripts/test-release.sh`: 15. `scripts/test-install.sh`: all ten parts. `scripts/old-systems.sh`: all four old and all four new systems.
+- Without the file of the screen, the public 0.25.0 says that this is Wayland, and 0.25.1 finds the screen. On the owner's damaged desktop, `swoomo sources` says the same.
+- `scripts/test-languages.py` failed first, in two of its 12 parts. With all parts at once, it clicked before a page was in its place. On one processor core, the old test missed a click in two parts of five. Now it waits until everything stands still before a click, and until something shows after it: twice clean on one core, and clean with all 12 parts at once. The other failure, a message that stayed open, never came again, so its reason is only likely: the settings have a "Close" of their own.
+
 ## Phase 0 checks
 
 Machine: Ubuntu 22.04.5, GNOME 42.9, AMD Vega (Picasso/Raven 2), 1920×1080.
