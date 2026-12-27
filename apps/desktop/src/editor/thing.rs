@@ -83,7 +83,7 @@ pub fn show(ui: &mut Ui, panel: &mut Panel, chosen: &Chosen, edit: &mut Edit, cu
                 if let Some(r) = zooms.place(i) {
                     ui.label(dim((w().zoom_time)(&clock(r.start), &length(r.end - r.start))));
                 }
-                zoom::settings(ui, &mut new, zooms.closer, !panel.import);
+                zoom::settings(ui, &mut new, zooms.closer, panel.knows_pointer);
             });
             ask.or((new != zooms.all[i]).then_some(Ask::Zoom(i, new)))
         }

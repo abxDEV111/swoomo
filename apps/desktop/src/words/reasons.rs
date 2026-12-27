@@ -132,6 +132,9 @@ const ENGLISH_ONLY: &[&str] = &[
     "{} has no pictures",
     // U10. Only for a report.
     "the recorder is gone",
+    // C1. The pointer is then a part of the picture.
+    "it is not known which screen is recorded",
+    "there is no mouse",
     // A picture of a project that cannot be read is made again.
     "not a cover",
     // U9. Only for `swoomo update` and `swoomo install` in a terminal.

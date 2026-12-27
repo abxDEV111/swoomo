@@ -12,6 +12,7 @@ PICTURES=1 test-languages.py  also keeps a picture of everything, for looking at
 Results are in target/languages/. How the app finds such texts stands at the top of
 apps/desktop/src/places.rs.
 """
+import fcntl
 import json
 import os
 import re
@@ -808,8 +809,11 @@ class News(Bar):
         """What the last look has found out."""
         file = self.home / ".config/swoomo/versions.json"
         new = file.with_suffix(".new")
-        new.write_text(json.dumps((json.loads(file.read_text()) if file.exists() else {}) | values))
-        new.rename(file)
+        # As Swoomo does it, which may write at the same moment.
+        with open(file.with_suffix(".turn"), "w") as turn:
+            fcntl.flock(turn, fcntl.LOCK_EX)
+            new.write_text(json.dumps((json.loads(file.read_text()) if file.exists() else {}) | values))
+            new.rename(file)
         time.sleep(0.3)
 
     def walk(self):
@@ -859,6 +863,8 @@ class News(Bar):
         self.show("about-failed")
         self.key("Escape")
         self.press("Close")
+        # That is written down as "Later", at some moment.
+        self.until(lambda: json.loads((self.home / ".config/swoomo/versions.json").read_text()).get("later"))
         self.know(ready={"version": "0.99.0", "file": str(file)}, later=0)
         self.show("ready", LATER)
         self.press("Settings")

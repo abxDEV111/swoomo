@@ -54,11 +54,12 @@ impl Group {
         }
     }
 
-    /// Whether the recording has something for it. Nobody knows where the pointer
-    /// was in a video of another program, and what was pressed.
-    fn is_there(self, lanes: &[Lane], import: bool) -> bool {
+    /// Whether the recording has something for it. Nobody knows what was pressed in
+    /// a video of another program, and where the pointer was.
+    fn is_there(self, lanes: &[Lane], import: bool, knows_pointer: bool) -> bool {
         match self {
-            Self::Cursor | Self::Clicks | Self::Keys => !import,
+            Self::Cursor | Self::Clicks => knows_pointer,
+            Self::Keys => !import,
             Self::Camera => lanes.contains(&Lane::Camera),
             // A3. There can always be music.
             _ => true,
@@ -92,12 +93,12 @@ fn button(ui: &mut Ui, i: Icon, name: &str, say: &str, lit: bool) -> bool {
 /// `lanes` are the rows of the timeline, and `lit` is the group that is open.
 /// `import` is whether another program made the video. In a low window the icons
 /// scroll.
-pub fn show(ui: &mut Ui, lanes: &[Lane], import: bool, lit: Option<Group>) -> Option<Go> {
+pub fn show(ui: &mut Ui, lanes: &[Lane], import: bool, knows_pointer: bool, lit: Option<Group>) -> Option<Go> {
     let mut go = None;
     let place = ui.max_rect();
     ui.painter().vline(place.left() + 0.5, place.y_range(), Stroke::new(1.0, colors().line));
     let groups = [Group::Background, Group::Cursor, Group::Clicks, Group::Keys, Group::Zoom, Group::Camera, Group::Sound, Group::Looks];
-    let groups: Vec<Group> = groups.into_iter().filter(|g| g.is_there(lanes, import)).collect();
+    let groups: Vec<Group> = groups.into_iter().filter(|g| g.is_there(lanes, import, knows_pointer)).collect();
     let all = 2.0 * EDGE + (groups.len() + 2) as f32 * (BUTTON + GAP) - GAP;
     let free = ui.available_height() - all;
     ui.spacing_mut().item_spacing = vec2(0.0, GAP);

@@ -1,4 +1,6 @@
 [workspace]
+# A changed copy of somebody else's work. It keeps its own rules.
+exclude = ["vendor"]
 resolver = "3"
 members = ["apps/desktop", "crates/project", "crates/audio", "crates/media", "crates/capture", "crates/camera", "crates/recorder", "crates/export", "crates/render", "crates/motion", "crates/cursors", "crates/notes", "crates/control", "crates/cli", "crates/input-helper", "crates/keys", "spikes/common", "spikes/test-target", "spikes/x11-capture", "spikes/virtual-input", "spikes/portal-capture", "spikes/input-reader", "spikes/native-ui", "spikes/recording-check", "spikes/sync-check", "spikes/test-portal"]
 
@@ -6,7 +8,7 @@ members = ["apps/desktop", "crates/project", "crates/audio", "crates/media", "cr
 # U7. The version of the whole app. scripts/version.py changes it, together with
 # CHANGELOG.md. Only the four programs take it: with it in every crate, each new
 # version would build everything again.
-version = "0.24.0"
+version = "0.25.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -15,6 +17,11 @@ publish = false
 anyhow = "1"
 rustix = { version = "1", features = ["time", "fs", "mm", "pipe"] }
 spike-common = { path = "spikes/common" }
+
+# R9. winit cannot make windows that stay above others on KDE, Sway and Hyprland.
+# What we added is in vendor/winit/CHANGES.md.
+[patch.crates-io]
+winit = { path = "vendor/winit" }
 
 # Enough to name the line of a crash. Full debugging data made the test builds
 # take 24 GB.

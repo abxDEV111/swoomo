@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 use swoomo_control::{lasting_command, program};
@@ -154,8 +155,7 @@ fn path_of(uri: &str) -> Option<PathBuf> {
 
 /// A notification with buttons: another way to stop while the window is away.
 pub struct Notifier {
-    bus: Connection,
-    id: Shared<u32>,
+    says: Sender<Say>,
     done: Shared<Option<Done>>,
     shown: Option<&'static str>,
 }
@@ -185,7 +185,9 @@ impl Notifier {
                 }
             })
             .ok()?;
-        Some(Self { bus, id, done, shown: None })
+        let (says, heard) = channel();
+        std::thread::Builder::new().name("notify".into()).spawn(move || notify(&bus, &id, &heard)).ok()?;
+        Some(Self { says, done, shown: None })
     }
 
     pub fn update(&mut self, v: &View) {
@@ -216,29 +218,61 @@ impl Notifier {
         }
     }
 
-    fn show(&self, title: &str, body: &str, actions: &[&str], urgency: u8) {
-        let hints = HashMap::from([("urgency", Variant::U8(urgency)), ("resident", Variant::Bool(urgency == 0)), ("desktop-entry", Variant::from("swoomo"))]);
-        let old = *lock(&self.id);
+    fn show(&self, title: &'static str, body: &str, actions: &[&'static str], urgency: u8) {
         // Some desktops read the text as markup.
         let body = body.replace('&', "&amp;").replace('<', "&lt;");
-        let args = ("Swoomo", old, "media-record", title, body, actions, hints, if urgency == 0 { 0i32 } else { -1 });
-        let reply = call(&self.bus, NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify", &args);
-        if let Some(n) = reply.and_then(|r| r.body().deserialize::<u32>().ok()) {
-            *lock(&self.id) = n;
-        }
+        let _ = self.says.send(Say::Show { title, body, actions: actions.to_vec(), urgency });
     }
 
     fn close(&self) {
-        let id = std::mem::take(&mut *lock(&self.id));
-        if id != 0 {
-            call(&self.bus, NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "CloseNotification", &(id,));
-        }
+        let _ = self.says.send(Say::Close);
     }
 }
 
 impl Drop for Notifier {
     fn drop(&mut self) {
-        self.close();
+        let (tx, closed) = channel();
+        if self.says.send(Say::Last(tx)).is_ok() {
+            let _ = closed.recv_timeout(Duration::from_secs(1));
+        }
+    }
+}
+
+enum Say {
+    Show { title: &'static str, body: String, actions: Vec<&'static str>, urgency: u8 },
+    Close,
+    /// Closes it, and says so.
+    Last(Sender<()>),
+}
+
+/// Nothing may wait for this. With KDE installed beside another desktop, the first
+/// message starts a program that waits for a KDE that never comes.
+fn notify(bus: &Connection, id: &Mutex<u32>, says: &Receiver<Say>) {
+    let close = || {
+        let id = std::mem::take(&mut *lock(id));
+        if id != 0 {
+            call(bus, NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "CloseNotification", &(id,));
+        }
+    };
+    while let Ok(say) = says.recv() {
+        // Only the last one counts, if there are more by now.
+        match says.try_iter().last().unwrap_or(say) {
+            Say::Show { title, body, actions, urgency } => {
+                let hints = HashMap::from([("urgency", Variant::U8(urgency)), ("resident", Variant::Bool(urgency == 0)), ("desktop-entry", Variant::from("swoomo"))]);
+                let old = *lock(id);
+                let args = ("Swoomo", old, "media-record", title, body, actions, hints, if urgency == 0 { 0i32 } else { -1 });
+                let reply = call(bus, NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify", &args);
+                if let Some(n) = reply.and_then(|r| r.body().deserialize::<u32>().ok()) {
+                    *lock(id) = n;
+                }
+            }
+            Say::Close => close(),
+            Say::Last(closed) => {
+                close();
+                let _ = closed.send(());
+                return;
+            }
+        }
     }
 }
 

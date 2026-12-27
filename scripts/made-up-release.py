@@ -11,7 +11,8 @@ that is made for this run. Prints two lines for the shell, and serves until it e
 
 Instead of `good`, these are the ones that must be refused, or come from elsewhere:
 now (the first version, for install.sh), changed, forged, foreign, old, half, moved.
-And slow is a good one that takes about eight seconds.
+And slow is a good one that takes about eight seconds, and dead one that does not
+start.
 """
 import http.server
 import os
@@ -75,7 +76,7 @@ def main():
         subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", k], stderr=subprocess.DEVNULL, check=True)
     data = new.read_bytes()
     middle = len(data) // 2
-    files = {"now": app.read_bytes(), "good": data, "moved": data, "slow": data, "half": data, "changed": data[:middle] + bytes([data[middle] ^ 1]) + data[middle + 1:]}
+    files = {"now": app.read_bytes(), "good": data, "moved": data, "slow": data, "half": data, "changed": data[:middle] + bytes([data[middle] ^ 1]) + data[middle + 1:], "dead": b"#!/bin/sh\necho a library is missing >&2\nexit 1\n"}
 
     class Answer(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -113,7 +114,7 @@ def main():
         (folder / "file").write_bytes(data if kind in ("half", "changed") else files.get(kind, data))
         return latest.signed(latest.latest(folder / "file", version, f"{base}/{kind}/Swoomo-x86_64.AppImage", page, NEWS), key)
 
-    texts = {"now": text("now", old), "good": text("good"), "slow": text("slow"), "changed": text("changed"), "half": text("half"), "moved": text("moved", base=elsewhere), "old": text("old", "0.1.0"), "foreign": text("foreign", key=keys[1])}
+    texts = {"now": text("now", old), "good": text("good"), "slow": text("slow"), "changed": text("changed"), "half": text("half"), "moved": text("moved", base=elsewhere), "old": text("old", "0.1.0"), "foreign": text("foreign", key=keys[1]), "dead": text("dead")}
     texts["forged"] = texts["good"].replace(NEW, "0.99.1")
     (folder / "file").unlink()
     threading.Thread(target=second.serve_forever, daemon=True).start()

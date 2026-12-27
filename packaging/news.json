@@ -1,27 +1,27 @@
 {
- "version": "0.24.0",
+ "version": "0.25.0",
  "en": [
-  "If something does not work, “Report a problem” writes down what helps us. You read it first, and send it yourself.",
-  "You can tell us better words for a translation, right from the settings."
+  "On KDE, Sway and Hyprland, the bar stays at its place, above all other windows.",
+  "Swoomo records on Sway and Hyprland now. With their new versions, automatic zooms work there too."
  ],
  "de": [
-  "Wenn etwas nicht geht, schreibt „Problem melden“ auf, was uns hilft. Sie lesen es zuerst und senden es selbst.",
-  "Bessere Wörter für eine Übersetzung können Sie uns direkt aus den Einstellungen vorschlagen."
+  "Unter KDE, Sway und Hyprland bleibt die Leiste an ihrem Platz, über allen anderen Fenstern.",
+  "Swoomo nimmt jetzt auch unter Sway und Hyprland auf. In neuen Versionen gibt es dort auch automatische Zooms."
  ],
  "fr": [
-  "Si quelque chose ne marche pas, « Signaler un problème » note ce qui nous aide. Vous le lisez, puis l’envoyez.",
-  "Vous pouvez proposer de meilleurs mots pour une traduction, directement depuis les paramètres."
+  "Sous KDE, Sway et Hyprland, la barre reste à sa place, au-dessus de toutes les autres fenêtres.",
+  "Swoomo enregistre maintenant sous Sway et Hyprland. Les zooms automatiques y marchent avec leurs versions récentes."
  ],
  "it": [
-  "Se qualcosa non va, «Segnala un problema» scrive ciò che ci aiuta. Prima lo leggi, poi lo invii tu.",
-  "Puoi suggerirci parole migliori per una traduzione, direttamente dalle impostazioni."
+  "Su KDE, Sway e Hyprland la barra resta al suo posto, sopra tutte le altre finestre.",
+  "Ora Swoomo registra anche su Sway e Hyprland. Con le loro versioni nuove funzionano anche gli zoom automatici."
  ],
  "ru": [
-  "Если что-то не работает, «Сообщить о проблеме» запишет, что нам поможет. Вы всё прочитаете и отправите сами.",
-  "Прямо из настроек можно предложить более удачные слова для перевода."
+  "В KDE, Sway и Hyprland панель остаётся на своём месте, поверх всех окон.",
+  "Swoomo теперь записывает и в Sway, и в Hyprland. В их новых версиях там работают и автоматические зумы."
  ],
  "zh": [
-  "如果有什么不正常，“报告问题”会写下对我们有帮助的信息。您先阅读，再由您自己发送。",
-  "您可以直接从设置中向我们推荐更好的译文。"
+  "在 KDE、Sway 和 Hyprland 上，工具条会停留在原位，始终位于所有窗口之上。",
+  "Swoomo 现在可以在 Sway 和 Hyprland 上录制。在它们的新版本中，自动缩放同样可用。"
  ]
 }

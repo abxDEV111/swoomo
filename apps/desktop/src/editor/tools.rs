@@ -197,8 +197,8 @@ impl Editor {
             return;
         }
         if !self.has_automatic() {
-            // R17. A video of another program never had any, and gets none.
-            let had = self.edit.zooms.is_some() && !self.import;
+            // R17, C1. Without a pointer there never were any, and none can come.
+            let had = self.edit.zooms.is_some() && self.knows_pointer;
             self.message = Some(Message::note(if had { w().no_automatic_any_more } else { w().no_automatic }));
             return;
         }
@@ -229,8 +229,8 @@ impl Editor {
             return;
         };
         let (mut all, i) = zooms.with_new(&place, &o.cuts);
-        // R17. There is no pointer that it could follow.
-        all[i].stay = o.movie.is_import();
+        // R17, C1. There is no pointer that it could follow.
+        all[i].stay = !o.movie.knows_pointer();
         let there = zoom::arrives(&place, &o.cuts);
         let waits = !o.transport.playing() && o.transport.now() < there;
         self.set_zooms(all, Some(i));

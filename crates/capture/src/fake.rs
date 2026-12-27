@@ -17,11 +17,13 @@ pub struct Fake {
     pub noise: bool,
     /// C10. Presses Ctrl+S and others in turn, one in a second.
     pub keys: bool,
+    /// C1. False imitates a desktop that cannot say where the pointer is.
+    pub pointer: bool,
 }
 
 impl Default for Fake {
     fn default() -> Self {
-        Self { width: 640, height: 360, fps: 60, still: 0, resize: None, noise: false, keys: false }
+        Self { width: 640, height: 360, fps: 60, still: 0, resize: None, noise: false, keys: false, pointer: true }
     }
 }
 
@@ -65,6 +67,10 @@ impl CaptureBackend for Fake {
         true
     }
 
+    fn has_pointer(&self) -> bool {
+        self.pointer
+    }
+
     fn hear_keys(&mut self, _: bool) -> bool {
         self.keys = true;
         true
@@ -75,7 +81,9 @@ impl CaptureBackend for Fake {
         let size = (self.width * self.height).max(most.0 * most.1) as usize * 4;
         let buffers = Buffers::new((0..10).map(|_| vec![0u8; size]));
         let rgba = [255, 255, 255, 255].repeat(16 * 16);
-        out(Captured::CursorImage(CursorImage { serial: 1, width: 16, height: 16, hot_x: 2, hot_y: 2, rgba }));
+        if self.pointer {
+            out(Captured::CursorImage(CursorImage { serial: 1, width: 16, height: 16, hot_x: 2, hot_y: 2, rgba }));
+        }
         let mut tick = Ticker::new(self.fps);
         let mut number = 0u32;
         while !stop.load(Relaxed) {
@@ -95,11 +103,11 @@ impl CaptureBackend for Fake {
                     None => out(Captured::Dropped { t }),
                 }
             }
-            if !still {
+            if !still && self.pointer {
                 let (x, y) = ((number * 3 % w) as f32, (number % h) as f32);
                 out(Captured::Cursor { t, x, y, serial: 1 });
             }
-            if number % 60 == 30 {
+            if number % 60 == 30 && self.pointer {
                 out(Captured::Click { t, button: 1 });
             }
             if self.keys && number % 60 == 45 {

@@ -64,7 +64,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use swoomo_export::{Course, Held, Hold, Movie, No, Quieter, Shortcut, Sounds, clear_music, clear_takes, click_alone, folder, title_whole};
-use swoomo_project::{CameraLook, ClickEffect, ClickSound, Clip, Crop, Cuts, Edit, Effect, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Sound, Title, Track as Heard, View, Wall, ZoomPart, voiced};
+use swoomo_project::{CameraLook, ClickEffect, ClickSound, Clip, Crop, CursorSource, Cuts, Edit, Effect, Kind, Motion, Note, NoteKind, Project, Row, Rows, Section, Sound, Title, Track as Heard, View, Wall, ZoomPart, voiced};
 use swoomo_render::Area;
 use timeline::{Act, Given, Lane, Said, Song, Timeline, Track};
 use zoom::Zooms;
@@ -164,6 +164,8 @@ pub struct Editor {
     lanes: Vec<Lane>,
     /// R17. Another program made the video.
     import: bool,
+    /// C1. Whether it is known where the pointer was.
+    knows_pointer: bool,
     /// The group of settings that shows while nothing is chosen.
     group: Group,
     /// While the crop tool is open.
@@ -328,10 +330,10 @@ impl Editor {
         };
         // Until the recording is open. Then nothing jumps.
         let (notes, items) = (!edit.notes.is_empty(), !edit.items.is_empty());
-        let (lanes, import) = project.load().map_or((vec![], false), |r| {
+        let (lanes, import, knows_pointer) = project.load().map_or((vec![], false, true), |r| {
             let has = |what: fn(&Section) -> bool| r.sections.iter().any(what);
             let import = r.import.is_some();
-            (timeline::lanes(notes, items, r.keys, has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()), import), import)
+            (timeline::lanes(notes, items, r.keys, has(|s| s.camera.is_some()), has(|s| s.microphone.is_some()), has(|s| s.system.is_some()), import), import, r.cursor == CursorSource::Separate)
         });
         let card = cc.wgpu_render_state.as_ref().map(|g| (g.device.clone(), g.queue.clone()));
         let preview = Preview::start(project.clone(), card.clone(), cc.egui_ctx.clone());
@@ -351,6 +353,7 @@ impl Editor {
             timeline: Timeline::default(),
             lanes,
             import,
+            knows_pointer,
             group: Group::default(),
             cropping: None,
             speak: None,
@@ -1417,7 +1420,7 @@ impl eframe::App for Editor {
         // The crop tool shows the plain recording, so no other setting would.
         // Its line is drawn inside, because egui would take the place for it from
         // the icons.
-        let go = egui::Panel::right("rail").exact_size(rail::WIDTH).resizable(false).show_separator_line(false).frame(part(0)).show(ui, |ui| ui.add_enabled_ui(!still, |ui| rail::show(ui, &self.lanes, self.import, lit)).inner).inner;
+        let go = egui::Panel::right("rail").exact_size(rail::WIDTH).resizable(false).show_separator_line(false).frame(part(0)).show(ui, |ui| ui.add_enabled_ui(!still, |ui| rail::show(ui, &self.lanes, self.import, self.knows_pointer, lit)).inner).inner;
         egui::Panel::right("side").exact_size(width).resizable(false).frame(part(0)).show(ui, |ui| self.side(ui));
         match go {
             Some(Go::Group(g)) => {

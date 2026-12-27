@@ -3,11 +3,13 @@
 
 use crate::settings::Area;
 use crate::theme::{colors, dim, primary, strong};
+use crate::wayland::next_covers;
 use crate::words::bar as w;
 use eframe::egui::{self, Color32, CursorIcon, Key, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use swoomo_capture::Still;
 use swoomo_capture::x11::{self, Monitor, WindowInfo};
 use swoomo_project::Rect;
+use winit::platform::wayland::LayerRoom;
 
 /// Smaller than this is a slip of the hand, and too small for a video.
 const LEAST: u32 = 64;
@@ -32,6 +34,8 @@ pub struct Picker {
     drag: Option<Drag>,
     /// The monitor, on X11.
     place: Option<Place>,
+    /// Its window was made.
+    open: bool,
 }
 
 /// Which monitor a full-screen window belongs on.
@@ -100,11 +104,16 @@ impl Picker {
             chosen: last.is_some(),
             drag: None,
             place,
+            open: false,
         }
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Answer> {
         let b = cover(w().area_window, self.place);
+        if !std::mem::replace(&mut self.open, true) {
+            // Hyprland would tile it.
+            next_covers(LayerRoom::Everything);
+        }
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("area"), b, |ui, _| {
             let closed = ui.input(|i| i.viewport().close_requested());
             if closed { Some(Answer::Cancel) } else { self.ui(ui) }

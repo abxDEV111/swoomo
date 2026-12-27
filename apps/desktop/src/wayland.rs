@@ -3,12 +3,17 @@
 //! screen instead: see-through, and open to clicks only where something is
 //! drawn. The bar can then be anywhere in it.
 
+use std::sync::OnceLock;
 use swoomo_capture::x11::Area;
 use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_compositor::WlCompositor, wl_region::WlRegion, wl_registry, wl_surface::WlSurface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
+use winit::platform::wayland::{LayerRoom, next_window_is_layer};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+
+/// Whether this desktop has layers.
+static LAYERS: OnceLock<bool> = OnceLock::new();
 
 /// None of the events used here say anything of interest.
 struct Deaf;
@@ -19,16 +24,31 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Deaf {
 delegate_noop!(Deaf: ignore WlCompositor);
 delegate_noop!(Deaf: ignore WlRegion);
 
-/// Whether to ask for a window that covers the screen. Desktops with the layer
-/// shell (KDE, Sway, Hyprland) can hold a bar at an edge, which is for Phase 3,
-/// and some of them would tile such a window.
-pub fn can_cover() -> bool {
-    let ask = || -> anyhow::Result<bool> {
+/// R9. How the bar's window can cover the screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    /// As a usual window that is maximised. GNOME.
+    Usual,
+    /// As a layer above all windows. KDE, Sway and Hyprland have the layer shell,
+    /// and some of them would tile a usual window.
+    Layer,
+}
+
+pub fn can_cover() -> Option<Cover> {
+    let ask = || -> anyhow::Result<Cover> {
         let conn = Connection::connect_to_env()?;
         let (globals, _) = registry_queue_init::<Deaf>(&conn)?;
-        Ok(globals.contents().with_list(|l| l.iter().all(|g| g.interface != "zwlr_layer_shell_v1")))
+        let layers = globals.contents().with_list(|l| l.iter().any(|g| g.interface == "zwlr_layer_shell_v1"));
+        Ok(if layers { Cover::Layer } else { Cover::Usual })
     };
-    ask().unwrap_or(false)
+    ask().ok()
+}
+
+/// The next window lies above all others, where the desktop can do that.
+pub fn next_covers(room: LayerRoom) {
+    if *LAYERS.get_or_init(|| !crate::engine::on_x11() && can_cover() == Some(Cover::Layer)) {
+        next_window_is_layer(room);
+    }
 }
 
 /// Lets clicks through beside the bar.

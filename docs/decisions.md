@@ -1023,12 +1023,30 @@ A report that somebody reads, copies and pastes at GitHub themselves (U10), the 
 
 Checks of 0.24.0 (27 December 2026):
 
-- `scripts/check.sh x11`: 407 tests, lints, licences and X11. `scripts/test-editor.sh`: 1340 checks in 48 parts. `scripts/test-bar.sh`: 286. `scripts/test-projects.sh`: 148. `scripts/test-languages.py`: all windows in all six languages, with the report. `scripts/test-update.sh`: 150. `scripts/test-release.sh`: 12. `scripts/old-systems.sh`: all four systems.
+- `scripts/check.sh x11`: 407 tests, lints, licences and X11. `scripts/test-editor.sh`: 1286 checks in 46 parts (1340 in 48 stood here first, probably with a part counted twice). `scripts/test-bar.sh`: 286. `scripts/test-projects.sh`: 148. `scripts/test-languages.py`: all windows in all six languages, with the report. `scripts/test-update.sh`: 150. `scripts/test-release.sh`: 12. `scripts/old-systems.sh`: all four systems.
 - The report has no user name, computer name, folder, file name or project name: `scripts/test-bar.sh` looks for each of them, in the text and in `errors.json`, after an error that had them.
 - **Found on the way, and repaired:** the page of the report was 1 pixel too high, so a bar to scroll lay over its switch. Two tests expected a world before 0.24.0: one had this number as the made-up next version, the other believed that nothing is published at GitHub yet. That one now checks the owner's signature on the real release.
 - `strings` finds no name of the owner, the computer or a folder in the pictures, the GIF and the video. All of them were also looked at.
 - **The newest systems work too:** the AppImage opens, records, exports, plays in the editor and reads videos of other programs in Ubuntu 26.04, Fedora 44, Arch and openSUSE Tumbleweed (`scripts/old-systems.sh new`, 27 December 2026). These are containers with an invisible X11 screen: they show that all libraries are found, but not how it looks on such a desktop. In Arch, that screen calls itself 1280×1024 inside 1920×1080, and Swoomo records what it says.
 - Not tried: a report from another computer.
+
+## Phase 5, step 4 of 4: KDE, Sway and Hyprland
+
+`scripts/test-desktops.sh` uses the bar on all three like a person does, and records there. They come from Arch Linux in a container without a network: KWin 6.8.4, Sway 1.12, Hyprland 0.57.2, with their own portals and PipeWire 1.6. 27 December 2026: KDE 17, Sway 23 and Hyprland 20 checks pass, all at once in about 60 s.
+
+- **The bar is a layer (R9).** It lies at the bottom middle, also above a newer window in full screen. Clicks and keys beside it reach the window below. If its screen goes away, it moves to another one and back.
+- **Why a changed winit.** Other ways were weighed: commands for each desktop (KWin scripts, Sway's and Hyprland's own sockets) would be three solutions that break with every version, and a window loop of our own would replace what `eframe` does. The change is one new file and a few lines in five others.
+- **The pointer (C1)** is at exactly the places where it was moved, on all three, and the pictures themselves have none. Sway's and Hyprland's portals offer only "hidden" or "in the picture", so the desktop itself says it. The owner chose this on 27 December 2026. With two screens on Sway, all five places on the second one are exact, and the first one has none. If the pointer cannot be followed (`SWOOMO_FAKE_POINTER=lost`), it lies in the picture, and the recording works.
+- **Sway loses its first picture** if nothing on the screen changes right then: 8 of 8 tries with an idle screen. The next change brings it. A terminal, the countdown and the bar all cause one, so it only matters for a script on an empty screen.
+- **Found on the way, and repaired:** Swoomo waited for the answer to a notification. With KDE installed beside Sway, the first one starts a program that waits for a KDE that never comes, and the bar stood still. Now nothing waits for it. On KDE, the still picture for choosing an area still showed KDE's own question.
+- **The graphics driver of the newest Arch** wants a newer Linux than the 6.8 of this laptop, so the desktops in the container use this computer's own driver (`target/driver`).
+- **Two programs could wipe out each other's entry** in `versions.json` (since 0.23.0): a window that writes "Later", and `swoomo update` that writes "ready". Now they take turns, and `u9_two_changes_at_once_both_stay` fails without that.
+- **A test was wrong under load.** `e21_the_small_copy_shows_the_same_moments` expected that 14 jumps find every damaged piece. With two sections they do, but on a busy computer the recording has four or five, and one or two pieces were left.
+- 27 December 2026, version 0.25.0: the editor 1286 (46 parts), the bar 286 and the window with projects 148 checks, all states in six languages, installing and updating, and the AppImage on CentOS 7, Ubuntu 16.04, 18.04 and 26.04, Debian 10, Fedora 44, Arch and openSUSE. All pass.
+- **`install.sh` in awkward situations** (`scripts/test-install.sh`): 71 checks of odd homes, folders, programs and connections, and 48 on CentOS 7, Ubuntu 16.04, 18.04 and 26.04, Debian 10, Fedora 44, Arch and openSUSE. All pass. The one before failed where nothing may start in `/tmp`, where that is small or not there, with a `curl` from a snap, after one broken connection, and without `sha256sum`. Often it did not say why. Not tried: a real NixOS and a real disk of Windows.
+- **The name in the American trademark list**, asked with its own search on 27 December 2026: nothing is called "Swoomo" or begins with it. The nearest living ones for software and devices (class 9) are SWOOM (6918392: earphones, cases and cables), WOOMO (7407526: cameras, video recorders and some software) and SWOON (8359788: an app for favourite places). The European list TMview refuses programs, so the owner looks there. This is no advice of a lawyer.
+- **A real recording by the owner**, with microphone and camera on X11: no picture of the camera missing, and it ends 13 ms before the end. The clocks of both sounds are within 0.01%.
+- Not tried: a real login into one of the three, several screens on KDE and Hyprland, and scaled screens there.
 
 ## Phase 0 checks
 
@@ -1085,7 +1103,10 @@ How the last two runs were scored with `spikes/compare.py`:
 | --- | --- | --- |
 | GNOME 42 Wayland | Portal Metadata mode | **Works** (22 December 2026) |
 | GNOME 42 X11 | XFixes | **Works** (22 December 2026) |
-| KDE, Sway, Hyprland, Xfce, COSMIC | See [`how-it-works.md`](how-it-works.md#what-linux-does-not-allow-and-what-swoomo-does-instead) | Untested |
+| KDE 6.8 Wayland | Portal Metadata mode | **Works** (27 December 2026) |
+| Sway 1.12, Hyprland 0.57 | `ext-image-copy-capture` | **Works** (27 December 2026) |
+| Older Sway and Hyprland | Part of the picture | **Works**, imitated with `SWOOMO_FAKE_POINTER=none` |
+| Xfce, COSMIC | See [`how-it-works.md`](how-it-works.md#what-linux-does-not-allow-and-what-swoomo-does-instead) | Untested |
 
 ## Interface: native `egui` instead of Tauri
 

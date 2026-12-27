@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use swoomo_cursors::{Drawing, FRAMES, Shape, Style, Themes, draw};
 use swoomo_media::{Foreign, Frame, FrameAt, Mask, MkvReader};
 use swoomo_motion::{Camera, Click, HOLD, LEAD, Manner, Place, Pointer, Reach, Room, Smoothing, Stretch, View, Zoom, from_clicks, from_rests, place_at};
-use swoomo_project::{ClickEffect, ClickSource, Color, Crop, Cuts, Edit, Effect, Event, Import, Project, Rect, Section, State, Track, ZoomPart};
+use swoomo_project::{ClickEffect, ClickSource, CursorSource, Color, Crop, Cuts, Edit, Effect, Event, Import, Project, Rect, Section, State, Track, ZoomPart};
 use swoomo_render::{Area, CameraAt, CursorAt, CursorImage, FilmOf, Lens, Light, MOST_LENSES, Ring, Scene, Shadow};
 
 /// A section and where it starts in the video. Pauses are gone.
@@ -44,6 +44,8 @@ pub struct Movie {
     /// R17.
     import: Option<Import>,
     has_clicks: bool,
+    /// C1. It was recorded where the pointer is.
+    knows_pointer: bool,
     /// The recorded pictures of the pointer, and the shapes they show.
     cursors: Vec<CursorImage>,
     shapes: Vec<Option<Shape>>,
@@ -101,6 +103,7 @@ impl Movie {
             crop: r.source.crop,
             import: r.import,
             has_clicks: r.clicks != ClickSource::None,
+            knows_pointer: r.cursor == CursorSource::Separate,
             cursors: vec![],
             shapes: vec![],
             stretches: vec![],
@@ -881,8 +884,13 @@ impl Movie {
         if self.fills(edit) { Placed::cards(self, edit).map_or(1.0, |(_, inset, cards)| cards[0].closer(inset)) } else { 1.0 }
     }
 
-    /// Z5. It is known where the pointer was. In a video of another program, it
-    /// never is.
+    /// C1. Whether it was recorded where the pointer is. Otherwise it is a part of the
+    /// picture: in videos of other programs, and from desktops that cannot say it.
+    pub fn knows_pointer(&self) -> bool {
+        self.knows_pointer
+    }
+
+    /// Z5. It is known where the pointer was, at some moment at least.
     pub fn has_pointer(&self) -> bool {
         !self.stretches.is_empty()
     }

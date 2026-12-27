@@ -4,6 +4,7 @@
 
 mod clicks;
 mod keys;
+mod pointer;
 
 use crate::frame::Buffers;
 use crate::{CaptureBackend, Captured, CursorImage, End, Size, now_ns};
@@ -12,6 +13,7 @@ use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, S
 use ashpd::desktop::{PersistMode, ResponseError, Session};
 use clicks::Clicks;
 use keys::Keys;
+use pointer::{Found, Pointer};
 pub use keys::{ALLOWED, may_hear_keys};
 use std::ffi::{c_char, c_int, c_void};
 use std::os::fd::{IntoRawFd, OwnedFd};
@@ -90,6 +92,17 @@ pub struct Portal {
     source: Option<(OwnedFd, u32)>,
     clicks: Option<Clicks>,
     keys: Option<Keys>,
+    says: Says,
+}
+
+/// C1. How a desktop says where the pointer is.
+enum Says {
+    /// Beside each picture: GNOME and KDE.
+    Portal,
+    /// With a protocol of its own: new versions of Sway and Hyprland.
+    Itself(Pointer),
+    /// Not at all. It is a part of the pictures.
+    Nothing,
 }
 
 impl Portal {
@@ -102,26 +115,45 @@ impl Portal {
             _ => bail!("the installed PipeWire is too old for recording"),
         }
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
-        let (session, fd, node) = runtime.block_on(negotiate(choice))?;
-        Ok(Self { _runtime: runtime, _session: session, source: Some((fd, node)), clicks: Clicks::start(), keys: None })
+        let shared = match runtime.block_on(negotiate(choice, true))? {
+            None => runtime.block_on(negotiate(choice, false))?,
+            some => some,
+        };
+        let (session, fd, node, says) = shared.context("no source was chosen")?;
+        // Without a pointer, nobody knows where a click was.
+        let clicks = if matches!(says, Says::Nothing) { None } else { Clicks::start() };
+        Ok(Self { _runtime: runtime, _session: session, source: Some((fd, node)), clicks, keys: None, says })
     }
 }
 
-async fn negotiate(choice: &Choice) -> anyhow::Result<(Session<Screencast>, OwnedFd, u32)> {
+type Shared = (Session<Screencast>, OwnedFd, u32, Says);
+
+/// `first`: may leave the pointer out of the pictures and follow it itself. If that
+/// then fails, there is nothing, and a second try takes it into the pictures. The
+/// desktop remembers the choice, so most do not ask again.
+async fn negotiate(choice: &Choice, first: bool) -> anyhow::Result<Option<Shared>> {
     let proxy = Screencast::new().await.context("this desktop has no screen recording portal")?;
     let modes = proxy.available_cursor_modes().await?;
-    if !modes.contains(CursorMode::METADATA) {
-        bail!("this desktop cannot record the pointer separately yet");
-    }
+    let fake = std::env::var("SWOOMO_FAKE_POINTER").unwrap_or_default();
+    let itself = || first && choice.kind == Kind::Screen && fake != "none" && pointer::is_told();
+    let mode = if modes.contains(CursorMode::METADATA) {
+        CursorMode::METADATA
+    } else if modes.contains(CursorMode::HIDDEN) && itself() {
+        CursorMode::HIDDEN
+    } else if modes.contains(CursorMode::EMBEDDED) {
+        CursorMode::EMBEDDED
+    } else {
+        bail!("this desktop cannot record the pointer");
+    };
     let (kind, name) = match choice.kind {
         Kind::Screen => (SourceType::MONITOR, "screen-token"),
         Kind::Window => (SourceType::WINDOW, "window-token"),
     };
     let file = choice.memory.join(name);
-    let token = if choice.ask { None } else { std::fs::read_to_string(&file).ok() };
+    let token = if choice.ask && first { None } else { std::fs::read_to_string(&file).ok() };
     let session = proxy.create_session(Default::default()).await?;
     let options = SelectSourcesOptions::default()
-        .set_cursor_mode(CursorMode::METADATA)
+        .set_cursor_mode(mode)
         .set_sources(kind)
         .set_multiple(false)
         .set_restore_token(token.as_deref())
@@ -137,9 +169,21 @@ async fn negotiate(choice: &Choice) -> anyhow::Result<(Session<Screencast>, Owne
         let _ = std::fs::create_dir_all(&choice.memory);
         let _ = std::fs::write(&file, t);
     }
-    let node = reply.streams().first().context("no source was chosen")?.pipe_wire_node_id();
+    let stream = reply.streams().first().context("no source was chosen")?;
+    let node = stream.pipe_wire_node_id();
+    let says = match mode {
+        CursorMode::METADATA => Says::Portal,
+        CursorMode::HIDDEN => match Pointer::start(stream.mapping_id(), stream.position()) {
+            Ok(p) if fake != "lost" => Says::Itself(p),
+            _ => {
+                let _ = session.close().await;
+                return Ok(None);
+            }
+        },
+        _ => Says::Nothing,
+    };
     let fd = proxy.open_pipe_wire_remote(&session, Default::default()).await?;
-    Ok((session, fd, node))
+    Ok(Some((session, fd, node, says)))
 }
 
 struct Out<'a> {
@@ -147,6 +191,7 @@ struct Out<'a> {
     stop: &'a AtomicBool,
     clicks: Option<&'a mut Clicks>,
     keys: Option<&'a mut Keys>,
+    pointer: Option<&'a Pointer>,
     buffers: Option<(usize, Buffers<Vec<u8>>)>,
     size: Size,
     serial: u64,
@@ -161,6 +206,14 @@ extern "C" fn on_frame(user: *mut c_void, f: *const CapFrame) -> c_int {
     let (o, f) = unsafe { (&mut *user.cast::<Out>(), f.as_ref()) };
     if let Some(f) = f {
         o.take(f);
+    }
+    // Before the clicks, which happen where the pointer is.
+    for found in o.pointer.map(Pointer::take).unwrap_or_default() {
+        match found {
+            Found::At { t, x, y } => o.place(t, x, y),
+            Found::Gone { t } => o.gone(t),
+            Found::Image(i) => o.image(i.width, i.height, i.hot, i.rgba),
+        }
     }
     if let Some(c) = &mut o.clicks {
         for (t, button) in c.take() {
@@ -189,12 +242,15 @@ impl Out<'_> {
         }
         match f.cursor {
             1 => self.cursor(f, t),
-            -1 if !self.hidden => {
-                self.hidden = true;
-                self.sent = None;
-                (self.out)(Captured::CursorHidden { t });
-            }
+            -1 => self.gone(t),
             _ => {}
+        }
+    }
+
+    fn gone(&mut self, t: i64) {
+        self.sent = None;
+        if !std::mem::replace(&mut self.hidden, true) {
+            (self.out)(Captured::CursorHidden { t });
         }
     }
 
@@ -236,20 +292,21 @@ impl Out<'_> {
                 }
                 *p = crate::straight(*p);
             }
-            self.serial += 1;
-            (self.out)(Captured::CursorImage(CursorImage {
-                serial: self.serial,
-                width: f.bmp_w,
-                height: f.bmp_h,
-                hot_x: f.hot_x,
-                hot_y: f.hot_y,
-                rgba,
-            }));
+            self.image(f.bmp_w, f.bmp_h, (f.hot_x, f.hot_y), rgba);
         }
+        self.place(t, f.x, f.y);
+    }
+
+    fn image(&mut self, width: u32, height: u32, (hot_x, hot_y): (i32, i32), rgba: Vec<u8>) {
+        self.serial += 1;
+        (self.out)(Captured::CursorImage(CursorImage { serial: self.serial, width, height, hot_x, hot_y, rgba }));
+    }
+
+    fn place(&mut self, t: i64, x: i32, y: i32) {
         self.hidden = false;
-        if self.sent != Some((f.x, f.y, self.serial)) {
-            self.sent = Some((f.x, f.y, self.serial));
-            (self.out)(Captured::Cursor { t, x: f.x as f32, y: f.y as f32, serial: self.serial });
+        if self.sent != Some((x, y, self.serial)) {
+            self.sent = Some((x, y, self.serial));
+            (self.out)(Captured::Cursor { t, x: x as f32, y: y as f32, serial: self.serial });
         }
     }
 }
@@ -257,6 +314,10 @@ impl Out<'_> {
 impl CaptureBackend for Portal {
     fn has_clicks(&self) -> bool {
         self.clicks.is_some()
+    }
+
+    fn has_pointer(&self) -> bool {
+        !matches!(self.says, Says::Nothing)
     }
 
     fn hear_keys(&mut self, alone: bool) -> bool {
@@ -271,6 +332,7 @@ impl CaptureBackend for Portal {
             stop,
             clicks: self.clicks.as_mut(),
             keys: self.keys.as_mut(),
+            pointer: if let Says::Itself(p) = &self.says { Some(p) } else { None },
             buffers: None,
             size: Size::default(),
             serial: 0,

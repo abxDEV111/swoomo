@@ -118,7 +118,8 @@ pub struct Panel {
     /// Whether clicks could be recorded.
     clicks: bool,
     /// R17. Another program made the video, so nobody knows about any pointer.
-    pub(super) import: bool,
+    /// C1. Whether it is known where the pointer was.
+    pub(super) knows_pointer: bool,
     /// An arrow, a caret and a hand for each style, and their size on screen.
     pointers: Vec<Vec<(TextureHandle, Vec2)>>,
     pub(super) behind: Behind,
@@ -240,7 +241,7 @@ impl Panel {
             let all = [Shape::Arrow, Shape::Text, Shape::Hand].into_iter();
             all.filter_map(|s| draw(s, *style, FINE * 0.85, 0)).map(|d| texture(d.width, d.height, &d.rgba, FINE)).collect()
         });
-        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, writing: false, wanted_font: String::new(), clicks: movie.has_clicks(), import: movie.is_import(), pointers: pointers.collect(), behind: Behind::new(ctx, Shelf::open(), pictures), looks: Looks::default() }
+        Self { frame: edit.frame.clone().unwrap_or_default(), rest: edit.hide_idle.unwrap_or(3.0), naming: None, writing: false, wanted_font: String::new(), clicks: movie.has_clicks(), knows_pointer: movie.knows_pointer(), pointers: pointers.collect(), behind: Behind::new(ctx, Shelf::open(), pictures), looks: Looks::default() }
     }
 
     /// The next picture puts the keyboard into this marker's name.
@@ -352,7 +353,7 @@ impl Panel {
     fn zoom(&mut self, ui: &mut Ui, edit: &mut Edit) {
         let locked = notices(ui, Lane::Zoom, &mut edit.rows);
         ui.add_enabled_ui(!locked, |ui| {
-            if self.import {
+            if !self.knows_pointer {
                 ui.label(dim(w().zooms_hint));
                 if edit.zooms.as_ref().is_some_and(|z| !z.is_empty()) && button(ui, w().remove_all).clicked() {
                     edit.zooms = Some(vec![]);

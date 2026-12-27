@@ -117,11 +117,20 @@ impl Versions {
         Self::path().and_then(|f| Ok(serde_json::from_slice(&std::fs::read(f)?)?)).unwrap_or_default()
     }
 
-    /// Changes only this, in the newest file.
+    /// Changes only this, in the newest file. A window and `swoomo update` can do it
+    /// at the same moment.
     pub fn change(f: impl FnOnce(&mut Self)) -> anyhow::Result<Self> {
-        let (path, mut all) = (Self::path()?, Self::load());
+        Self::change_in(&Self::path()?, f)
+    }
+
+    fn change_in(path: &Path, f: impl FnOnce(&mut Self)) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(path.parent().context("path has no folder")?)?;
+        // The others wait until this is gone. Some network folders have no locks. A whole
+        // update holds `versions.lock`, so this is another one.
+        let turn = std::fs::File::create(path.with_extension("turn"))?;
+        let _ = turn.lock();
+        let mut all: Self = std::fs::read(path).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         f(&mut all);
-        std::fs::create_dir_all(config_folder()?)?;
         let new = path.with_extension("json.new");
         std::fs::write(&new, serde_json::to_vec_pretty(&all)?)?;
         std::fs::rename(new, path)?;
@@ -188,6 +197,18 @@ mod tests {
         v.newest = newest("0.24.1");
         assert!(v.newer("0.23.0").is_some(), "the next one shows again");
         assert!(!v.is_time_to_look(now + day - 1) && v.is_time_to_look(now + day));
+    }
+
+    #[test]
+    fn u9_two_changes_at_once_both_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("swoomo/versions.json");
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| (0..50).for_each(|_| drop(Versions::change_in(&path, |v| v.later += 1).unwrap())));
+            }
+        });
+        assert_eq!(Versions::change_in(&path, |_| {}).unwrap().later, 400);
     }
 
     #[test]

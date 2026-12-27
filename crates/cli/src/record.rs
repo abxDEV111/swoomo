@@ -58,7 +58,8 @@ fn wayland_source(a: &Args) -> anyhow::Result<(Box<dyn CaptureBackend>, Backend,
 fn source(a: &Args) -> anyhow::Result<(Box<dyn CaptureBackend>, Backend, Source)> {
     if a.fake {
         let s = Source { kind: SourceKind::Screen, name: "Fake".into(), crop: None };
-        return Ok((Box::new(Fake::default()), Backend::Fake, s));
+        let pointer = std::env::var("SWOOMO_FAKE_POINTER").as_deref() != Ok("none");
+        return Ok((Box::new(Fake { pointer, ..Default::default() }), Backend::Fake, s));
     }
     // X11 records without questions and at full speed, so it goes first.
     if let Err(e) = x11::monitors() {
@@ -226,7 +227,7 @@ fn run(a: &Args, server: &Server) -> anyhow::Result<Report> {
         warnings: s
             .warnings
             .iter()
-            .filter(|w| !matches!((w, ended), (Warning::NoClicks, _) | (Warning::LowDisk { .. }, "disk_full")))
+            .filter(|w| !matches!((w, ended), (Warning::NoClicks | Warning::NoPointer, _) | (Warning::LowDisk { .. }, "disk_full")))
             .map(explain)
             .collect(),
     })
@@ -240,6 +241,7 @@ fn explain(w: &Warning) -> String {
         Warning::NoCamera(why) => format!("recording without camera: {why}"),
         Warning::CameraStopped(why) => format!("{why}. The rest is not affected"),
         Warning::NoClicks => "clicks cannot be recorded here, so zooms will be estimated".into(),
+        Warning::NoPointer => "the pointer is part of the picture here, so there are no automatic zooms".into(),
         Warning::NoKeys => "shortcuts cannot be recorded here. Settings, Recording says how to allow it".into(),
         Warning::LowDisk { free } => format!("only {} MB of disk space left", free / 1_000_000),
     }
@@ -253,7 +255,7 @@ fn describe(s: &Status, dir: &std::path::Path) -> Value {
         State::Finished => "finished",
     };
     // The newest first, and last what was known from the start.
-    let (known, new): (Vec<_>, Vec<_>) = s.warnings.iter().rev().partition(|w| matches!(w, Warning::NoClicks | Warning::NoKeys));
+    let (known, new): (Vec<_>, Vec<_>) = s.warnings.iter().rev().partition(|w| matches!(w, Warning::NoClicks | Warning::NoPointer | Warning::NoKeys));
     json!({
         "state": state,
         "seconds": s.recorded_ns as f64 / 1e9,

@@ -56,7 +56,7 @@ It speaks English, German, French, Italian, Russian and Chinese.
 | --- | --- |
 | GNOME, on X11 and Wayland | Tested. GNOME 42 on Wayland gives only about 38 pictures a second |
 | Other desktops on X11 | Tested with a simple one, but not with Xfce, Cinnamon or MATE |
-| KDE, Sway and Hyprland on Wayland | **Not tested yet.** The bar may not stay above other windows |
+| KDE, Sway and Hyprland on Wayland | Tested with KDE 6.8, Sway 1.12 and Hyprland 0.57, on invisible screens. Older versions of Sway and Hyprland cannot say where the pointer is: there it is part of the picture, and there are no automatic zooms |
 | Graphics cards | Tested with AMD, and without any. NVIDIA and Intel are not tested yet |
 | New and old systems | Tested in Ubuntu 26.04, Fedora 44, Arch and openSUSE Tumbleweed, and in old ones back to CentOS 7 and Ubuntu 16.04. Needs glibc 2.17 or newer |
 | 32-bit, ARM, Alpine | Does not run there |

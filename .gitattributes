@@ -1,0 +1,2 @@
+# Not our own work: GitHub leaves it out when it counts languages.
+/vendor/** linguist-vendored

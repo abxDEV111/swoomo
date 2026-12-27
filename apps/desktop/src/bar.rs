@@ -644,6 +644,7 @@ mod tests {
     fn u5_usual_warnings_fit_on_one_line() {
         let usual = [
             "clicks cannot be recorded here, so zooms will be estimated",
+            "the pointer is part of the picture here, so there are no automatic zooms",
             "only 1500 MB of disk space left",
             "the desktop sound stopped sending sound",
             "the microphone stopped sending sound",

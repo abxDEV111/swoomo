@@ -28,6 +28,7 @@ mod words;
 use eframe::egui;
 use std::path::PathBuf;
 use swoomo_control::{Server, Who, send};
+use winit::platform::wayland::LayerRoom;
 
 const RENDERER: &str = "SWOOMO_RENDERER";
 
@@ -222,7 +223,10 @@ fn all_projects(server: Server, gl: bool) -> eframe::Result {
 
 fn run(a: Args, server: Server, gl: bool) -> eframe::Result {
     let x11 = engine::on_x11();
-    let cover = !x11 && wayland::can_cover();
+    let cover = if x11 { None } else { wayland::can_cover() };
+    if cover == Some(wayland::Cover::Layer) {
+        wayland::next_covers(LayerRoom::Free);
+    }
     let (size, place) = app::first_window();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Swoomo")
@@ -233,8 +237,8 @@ fn run(a: Args, server: Server, gl: bool) -> eframe::Result {
         .with_transparent(true)
         // Creating a fixed-size window with plain OpenGL crashes the X11
         // library of CentOS 7. `App` fixes the size a moment later.
-        .with_resizable(cover || (x11 && gl))
-        .with_maximized(cover)
+        .with_resizable(cover.is_some() || (x11 && gl))
+        .with_maximized(cover == Some(wayland::Cover::Usual))
         .with_always_on_top();
     if let Some(p) = place {
         viewport = viewport.with_position(p);

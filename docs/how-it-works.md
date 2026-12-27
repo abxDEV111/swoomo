@@ -44,6 +44,7 @@ screen and pointer     microphone, sound, camera     click helper (Wayland only)
 | `crates/camera` | The webcam, straight from the kernel (V4L2), and a made-up one for tests |
 | `crates/audio` | Records and plays through the sound server |
 | `crates/input-helper` | The small program that reads clicks on Wayland |
+| `vendor/winit` | winit 0.30.13 with layers for the bar (R9). Not our own work |
 | `crates/keys` | Decides which keys may be saved at all, and the small program that reads them on Wayland |
 | `crates/recorder` | One clock for everything, pauses, and writing that survives a crash |
 | `crates/control` | The private sockets, the folders of the user, and what is known about new versions |
@@ -206,10 +207,10 @@ Swoomo never assumes what a desktop can do. It asks while it runs, and says in p
 | --- | --- | --- |
 | Choosing a source (R1, R2) | On Wayland, the desktop shows its own dialog | Uses the [ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html), and keeps its token, so that the dialog comes only once. Each token works once, so the new one is saved every time |
 | Areas (R3) | The portal has no areas | Records the whole screen and crops it |
-| Pointer (C1) | Wayland tells an app nothing about it | Asks the portal for the pointer as separate data |
+| Pointer (C1) | Wayland tells an app nothing about it | Asks the portal for the pointer as separate data, or the desktop itself. If neither can say it, the pointer is part of the picture |
 | Clicks (Z1) | No portal reports them | A small helper reads mice and touchpads, if the user allows it. Without it, zooms are guessed from where the pointer rests |
 | The bar (R9) | A window cannot keep itself out of a recording | The bar hides when it would be in the video. The shortcut, the tray and the notification still stop the recording |
-| Place of the bar (R9) | GNOME on Wayland does not let an app place its window | The window covers the screen, see-through, and takes clicks only on the bar |
+| Place of the bar (R9) | On Wayland, no app can place its window | The window covers the screen, see-through, and takes clicks only on the bar. On KDE, Sway and Hyprland it is a layer above all others (see below) |
 | Shortcuts (R13) | They belong to the desktop | Grabs keys on X11, uses the GlobalShortcuts portal, or adds them to GNOME's settings after a click. `swoomo record toggle` works everywhere |
 | Tray (R16) | GNOME shows no tray icons without an extension | The tray is never the only way to stop |
 | Computer sound (R7) | Some sound servers record silence while the speakers are muted | A warning in the bar |
@@ -217,10 +218,12 @@ Swoomo never assumes what a desktop can do. It asks while it runs, and says in p
 
 **Where the pointer comes from**
 
-1. Wayland: the portal's Metadata mode, with place and picture beside each frame.
-2. X11: XFixes.
+1. X11: XFixes.
+2. GNOME and KDE on Wayland: the portal's Metadata mode, with place and picture beside each frame.
+3. New versions of Sway and Hyprland: their portals cannot say it, but the desktops themselves can, through the protocol `ext-image-copy-capture`. Swoomo asks the portal for pictures without a pointer, and `crates/capture/src/portal/pointer.rs` listens beside it. This works for screens. With several of them, Hyprland's portal says the name of the recorded one, and Sway's only where it lies, which Swoomo compares with `xdg-output`. If that fails, it asks the portal a second time, now with the pointer in the picture: a recording never fails because of the pointer.
+4. Otherwise, and for single windows there, the pointer is part of the picture. Swoomo says so. Such a recording has no automatic zooms, no pointer styles and no click effects, like a video of another program: `Movie::knows_pointer`. Everything else works.
 
-Where the portal has no Metadata mode, Swoomo cannot record on Wayland, and says so.
+**The bar as a layer (R9).** KDE, Sway and Hyprland have the "layer shell", which panels and docks use. A layer lies above all windows, also above those in full screen, and tiling desktops leave it alone. winit cannot make one, so `vendor/winit` is a copy that can: `CHANGES.md` there says what is different. `apps/desktop/src/wayland.rs` asks the desktop and decides. The window for choosing an area is one too, because Hyprland would tile it. A layer cannot be minimised, so it leaves the screen instead, and comes back in a new process, as everywhere on Wayland. GNOME has no layers, and keeps the usual window.
 
 **Where clicks come from**
 
@@ -264,6 +267,13 @@ Swoomo is one file, an AppImage, for all systems. `packaging/install.sh` puts it
 | `~/.local/bin` | The same commands for the terminal. Another program with that name stays |
 | `~/.local/share` | The entry in the menu, and its icon |
 | `~/.config/swoomo/versions.json` | What the last look found, "Later" and "Skip", and the version before |
+
+**What `install.sh` watches out for.** It uses only what every Linux has, in plain `sh`, and looks before it loads anything:
+
+- The download goes where a program can start and where there is room: `/tmp`, `/var/tmp`, or else the home folder. In `/tmp`, some systems let nothing start, or it is small.
+- Folders that belong to root, a disk without room, and a home where nothing may start are named, with what helps.
+- A broken connection is tried four times. If `curl` cannot do it, `wget` does. A `curl` from a snap may not write files there, so the shell does it.
+- On NixOS it says how to start the AppImage. ARM, 32 bits and musl are refused before the download.
 
 **Looking.** Only `swoomo update` speaks with the network (`crates/cli/src/update.rs`). It asks for `latest.json`, which lies beside every release. That file has the newest number, what is new in six languages, and the address, size and SHA-256 of the AppImage. It is signed with an Ed25519 key that only the owner has. The signature is for the exact letters of `latest` in there, so nothing has to be written in one certain way.
 

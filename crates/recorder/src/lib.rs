@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use swoomo_audio::ClockReading;
 use swoomo_capture::{CaptureBackend, Captured, End, now_ns};
-use swoomo_project::{Backend, ClickSource, Project, Recording, Source, Track};
+use swoomo_project::{Backend, ClickSource, CursorSource, Project, Recording, Source, Track};
 
 pub struct Options {
     /// Folder that holds all projects.
@@ -79,6 +79,8 @@ pub enum Warning {
     /// The camera stopped in the middle, and why.
     CameraStopped(String),
     NoClicks,
+    /// C1. The desktop cannot say where the pointer is, so it is a part of the picture.
+    NoPointer,
     /// C10. Nobody has allowed it on this desktop.
     NoKeys,
     LowDisk { free: u64 },
@@ -149,7 +151,12 @@ impl Recorder {
         ensure!(free >= o.min_free, "there is not enough free disk space to record ({} MB left)", free / 1_000_000);
         let mut capture = o.capture;
         let mut recording = Recording::new(o.backend, o.source, now_ns());
-        let has_clicks = capture.has_clicks();
+        let has_pointer = capture.has_pointer();
+        if !has_pointer {
+            recording.cursor = CursorSource::InPicture;
+        }
+        // Without a pointer, nobody knows where a click was.
+        let has_clicks = has_pointer && capture.has_clicks();
         recording.clicks = match (has_clicks, o.backend) {
             (false, _) => ClickSource::None,
             (true, Backend::Portal) => ClickSource::Helper,
@@ -168,7 +175,7 @@ impl Recorder {
             microphone: None,
             system: None,
             camera: None,
-            warnings: [(!has_clicks).then_some(Warning::NoClicks), no_keys.then_some(Warning::NoKeys)].into_iter().flatten().collect(),
+            warnings: [(!has_pointer).then_some(Warning::NoPointer), (has_pointer && !has_clicks).then_some(Warning::NoClicks), no_keys.then_some(Warning::NoKeys)].into_iter().flatten().collect(),
             ended: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));

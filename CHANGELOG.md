@@ -10,6 +10,24 @@ The versions before 0.12.0 got their numbers afterwards. Until then, the program
 
 ## Next
 
+## 0.25.0 (27 December 2026)
+
+### New
+
+- On KDE, Sway and Hyprland, the bar stays at its place, above all other windows. Tiling desktops leave it alone.
+- Swoomo records on Sway and Hyprland now. Their new versions can say where the pointer is, so automatic zooms, pointer styles and the large pointer work there too.
+- Where a desktop cannot say it, Swoomo records with the pointer in the picture, and tells you what is missing. Before, it refused to record.
+
+### Changed
+
+- The line that installs Swoomo copes with much more: a small or locked `/tmp`, a connection that breaks, a missing `curl`, and home folders behind links. If it cannot go on, it says why, and what helps.
+
+### Fixed
+
+- On KDE, the picture for choosing an area no longer shows KDE's own question.
+- The bar no longer stands still when a desktop does not answer a notification.
+- An answer such as "Later" can no longer get lost while an update is running.
+
 ## 0.24.0 (27 December 2026)
 
 ### New

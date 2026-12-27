@@ -1758,6 +1758,8 @@ fn e21_the_small_copy_shows_the_same_moments() {
     assert_eq!(jumps(&mut player, &copy, false), 0);
     // Which ones is not certain: on a busy computer, the recording gets more sections.
     assert!(files().len() < before, "a damaged piece is thrown away");
+    // The jumps may have missed some. Only the first look at a damaged one finds out.
+    files().iter().filter(|f| f.ends_with(".mkv")).for_each(|f| std::fs::remove_file(of(f)).unwrap());
 
     // The little pictures, with and without the copy.
     let without = Arc::new(Small::open(&movie, None).unwrap());
@@ -1807,4 +1809,22 @@ fn e6_the_wave_shows_when_it_is_loud() {
         assert!((at(2010, 2090) - 0.49).abs() < 0.02 && at(2110, 2900) < 0.01 && at(0, 2900) > 0.95);
     }
     assert!(Wave::open(&movie, small.dir(), Track::Microphone, || true).unwrap().is_some());
+}
+
+/// C1: a desktop that cannot say where the pointer is. The recording works, says so,
+/// and has no zooms that would only be guesses.
+#[test]
+fn c1_a_pointer_in_the_picture_stays_there() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let p = record_with(dir.path(), Fake { pointer: false, ..Fake::default() }, None, &[2000], None);
+    let r = p.load().unwrap();
+    assert_eq!((r.cursor, r.clicks), (swoomo_project::CursorSource::InPicture, swoomo_project::ClickSource::None));
+    let movie = Movie::open(&p).unwrap();
+    assert!(!movie.is_import() && !movie.knows_pointer() && !movie.has_pointer() && !movie.has_clicks());
+    let edit = Edit::default();
+    assert!(movie.zooms(&edit).is_empty());
+    let look = Look::new(&movie, &edit).unwrap();
+    let size = movie.size(&edit, None);
+    assert!((0..60).all(|n| look.scene(n * 33_000_000, size).cursor.is_none()));
 }

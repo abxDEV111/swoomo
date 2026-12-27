@@ -1096,7 +1096,13 @@ fn take_stills(monitors: Vec<Monitor>, x11: bool, ctx: egui::Context) -> Receive
     std::thread::spawn(move || {
         let take = || -> anyhow::Result<Seen> {
             if !x11 {
-                let s = still(Portal::connect(&Choice { kind: Kind::Screen, ask: false, memory: config_folder()? })?)?;
+                let asked = Instant::now();
+                let portal = Portal::connect(&Choice { kind: Kind::Screen, ask: false, memory: config_folder()? })?;
+                if asked.elapsed() > Duration::from_millis(700) {
+                    // KDE's question is still on its way out.
+                    std::thread::sleep(Duration::from_millis(600));
+                }
+                let s = still(portal)?;
                 let area = Area { x: 0, y: 0, width: s.width, height: s.height };
                 return Ok((vec![(Monitor { name: String::new(), area, work: area, primary: true }, s)], vec![]));
             }

@@ -1,7 +1,8 @@
 //! Captures a screen or window, its cursor, clicks and shortcuts.
 //!
 //! Every backend sends the same `Captured` values, stamped with
-//! `CLOCK_MONOTONIC` nanoseconds. The cursor is never part of the picture.
+//! `CLOCK_MONOTONIC` nanoseconds. The cursor is no part of the picture, unless
+//! `has_pointer` says so.
 
 mod fake;
 mod frame;
@@ -54,6 +55,12 @@ pub enum End {
 pub trait CaptureBackend: Send {
     /// Whether clicks will be reported.
     fn has_clicks(&self) -> bool;
+
+    /// C1. False if the pointer is a part of the pictures, because this desktop cannot
+    /// tell where it is.
+    fn has_pointer(&self) -> bool {
+        true
+    }
 
     /// C10. From now on, `run` reports shortcuts, and with `alone` also the few
     /// keys that write nothing. False if that does not work here.
